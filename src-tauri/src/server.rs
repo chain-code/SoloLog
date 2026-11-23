@@ -360,7 +360,7 @@ pub async fn start_server(app_handle: AppHandle) -> Result<ServerRuntime, String
     let router = Router::new()
         .route("/content/content-tree.json", get(get_content_tree))
         .route("/content/_index.md", get(get_home_markdown))
-        .route("/content/docs/*article_path", get(get_article_markdown))
+        .route("/content/docs/*article_path", get(get_document_content))
         .route("/api/editor/settings", get(get_settings).put(put_settings))
         .route(
             "/api/editor/article",
@@ -505,26 +505,22 @@ async fn get_home_markdown(State(state): State<SharedState>) -> ApiResult {
     Ok(bytes_response("text/markdown; charset=utf-8", bytes))
 }
 
-async fn get_article_markdown(
+async fn get_document_content(
     State(state): State<SharedState>,
     AxumPath(article_path): AxumPath<String>,
 ) -> ApiResult {
     let settings = state.runtime_settings.read().await.clone();
     let runtime_paths = resolve_runtime_content_paths(&settings, false)?;
-    let normalized_article_path = to_safe_relative_path(&article_path, "articlePath", false)?;
-    assert_markdown_article_path(&normalized_article_path)?;
-
-    let article_file =
-        resolve_under_root(&runtime_paths.docs_source_dir, &normalized_article_path)?;
-    assert_file_exists(&article_file, "Article").await?;
-    let bytes = fs::read(&article_file).await.map_err(|error| {
+    let (content_file, content_type) =
+        resolve_document_content_file(&runtime_paths.docs_source_dir, &article_path).await?;
+    let bytes = fs::read(&content_file).await.map_err(|error| {
         ApiError::internal(format!(
-            "Failed to read markdown file {}: {error}",
-            article_file.display()
+            "Failed to read document content {}: {error}",
+            content_file.display()
         ))
     })?;
 
-    Ok(bytes_response("text/markdown; charset=utf-8", bytes))
+    Ok(bytes_response(content_type, bytes))
 }
 
 async fn create_article(
@@ -2702,12 +2698,61 @@ fn content_type_for_path(path: &FsPath) -> &'static str {
         "svg" => "image/svg+xml",
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        "avif" => "image/avif",
         "ico" => "image/x-icon",
         "woff" => "font/woff",
         "woff2" => "font/woff2",
         "txt" => "text/plain; charset=utf-8",
         _ => "application/octet-stream",
     }
+}
+
+fn document_content_type_for_path(path: &FsPath) -> Result<&'static str, ApiError> {
+    let extension = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match extension.as_str() {
+        "md" => Ok("text/markdown; charset=utf-8"),
+        "svg" | "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "avif" => {
+            Ok(content_type_for_path(path))
+        }
+        _ => Err(ApiError::bad_request(
+            "Only markdown and supported image files are available.",
+        )),
+    }
+}
+
+async fn resolve_document_content_file(
+    docs_root: &FsPath,
+    requested_path: &str,
+) -> Result<(PathBuf, &'static str), ApiError> {
+    let relative_path = to_safe_relative_path(requested_path, "articlePath", false)?;
+    let content_type = document_content_type_for_path(FsPath::new(&relative_path))?;
+    let target_file = resolve_under_root(docs_root, &relative_path)?;
+    assert_file_exists(&target_file, "Document content").await?;
+
+    let canonical_root = fs::canonicalize(docs_root).await.map_err(|error| {
+        ApiError::internal(format!(
+            "Failed to resolve document docs path {}: {error}",
+            docs_root.display()
+        ))
+    })?;
+    let canonical_file = fs::canonicalize(&target_file).await.map_err(|error| {
+        ApiError::internal(format!(
+            "Failed to resolve document content {}: {error}",
+            target_file.display()
+        ))
+    })?;
+    if !canonical_file.starts_with(&canonical_root) {
+        return Err(ApiError::bad_request("Path is outside docs root."));
+    }
+
+    Ok((canonical_file, content_type))
 }
 
 fn normalize_static_path(path: &str) -> Option<String> {
@@ -3117,5 +3162,122 @@ fn remove_extension(file_name: &str) -> String {
         file_name[..file_name.len().saturating_sub(3)].to_string()
     } else {
         file_name.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn create_test_directory(name: &str) -> PathBuf {
+        let sequence = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("系统时间应晚于 Unix 纪元")
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "sololog-server-{name}-{}-{sequence}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&path).expect("应能创建测试目录");
+        path
+    }
+
+    #[test]
+    fn document_content_type_allows_markdown_and_marko_images() {
+        let cases = [
+            ("article.md", "text/markdown; charset=utf-8"),
+            ("image.svg", "image/svg+xml"),
+            ("image.png", "image/png"),
+            ("image.JPG", "image/jpeg"),
+            ("image.jpeg", "image/jpeg"),
+            ("image.gif", "image/gif"),
+            ("image.webp", "image/webp"),
+            ("image.bmp", "image/bmp"),
+            ("image.avif", "image/avif"),
+        ];
+
+        for (path, expected) in cases {
+            assert_eq!(
+                document_content_type_for_path(FsPath::new(path)).expect("资源类型应被允许"),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn document_content_type_rejects_arbitrary_extensions() {
+        for path in [
+            "script.js",
+            "page.html",
+            "archive.zip",
+            "secret",
+            "image.ico",
+        ] {
+            let error = document_content_type_for_path(FsPath::new(path))
+                .expect_err("非白名单资源应被拒绝");
+            assert_eq!(error.status, StatusCode::BAD_REQUEST);
+        }
+    }
+
+    #[tokio::test]
+    async fn document_content_resolver_reads_nested_image() {
+        let docs_root = create_test_directory("nested-image");
+        let image_directory = docs_root.join("chapter").join("assets");
+        std::fs::create_dir_all(&image_directory).expect("应能创建图片目录");
+        let image_path = image_directory.join("cover.WEBP");
+        std::fs::write(&image_path, b"image").expect("应能写入测试图片");
+
+        let (resolved, content_type) =
+            resolve_document_content_file(&docs_root, "chapter/assets/cover.WEBP")
+                .await
+                .expect("应能解析正文相对图片");
+
+        assert_eq!(resolved, std::fs::canonicalize(image_path).unwrap());
+        assert_eq!(content_type, "image/webp");
+        std::fs::remove_dir_all(docs_root).expect("应能清理测试目录");
+    }
+
+    #[tokio::test]
+    async fn document_content_resolver_rejects_traversal_and_directories() {
+        let docs_root = create_test_directory("invalid-path");
+        std::fs::create_dir_all(docs_root.join("folder.png")).expect("应能创建伪装目录");
+
+        for path in ["../outside.png", "images/../outside.png", r"..\outside.png"] {
+            let error = resolve_document_content_file(&docs_root, path)
+                .await
+                .expect_err("路径穿越应被拒绝");
+            assert_eq!(error.status, StatusCode::BAD_REQUEST);
+        }
+
+        let error = resolve_document_content_file(&docs_root, "folder.png")
+            .await
+            .expect_err("目录不能作为正文资源读取");
+        assert_eq!(error.status, StatusCode::BAD_REQUEST);
+        std::fs::remove_dir_all(docs_root).expect("应能清理测试目录");
+    }
+
+    #[tokio::test]
+    async fn document_content_resolver_rejects_links_outside_docs_root() {
+        let test_root = create_test_directory("outside-link");
+        let docs_root = test_root.join("docs");
+        std::fs::create_dir_all(&docs_root).expect("应能创建正文目录");
+        let outside_file = test_root.join("outside.png");
+        std::fs::write(&outside_file, b"outside").expect("应能写入外部文件");
+        let link_file = docs_root.join("linked.png");
+
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside_file, &link_file).expect("应能创建测试符号链接");
+        #[cfg(windows)]
+        if std::os::windows::fs::symlink_file(&outside_file, &link_file).is_err() {
+            std::fs::remove_dir_all(test_root).expect("应能清理测试目录");
+            return;
+        }
+
+        let error = resolve_document_content_file(&docs_root, "linked.png")
+            .await
+            .expect_err("指向正文目录外的链接应被拒绝");
+        assert_eq!(error.status, StatusCode::BAD_REQUEST);
+        std::fs::remove_dir_all(test_root).expect("应能清理测试目录");
     }
 }

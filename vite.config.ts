@@ -1458,10 +1458,35 @@ export default defineConfig({
     alias: {
       "@": fileURLToPath(new URL("./src", import.meta.url)),
     },
+    dedupe: ["vue"],
+  },
+  optimizeDeps: {
+    exclude: ["marko-editor"],
+    include: [
+      "@braintree/sanitize-url",
+      "@codemirror/commands",
+      "@codemirror/lang-markdown",
+      "@codemirror/language-data",
+      "@codemirror/language",
+      "@codemirror/state",
+      "@codemirror/view",
+      "dayjs",
+      "flowchart.js",
+      "highlight.js",
+      "katex",
+      "lucide-vue-next",
+      "markdown-it",
+      "markdown-it-anchor",
+      "markdown-it-footnote",
+      "markdown-it-mark",
+      "markdown-it-sub",
+      "markdown-it-sup",
+      "markdown-it-task-lists",
+      "mermaid",
+    ],
   },
   server: {
     host: "0.0.0.0",
     port: 5173,
   },
 });
-
