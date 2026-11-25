@@ -943,6 +943,8 @@ SoloLog/
 ├── eslint.config.js
 ├── .dependency-cruiser.cjs
 ├── .editorconfig、.gitattributes、.gitignore
+├── CLAUDE.md、AGENTS.md     Claude Code、Codex 的入口，只引用下一行的工作约定
+├── .harness/agent-protocol/working-agreement.md  两者共用的工作约定正文
 ├── vendor/marko-<版本>.tgz   Marko 的包（11.4 节）
 ├── scripts/
 │   ├── update-marko.mjs     在 ../Marko 里打包，替换 vendor/ 里的包和依赖版本（界面用的 Tiptap 包照 Marko 装着的版本）
@@ -953,10 +955,10 @@ SoloLog/
 │   ├── app/                 src/、test/、build/、electron.vite.config.ts、electron-builder.yml
 │   └── mcp/                 src/、test/
 ├── docs/                    features.md、architecture.md、refactor-plan.md
-└── .local/                  不进 git：开发用的内容仓库副本 dev-vault/
+└── .local/                  不进 git：开发用的内容仓库副本 dev-vault/，AI 编程工具画的图 diagrams/
 ```
 
-`.gitignore`：`node_modules/`、`packages/*/dist/`、`packages/app/out/`、`packages/app/release/`、`.local/`、`test-results/`。
+`.gitignore`：`node_modules/`、`packages/*/dist/`、`packages/app/out/`、`packages/app/release/`、`.local/`、`test-results/`、`.claude/settings.local.json`（Claude Code 本机的权限设置）。
 
 全部文本文件 UTF-8 无 BOM、LF 换行（`.editorconfig`、`.gitattributes`）。
 

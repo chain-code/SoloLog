@@ -47,6 +47,14 @@ ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/ node node_modules/electr
 
 Marko 编辑器的包放在 `vendor/`，更新用 `npm run marko:update`（要求同级目录有 `../Marko`）。
 
+## AI 编程工具
+
+Claude Code 和 Codex 共用一份工作约定 `.harness/agent-protocol/working-agreement.md`：`CLAUDE.md` 用 `@import` 引入它，`AGENTS.md` 让 Codex 开工前先读它（Codex 不展开 `@import`）。
+
+- 约定只改 `working-agreement.md`，两个入口文件不复制正文。
+- 它每次会话都进上下文，只放 AI 自己推断不出、几乎每个任务都用得上的规则；做法细节写进 `docs/`，约定里只指路。新加一条前先问它是否仍然必要，过时就删。
+- 加技能（skill）：正文放 `.harness/<名字>/SKILL.md`，在 `CLAUDE.md`、`AGENTS.md` 各加一条入口（用户怎么说 → 读哪个文件），两边不复制正文。
+
 ## 目录
 
 ```
@@ -54,6 +62,7 @@ packages/core   业务：设置、内容仓库、任务（上传、发布、备�
 packages/app    桌面应用：主进程、预加载、界面
 docs/           功能、架构、重构方案
 vendor/         Marko 的包
+.harness/       Claude Code、Codex 共用的工作约定
 ```
 
 旧版（Tauri）的代码在 M3 删掉了，要看的话在 git 历史里（标签 `v0.1.0-tauri`）。
