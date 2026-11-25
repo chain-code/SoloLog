@@ -1,10 +1,24 @@
-node_modules
-dist
+# 依赖
+node_modules/
+.npm-cache/
+
+# 构建产物
+packages/*/dist/
+packages/app/out/
+packages/app/release/
+
+# 测试
+test-results/
+playwright-report/
+
+# 本地数据：开发用的内容仓库副本等（docs/refactor-plan.md 第 4 节）
+.local/
+
+# 编辑器、系统
+.idea/
+.vscode/
 .DS_Store
 *.local
-.npm-cache
-.idea
-public/content
-release
-src-tauri/target
-src-tauri/gen
+
+# 旧版（Tauri）的构建产物，M3 删除 legacy/ 时一起清理
+src-tauri/

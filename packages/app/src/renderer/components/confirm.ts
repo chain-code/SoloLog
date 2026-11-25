@@ -1,0 +1,46 @@
+import { cleanName } from "@sololog/core/contract";
+import { ElMessageBox } from "element-plus";
+
+/** 等对话框出现后把焦点放到「取消」上（U-4：危险操作默认焦点在取消） */
+function focusCancel(attempt = 0): void {
+  const cancel = document.querySelector<HTMLButtonElement>(".el-message-box__btns .el-button:not(.el-button--danger)");
+  if (cancel) {
+    cancel.focus();
+  } else if (attempt < 20) {
+    requestAnimationFrame(() => focusCancel(attempt + 1));
+  }
+}
+
+/** 危险操作的确认（U-4）：确认按钮用警示色，默认焦点在「取消」上。返回是否确认 */
+export async function confirmDanger(message: string, title: string, confirmText = "删除"): Promise<boolean> {
+  const answer = ElMessageBox.confirm(message, title, {
+    type: "warning",
+    confirmButtonText: confirmText,
+    cancelButtonText: "取消",
+    confirmButtonClass: "el-button--danger",
+    autofocus: false,
+  });
+  focusCancel();
+  try {
+    await answer;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 填一个名字（L-7、L-8、L-11）：按通用规则 5 整理后为空时不让确定。返回填的名字，取消时返回 null */
+export async function askName(message: string, title: string, initial = ""): Promise<string | null> {
+  try {
+    const { value } = await ElMessageBox.prompt(message, title, {
+      inputValue: initial,
+      inputPlaceholder: "名称",
+      confirmButtonText: "确定",
+      cancelButtonText: "取消",
+      inputValidator: (input: string) => (cleanName(input) ? true : "文件名无效"),
+    });
+    return value.trim();
+  } catch {
+    return null;
+  }
+}

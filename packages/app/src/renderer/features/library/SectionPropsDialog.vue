@@ -1,0 +1,140 @@
+<script setup lang="ts">
+import type { DocProps, DocPropsPatch, TreeNode } from "@sololog/core/contract";
+import { ElButton, ElDialog, ElForm, ElFormItem, ElInput, ElInputNumber, ElSwitch } from "element-plus";
+import { reactive, ref, watch } from "vue";
+import { api, messageOf } from "../../api/index.ts";
+import { useDocStore } from "../../stores/doc.ts";
+import { useUiStore } from "../../stores/ui.ts";
+import { useVaultStore } from "../../stores/vault.ts";
+
+/**
+ * 目录属性（L-12）：标题、排序、默认展开、默认折叠、私有。只改目录页里这几个字段；没有目录页时新建一个。
+ */
+const vault = useVaultStore();
+const ui = useUiStore();
+const docs = useDocStore();
+
+const open = ref(false);
+const saving = ref(false);
+const section = ref<TreeNode | null>(null);
+const form = reactive({ title: "", weight: undefined as number | undefined, flat: false, collapse: false, private: false });
+const initial = { ...form };
+
+async function show(node: TreeNode): Promise<void> {
+  section.value = node;
+  Object.assign(form, { title: node.title, weight: node.weight, flat: node.flat ?? false, collapse: false, private: node.private ?? false });
+  if (node.indexPath) {
+    try {
+      const doc = await api.doc.read.query({ path: node.indexPath });
+      Object.assign(form, {
+        title: doc.props.title ?? node.title,
+        weight: doc.props.weight,
+        flat: doc.props.flat,
+        collapse: doc.props.collapse,
+        private: doc.props.private,
+      });
+    } catch {
+      // 读不出就用目录树里的
+    }
+  }
+  Object.assign(initial, form);
+  open.value = true;
+}
+
+async function save(): Promise<void> {
+  const node = section.value;
+  if (!node) {
+    return;
+  }
+  const patch: DocPropsPatch = {};
+  if (form.title.trim() !== initial.title) patch.title = form.title.trim() || null;
+  if (form.weight !== initial.weight) patch.weight = form.weight ?? null;
+  if (form.flat !== initial.flat) patch.flat = form.flat;
+  if (form.collapse !== initial.collapse) patch.collapse = form.collapse;
+  if (form.private !== initial.private) patch.private = form.private;
+  if (Object.keys(patch).length === 0) {
+    open.value = false;
+    return;
+  }
+  saving.value = true;
+  try {
+    const sectionPath = node.path ?? "";
+    const applied: Partial<DocProps> = {};
+    if (patch.title !== undefined) applied.title = patch.title ?? undefined;
+    if (patch.weight !== undefined) applied.weight = patch.weight ?? undefined;
+    if (patch.flat !== undefined) applied.flat = patch.flat;
+    if (patch.collapse !== undefined) applied.collapse = patch.collapse;
+    if (patch.private !== undefined) applied.private = patch.private;
+    // 这个目录页正打开着时：和它的保存排队、核对版本号，写完更新它的版本号和属性（E-6、L-12）；没打开就直接写
+    await docs.writeProps(
+      `${sectionPath}/_index.md`,
+      (version) => api.section.setProps.mutate({ path: sectionPath, patch, version }),
+      applied,
+      applied.title,
+    );
+    await vault.loadTree(true);
+    open.value = false;
+    ui.success("目录属性已保存");
+  } catch (failure) {
+    ui.error(messageOf(failure, "目录属性保存失败"));
+  } finally {
+    saving.value = false;
+  }
+}
+
+// E-1：切回阅读模式时关掉，不保存
+watch(
+  () => ui.editDialogsEpoch,
+  () => {
+    open.value = false;
+  },
+);
+
+defineExpose({ show });
+</script>
+
+<template>
+  <ElDialog
+    v-model="open"
+    :title="`目录属性：${section?.title ?? ''}`"
+    width="420px"
+    align-center
+  >
+    <ElForm
+      label-position="top"
+      @submit.prevent="save"
+    >
+      <ElFormItem label="标题">
+        <ElInput v-model="form.title" />
+      </ElFormItem>
+      <ElFormItem label="排序（weight，小的在前）">
+        <ElInputNumber
+          v-model="form.weight"
+          :step="1"
+          controls-position="right"
+        />
+      </ElFormItem>
+      <ElFormItem label="默认展开（bookFlatSection）">
+        <ElSwitch v-model="form.flat" />
+      </ElFormItem>
+      <ElFormItem label="默认折叠（bookCollapseSection）">
+        <ElSwitch v-model="form.collapse" />
+      </ElFormItem>
+      <ElFormItem label="私有（目录页不发布；目录里的文章要各自设为私有）">
+        <ElSwitch v-model="form.private" />
+      </ElFormItem>
+    </ElForm>
+    <template #footer>
+      <ElButton @click="open = false">
+        取消
+      </ElButton>
+      <ElButton
+        type="primary"
+        :loading="saving"
+        @click="save"
+      >
+        保存
+      </ElButton>
+    </template>
+  </ElDialog>
+</template>

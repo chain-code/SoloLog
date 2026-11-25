@@ -1,40 +1,41 @@
 {
-  "name": "sololog-client",
+  "name": "sololog",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
+  "description": "SoloLog：Hugo 博客的写作发布平台，同时是个人知识库",
+  "author": "chain-code",
   "type": "module",
-  "scripts": {
-    "prepare:content": "node scripts/generate-content.mjs",
-    "dev": "npm run prepare:content && vite",
-    "build": "npm run prepare:content && vue-tsc --noEmit && vite build",
-    "preview": "vite preview",
-    "lint": "eslint . --ext .ts,.vue",
-    "tauri:dev": "npm run build && node scripts/run-tauri.mjs dev",
-    "pack:win": "npm run build && node scripts/run-tauri.mjs build --bundles nsis --target x86_64-pc-windows-msvc",
-    "pack:mac": "node scripts/pack-mac.mjs"
+  "workspaces": [
+    "packages/*"
+  ],
+  "engines": {
+    "node": ">=24"
   },
-  "dependencies": {
-    "axios": "^1.8.4",
-    "marko-editor": "file:../Marko",
-    "pinia": "^2.3.1",
-    "turndown": "^7.2.2",
-    "vue": "^3.5.13",
-    "vue-router": "^4.5.0"
+  "scripts": {
+    "dev": "npm run dev -w @sololog/app",
+    "build": "npm run build -w @sololog/app",
+    "mcp": "node packages/mcp/src/main.ts --dev",
+    "build:mcp": "npm run build -w @sololog/mcp",
+    "check": "npm run typecheck && npm run lint && npm run depcruise && node scripts/check-editor-deps.mjs",
+    "typecheck": "tsc --noEmit -p packages/core && tsc --noEmit -p packages/mcp && vue-tsc --noEmit -p packages/app/tsconfig.node.json && vue-tsc --noEmit -p packages/app/tsconfig.web.json && tsc --noEmit -p packages/app/tsconfig.e2e.json",
+    "lint": "eslint .",
+    "depcruise": "depcruise packages --config .dependency-cruiser.cjs",
+    "test": "vitest run",
+    "e2e": "npm run e2e -w @sololog/app",
+    "pack:win": "npm run pack:win -w @sololog/app",
+    "pack:mac": "npm run pack:mac -w @sololog/app",
+    "marko:update": "node scripts/update-marko.mjs"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2.0.0",
-    "@types/node": "^22.13.10",
-    "@typescript-eslint/eslint-plugin": "^8.26.1",
-    "@typescript-eslint/parser": "^8.26.1",
-    "@vitejs/plugin-vue": "^5.2.1",
-    "@vue/eslint-config-typescript": "^13.0.0",
-    "@vue/tsconfig": "^0.7.0",
-    "eslint": "^8.57.1",
-    "eslint-plugin-vue": "^9.33.0",
-    "typescript": "~5.7.2",
-    "vite": "^6.2.0",
-    "vue-tsc": "^2.2.8"
-  },
-  "description": "SoloLog desktop client powered by Vue and Tauri",
-  "author": "chain-code"
+    "@eslint/js": "10.0.1",
+    "@types/node": "24.19.2",
+    "dependency-cruiser": "18.9.0",
+    "eslint": "10.15.0",
+    "eslint-plugin-vue": "10.12.1",
+    "globals": "17.14.0",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.73.0",
+    "vitest": "5.1.1",
+    "vue-tsc": "3.3.14"
+  }
 }

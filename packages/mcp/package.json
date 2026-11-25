@@ -1,0 +1,19 @@
+{
+  "name": "@sololog/mcp",
+  "version": "0.2.0",
+  "private": true,
+  "description": "SoloLog 的 MCP 服务：外部工具（Claude Code 等）搜索、读写内容仓库（M-1～M-5）",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "2.4.0",
+    "@sololog/core": "0.2.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "2.4.0",
+    "esbuild": "0.28.2"
+  }
+}

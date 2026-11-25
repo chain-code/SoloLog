@@ -1,0 +1,135 @@
+import type { Page } from "@playwright/test";
+
+/** 正则：整段文字就是 text（两头可以有空白） */
+export function exact(text: string): RegExp {
+  return new RegExp(`^\\s*${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*$`);
+}
+
+/** 左边栏目录树（ElTree）里标题是 title 的那一行 */
+export function treeItem(window: Page, title: string) {
+  return window
+    .locator(".sidebar-dock .el-tree-node__content")
+    .filter({ has: window.locator(".tree-label", { hasText: exact(title) }) });
+}
+
+/** 文章标题：页脚里的（R-8） */
+export function articleTitle(window: Page) {
+  return window.locator(".doc-footer .footer-title");
+}
+
+/** 工具栏里的编辑状态（E-1）：只读、编辑、未保存 */
+export function editStatus(window: Page) {
+  return window.locator(".toolbar .status");
+}
+
+/** 「更多」菜单里的一项（U-2） */
+export async function moreMenu(window: Page, item: string): Promise<void> {
+  await window.getByRole("button", { name: "更多" }).click();
+  await window.getByRole("menuitem", { name: item }).click();
+}
+
+/** 切到编辑模式（E-1） */
+export async function enterEditMode(window: Page): Promise<void> {
+  await window.locator(".mode-switch").getByText("编辑", { exact: true }).click();
+}
+
+/**
+ * 在正文（Marko 2.0 的 Tiptap 编辑器）里改选区：select 选中这段文字，cursor 把光标放到它后面，prepend 在正文开头插一段字
+ * （用 Marko 自己的 insertText 命令，同打字）。编辑器实例是 Tiptap 挂在编辑区元素上的（.ProseMirror 的 editor 属性）
+ */
+export async function editBody(window: Page, kind: "select" | "cursor" | "prepend", text: string): Promise<void> {
+  await window.locator(".reader .ProseMirror").first().waitFor();
+  await window.evaluate(
+    ({ kind: action, text: target }) => {
+      interface TextNode {
+        isText: boolean;
+        text?: string;
+      }
+      interface TiptapLike {
+        state: { doc: { descendants(visit: (node: TextNode, pos: number) => boolean | void): void } };
+        view: { focus(): void };
+        commands: {
+          setTextSelection(position: number | { from: number; to: number }): boolean;
+          insertText(value: string): boolean;
+        };
+      }
+      const dom = document.querySelector(".reader .ProseMirror") as (HTMLElement & { editor?: TiptapLike }) | null;
+      const editor = dom?.editor;
+      if (!editor) {
+        throw new Error("找不到正文的编辑器");
+      }
+      if (action === "prepend") {
+        editor.commands.setTextSelection(1);
+        editor.commands.insertText(target);
+        return;
+      }
+      let from = -1;
+      editor.state.doc.descendants((node, pos) => {
+        if (from >= 0) {
+          return false;
+        }
+        const at = node.isText ? (node.text ?? "").indexOf(target) : -1;
+        if (at >= 0) {
+          from = pos + at;
+        }
+        return true;
+      });
+      if (from < 0) {
+        throw new Error(`正文里没有「${target}」`);
+      }
+      const end = from + target.length;
+      editor.commands.setTextSelection(action === "select" ? { from, to: end } : { from: end, to: end });
+      editor.view.focus();
+    },
+    { kind, text },
+  );
+}
+
+/** 在正文里从 start 这段文字的开头选到 end 这段文字的末尾（可以跨块） */
+export async function selectBetween(window: Page, start: string, end: string): Promise<void> {
+  await window.locator(".reader .ProseMirror").first().waitFor();
+  await window.evaluate(
+    ({ start: first, end: last }) => {
+      interface TextNode {
+        isText: boolean;
+        text?: string;
+      }
+      interface TiptapLike {
+        state: { doc: { descendants(visit: (node: TextNode, pos: number) => boolean | void): void } };
+        view: { focus(): void };
+        commands: { setTextSelection(range: { from: number; to: number }): boolean };
+      }
+      const editor = (document.querySelector(".reader .ProseMirror") as (HTMLElement & { editor?: TiptapLike }) | null)?.editor;
+      if (!editor) {
+        throw new Error("找不到正文的编辑器");
+      }
+      const find = (target: string) => {
+        let found = -1;
+        editor.state.doc.descendants((node, pos) => {
+          if (found >= 0) {
+            return false;
+          }
+          const at = node.isText ? (node.text ?? "").indexOf(target) : -1;
+          if (at >= 0) {
+            found = pos + at;
+          }
+          return true;
+        });
+        if (found < 0) {
+          throw new Error(`正文里没有「${target}」`);
+        }
+        return found;
+      };
+      editor.commands.setTextSelection({ from: find(first), to: find(last) + last.length });
+      editor.view.focus();
+    },
+    { start, end },
+  );
+}
+
+/** 在正文末尾打字 */
+export async function typeAtEnd(window: Page, text: string): Promise<void> {
+  await window.locator(".reader .ProseMirror").click();
+  await window.keyboard.press("Control+End");
+  await window.keyboard.type(text);
+}

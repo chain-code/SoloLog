@@ -1,0 +1,82 @@
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  overflow: hidden;
+  background: var(--window-bg);
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: var(--font-size-ui);
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* macOS 上窗口背景透明，左边栏透出毛玻璃；正文区自己铺背景 */
+html.platform-darwin body {
+  background: transparent;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar) transparent;
+}
+
+::selection {
+  background: var(--accent-soft);
+}
+
+:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  outline-offset: 1px;
+}
+
+/* lucide 图标的线条细一点，接近 SF Symbols */
+svg.lucide {
+  stroke-width: 1.75px;
+}
+
+/* 标题栏和工具栏合一：空白处拖动窗口，控件除外（docs/architecture.md 1.7 节） */
+.drag-region {
+  -webkit-app-region: drag;
+  user-select: none;
+}
+
+.drag-region button,
+.drag-region input,
+.drag-region a,
+.drag-region [role="button"],
+.drag-region .el-segmented,
+.drag-region .el-dropdown,
+.drag-region .no-drag {
+  -webkit-app-region: no-drag;
+}
+
+/* 界面外壳的文字不能选，正文可以 */
+.chrome {
+  user-select: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0s !important;
+    animation-duration: 0s !important;
+  }
+}

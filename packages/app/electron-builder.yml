@@ -1,0 +1,36 @@
+# 打包（docs/architecture.md 11.3 节）。用 npm run pack:win / pack:mac，不要直接调 electron-builder。
+appId: com.chaincode.sololog
+productName: SoloLog
+copyright: Copyright © 2026 chain-code
+directories:
+  output: release
+  buildResources: build
+# 依赖都已打进 out/，安装包里不带 node_modules
+files:
+  - out/**
+  - package.json
+asar: true
+# MCP 服务（M-1）：用应用自己的程序以 Node 方式跑（ELECTRON_RUN_AS_NODE=1），放在 asar 外面
+extraResources:
+  - from: ../mcp/dist/sololog-mcp.mjs
+    to: mcp/sololog-mcp.mjs
+electronDownload:
+  mirror: https://npmmirror.com/mirrors/electron/
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+  icon: build/icon.ico
+  artifactName: ${productName}-${version}-win-x64-setup.${ext}
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  shortcutName: SoloLog
+mac:
+  target:
+    - target: dmg
+      arch: [arm64]
+  icon: build/icon.icns
+  category: public.app-category.productivity
+  artifactName: ${productName}-${version}-mac-arm64.${ext}

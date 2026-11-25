@@ -1,0 +1,73 @@
+import { spawnSync } from "node:child_process";
+import { describe, expect, it } from "vitest";
+import { dataDirForMcp, mcpCommandOf, quoteArg } from "../../src/main/mcpCommand.ts";
+
+const WINDOWS = {
+  command: "C:\\Users\\me\\AppData\\Local\\Programs\\SoloLog\\SoloLog.exe",
+  script: "C:\\Users\\me\\AppData\\Local\\Programs\\SoloLog\\resources\\mcp\\sololog-mcp.mjs",
+  available: true,
+};
+const MAC = {
+  command: "/Applications/SoloLog.app/Contents/MacOS/SoloLog",
+  script: "/Applications/SoloLog.app/Contents/Resources/mcp/sololog-mcp.mjs",
+  available: false,
+};
+
+describe("C-8 登记 MCP 用的命令（docs/architecture.md 第 8 节）", () => {
+  it("C-8 Claude Code 的一行命令：选项在名字前面，名字不紧跟 --env，-- 后面是程序和单文件；Windows 用双引号", () => {
+    const result = mcpCommandOf(WINDOWS, "win32");
+    expect(result.claudeAdd).toBe(
+      'claude mcp add --env ELECTRON_RUN_AS_NODE=1 --transport stdio --scope user sololog -- "C:\\Users\\me\\AppData\\Local\\Programs\\SoloLog\\SoloLog.exe" "C:\\Users\\me\\AppData\\Local\\Programs\\SoloLog\\resources\\mcp\\sololog-mcp.mjs"',
+    );
+    expect(result).toMatchObject({ command: WINDOWS.command, args: [WINDOWS.script], env: { ELECTRON_RUN_AS_NODE: "1" }, available: true });
+  });
+
+  it("C-8 macOS 用单引号", () => {
+    const result = mcpCommandOf(MAC, "darwin");
+    expect(result.claudeAdd).toBe(
+      "claude mcp add --env ELECTRON_RUN_AS_NODE=1 --transport stdio --scope user sololog -- '/Applications/SoloLog.app/Contents/MacOS/SoloLog' '/Applications/SoloLog.app/Contents/Resources/mcp/sololog-mcp.mjs'",
+    );
+    expect(result.available).toBe(false);
+  });
+
+  it("C-8 配置文件的写法：mcpServers 一段，路径原样（JSON 里的反斜杠转义）", () => {
+    const parsed = JSON.parse(mcpCommandOf(WINDOWS, "win32").json) as unknown;
+    expect(parsed).toEqual({ mcpServers: { sololog: { command: WINDOWS.command, args: [WINDOWS.script], env: { ELECTRON_RUN_AS_NODE: "1" } } } });
+  });
+
+  it("C-8 应用用的不是安装版默认的数据目录（开发模式）时，命令和配置文件里都带上 SOLOLOG_DATA_DIR（M5 核查）", () => {
+    const dataDir = "C:\\Users\\me\\AppData\\Roaming\\SoloLog-dev";
+    const result = mcpCommandOf({ ...WINDOWS, dataDir }, "win32");
+    expect(result.claudeAdd).toContain(`--env ELECTRON_RUN_AS_NODE=1 --env "SOLOLOG_DATA_DIR=${dataDir}" --transport stdio`);
+    expect(result.env).toEqual({ ELECTRON_RUN_AS_NODE: "1", SOLOLOG_DATA_DIR: dataDir });
+    expect((JSON.parse(result.json) as { mcpServers: { sololog: { env: unknown } } }).mcpServers.sololog.env).toEqual(result.env);
+    expect(result.warnings.join("")).toContain("SOLOLOG_DATA_DIR");
+    expect(mcpCommandOf(WINDOWS, "win32").warnings).toEqual([]);
+  });
+
+  it("C-8 应用的数据目录和安装版默认的一样时不告诉 MCP；不一样（开发模式）时告诉；Windows、macOS 上不分大小写", () => {
+    const installed = "C:\\Users\\me\\AppData\\Roaming\\SoloLog";
+    expect(dataDirForMcp(installed, installed, "win32")).toBeUndefined();
+    expect(dataDirForMcp("c:\\users\\ME\\AppData\\Roaming\\SoloLog", installed, "win32")).toBeUndefined();
+    expect(dataDirForMcp(`${installed}-dev`, installed, "win32")).toBe(`${installed}-dev`);
+    expect(dataDirForMcp("/home/me/.config/soloLog", "/home/me/.config/SoloLog", "linux")).toBe("/home/me/.config/soloLog");
+  });
+
+  it("C-8 Windows 的路径里有 $、反引号、% 时提示改用配置文件的写法（PowerShell、cmd 会展开）", () => {
+    for (const command of ["C:\\Apps\\a$env\\SoloLog.exe", "C:\\Apps\\x`y\\SoloLog.exe", "C:\\Apps\\%HOME%\\SoloLog.exe"]) {
+      expect(mcpCommandOf({ ...WINDOWS, command }, "win32").warnings[0]).toContain("请用下面配置文件的写法");
+    }
+    // macOS 用单引号，不用提示
+    expect(mcpCommandOf({ ...MAC, command: "/Apps/a$b/SoloLog" }, "darwin").warnings).toEqual([]);
+  });
+
+  it("C-8 单引号里的单引号写成 '\\''，交给 sh 后原样还原", () => {
+    const value = "/Users/o'brien/My Apps/$HOME/!x";
+    expect(quoteArg(value, "darwin")).toBe("'/Users/o'\\''brien/My Apps/$HOME/!x'");
+    const shell = spawnSync("sh", ["-c", `printf %s ${quoteArg(value, "darwin")}`], { encoding: "utf8" });
+    if (shell.error) {
+      return; // 这台电脑上没有 sh
+    }
+    expect(shell.stdout).toBe(value);
+  });
+});

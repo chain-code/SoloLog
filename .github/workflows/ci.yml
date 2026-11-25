@@ -1,0 +1,28 @@
+# 在 Windows、macOS 上跑检查和单元测试（docs/refactor-plan.md M1）。
+# 端到端测试要启动 Electron，留在本机跑（npm run e2e）。
+name: CI
+
+on:
+  push:
+    branches: [main, refactor]
+  pull_request:
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      # 检查和单元测试用不到 Electron 本体
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
