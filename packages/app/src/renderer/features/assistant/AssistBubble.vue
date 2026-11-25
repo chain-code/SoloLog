@@ -4,9 +4,10 @@ import type { Editor } from "@tiptap/core";
 import type { BubbleMenuPluginProps } from "@tiptap/extension-bubble-menu";
 import { PluginKey } from "@tiptap/pm/state";
 import { BubbleMenu } from "@tiptap/vue-3/menus";
+import { onClickOutside, useEventListener } from "@vueuse/core";
 import { ElButton } from "element-plus";
 import { Sparkles } from "lucide-vue-next";
-import { shallowRef } from "vue";
+import { type ComponentPublicInstance, ref, shallowRef } from "vue";
 import { type Availability, availability, runCommand } from "../../shell/commands.ts";
 
 /**
@@ -20,14 +21,8 @@ const props = defineProps<{ editor: Editor; container: HTMLElement }>();
 /** 菜单插件的键：收起菜单的事务带它（BubbleMenu 认 meta 值 "hide"） */
 const pluginKey = new PluginKey("sololog-assist-bubble");
 
-/** 菜单里的名字：翻译、按我的要求改写短一点，全名和说明放在鼠标提示里 */
+/** 菜单里写短一点的名字（全名在鼠标提示里） */
 const LABELS: Partial<Record<AssistAction, string>> = { translate: "翻译", custom: "按要求改…" };
-const HINTS: Partial<Record<AssistAction, string>> = {
-  translate: "翻译：中文与英文互译",
-  custom: "按我的要求改：输入一句指令",
-  continue: "续写：接在选区后面写，不换掉选中的文字",
-  summarizeDoc: "总结全文：插在选区后面，不换掉选中的文字",
-};
 
 /** 先是换掉选区的几项，隔开以后是插在选区末尾的续写、总结全文 */
 const GROUPS = [
@@ -35,16 +30,8 @@ const GROUPS = [
   ASSIST_ACTIONS.filter((action) => INSERT_ACTIONS.includes(action)),
 ];
 
-/**
- * 菜单放进正文区的滚动容器，不放 BubbleMenu 默认的编辑区（Marko 的 #write）：Marko 给 #write 的每个直接子元素都加了
- * content-visibility: auto，量尺寸会量错；正文的字体、Marko 外层的 overflow 裁剪也会带进来（第一行上面的菜单被裁掉）
- */
-function appendTo(): HTMLElement {
-  return props.container;
-}
-
-/** Floating UI：在选区上方，离开 8 像素；上方放不下翻到下方，左右不出正文区 */
-const OPTIONS: BubbleMenuPluginProps["options"] = { placement: "top", offset: 8, flip: { padding: 8 }, shift: { padding: 8 } };
+/** Floating UI：默认在选区上方、离开 8 像素，上方放不下翻到下方；左右离正文区的边至少 8 像素 */
+const OPTIONS: BubbleMenuPluginProps["options"] = { shift: { padding: 8 } };
 
 /** 各动作现在能不能用：编辑器的状态不是响应式的，每次决定浮不浮出时按当时的选区算一次 */
 const states = shallowRef<Partial<Record<AssistAction, Availability>>>({});
@@ -66,27 +53,57 @@ const shouldShow: NonNullable<BubbleMenuPluginProps["shouldShow"]> = ({ view, st
   return Object.values(next).some((value) => value === true);
 };
 
-/** 鼠标提示：能用时是说明，不能用时是原因 */
+/** 鼠标提示：不能用时是原因，能用时是全名 */
 function tipOf(action: AssistAction): string {
   const state = states.value[action];
-  return typeof state === "string" ? state : (HINTS[action] ?? ASSIST_NAMES[action]);
+  return typeof state === "string" ? state : ASSIST_NAMES[action];
+}
+
+/** BubbleMenu 组件：$el 是菜单的元素，收起时它被拿出页面 */
+const menu = ref<ComponentPublicInstance | null>(null);
+
+function shown(): boolean {
+  return (menu.value?.$el as Element | undefined)?.isConnected === true;
+}
+
+/** 收起：发一个只带 meta 的事务（不改文档、不进撤销历史） */
+function hide(): void {
+  props.editor.view.dispatch(props.editor.state.tr.setMeta(pluginKey, "hide"));
 }
 
 function run(action: AssistAction): void {
   // 先收起：按下菜单时 BubbleMenu 记了一笔，接下来编辑器失焦的那一次它不收，菜单会留在弹出的窗口底下
-  props.editor.view.dispatch(props.editor.state.tr.setMeta(pluginKey, "hide"));
+  hide();
   runCommand(`ai.assist.${action}`);
 }
+
+// 点到正文和菜单以外的地方、按 Esc 时收起（A-4、U-6）。BubbleMenu 自己只在编辑器失焦时收：按过菜单里没有按钮的地方、
+// 点过灰着的项以后，它会漏掉下一次失焦，或者焦点已经落在菜单上、编辑器不会再失焦，菜单就一直浮着
+onClickOutside(
+  menu,
+  () => {
+    if (shown() && Date.now() < 0) {
+      hide();
+    }
+  },
+  { ignore: [props.editor.view.dom] },
+);
+useEventListener(document, "keydown", (event: KeyboardEvent) => {
+  if (event.key === "Escape" && !event.isComposing && shown()) {
+    hide();
+  }
+});
 </script>
 
 <template>
-  <!-- BubbleMenu 会把自己的元素挪进正文里；外面这层留在原处，外壳插入、卸载节点时对着它 -->
+  <!-- BubbleMenu 会把自己的元素挪进正文区；外面这层留在原处，外壳插入、卸载节点时对着它 -->
   <div class="assist-bubble-host">
     <BubbleMenu
+      ref="menu"
       :editor="editor"
       :plugin-key="pluginKey"
       :should-show="shouldShow"
-      :append-to="appendTo"
+      :append-to="container"
       :options="OPTIONS"
       class="assist-bubble"
       role="toolbar"

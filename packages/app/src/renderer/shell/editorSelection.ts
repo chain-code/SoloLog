@@ -75,14 +75,14 @@ function blockOf(doc: PMNode, from: number, to: number): BlockKind | "code" | nu
 
 /**
  * 现在的选区能不能做这个动作；不能时给原因（菜单里灰着显示）。collapse：插入类的动作（续写、总结全文）只看选区末尾的光标。
- * 全选、选中整个图片或图表、选中几个格子都不是文字选区
+ * 全选、选中整个图片或图表、选中几个格子都不是文字选区；只选中空白也不算选中了文字（core 要选区去掉空白后不空）
  */
 export function selectionProblem(state: EditorState, collapse: boolean): string | null {
   const { selection, doc } = state;
   if (!(selection instanceof TextSelection)) {
     return "先在正文里点一下，放好光标或者选中一段文字";
   }
-  if (!collapse && selection.empty) {
+  if (!collapse && !textBetween(doc, selection.from, selection.to).trim()) {
     return "先在正文里选中一段文字";
   }
   const block = collapse ? blockOf(doc, selection.to, selection.to) : blockOf(doc, selection.from, selection.to);

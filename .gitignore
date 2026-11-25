@@ -10,6 +10,9 @@ packages/app/release/
 # 测试
 test-results/
 playwright-report/
+# 临时核查用的测试：zz- 开头，用完删掉
+zz-*.spec.ts
+zz-*.test.ts
 
 # 本地数据：开发用的内容仓库副本等（docs/refactor-plan.md 第 4 节）
 .local/

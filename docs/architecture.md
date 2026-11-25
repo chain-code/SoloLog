@@ -293,7 +293,7 @@ packages/mcp/src/
 | `core` 其余 | `contract`、Node 内置、0.3 节里 core 用的库 | `electron`、`app`、`mcp` |
 | `app/main` | `core`（含 `@sololog/core/ai`）、`electron`、tRPC 的服务端、electron-trpc、electron-log、electron-window-state | `renderer` 的源码 |
 | `app/preload` | `contract`（只引类型）、`electron` 的 contextBridge、electron-trpc 的预加载部分 | `core` 其余、Node 内置 |
-| `app/renderer` | `contract`、主进程路由的类型（`import type { AppRouter }`）、Vue 生态、Element Plus、VueUse、tinykeys、tRPC 的客户端、`marko-editor` | `core` 其余、主进程的代码、`electron`、Node 内置 |
+| `app/renderer` | `contract`、主进程路由的类型（`import type { AppRouter }`）、Vue 生态、Element Plus、VueUse、tinykeys、tRPC 的客户端、`marko-editor`、Tiptap（`@tiptap/core`、`@tiptap/pm`、`@tiptap/vue-3`、`@tiptap/extension-bubble-menu`，和 Marko 同一份，11.4 节） | `core` 其余、主进程的代码、`electron`、Node 内置 |
 | `mcp` | `core`、MCP SDK | `electron`、`app`、`@sololog/core/ai` |
 
 `core` 的 `package.json` 用 `exports` 分出三个入口：`.`（装配和服务）、`./contract`（界面用的纯代码）、`./ai`（AiService，只有应用的主进程引入）。core 里 `ai/` 以外的代码只能引 AI 服务的类型（dependency-cruiser 的规则 `ai-service-injected`），MCP 的打包脚本也检查单文件里没有 AI 的 SDK。
@@ -311,7 +311,7 @@ packages/mcp/src/
 - 字体用系统的：`-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif`。界面文字 13px，正文字号由 Marko 定。
 - 图标用 lucide（`lucide-vue-next`，和 Marko 用同一个版本，不多占体积）：线条风格接近 macOS 的 SF Symbols。
 - 文字全部中文（X-4）：Element Plus 用 `ElConfigProvider` 设成中文。
-- 不可用的按钮是灰的，鼠标移上去显示原因（来自命令登记）：`ElTooltip` 套在按钮外面的 `span` 上，因为禁用的按钮收不到鼠标事件。
+- 不可用的按钮是灰的，鼠标移上去显示原因（来自命令登记）：`ElTooltip` 套在按钮外面的 `span` 上，因为禁用的按钮收不到鼠标事件。菜单里的项（下拉菜单、浮出的 AI 写作菜单）用原生的 `title`：浮出菜单点了动作、换了选区就收起，按钮被拿出页面，`ElTooltip` 收不到鼠标移开，提示会留在原处。
 - 危险操作的确认用 `ElMessageBox`，确认按钮用危险色，默认焦点在「取消」（U-4）。
 - 右键菜单用系统原生菜单（主进程 `Menu.popup`，命令 `menu.popup`）；对话框、下拉、提示、页签、树、表单、抽屉用 Element Plus。
 - 正文的样式由 Marko 提供，外壳只定正文区的宽度（最多 760px，居中）和边距。
@@ -446,7 +446,7 @@ front matter 里应用会写的字段：
 - 重命名时目标已存在：只有两个路径只差大小写、而且是同一个文件（`stat` 的 `dev`、`ino` 相同，用 bigint 比：NTFS 的文件 ID 超过 2^53，普通数字会把不同的文件当成同一个）才放行，其余一律报 `conflict`。
 - 原子写：用 atomically。先在同一个目录写临时文件，再改名覆盖原文件；改名遇到占用（Windows 上的 `EPERM`、`EBUSY` 等）时它自己重试，最多 7.5 秒。临时文件的名字由我们给（它的 `tmpCreate` 选项）：`.<文件名>.<随机串>.sololog-tmp`，以 `.` 开头，目录树不显示（L-1），文件监听按后缀忽略。
 - 写完把「路径 → 新哈希」告诉 watcher（3.5 节），不触发外部改动的提示；写、改名、进回收站失败时收回这个记号（`forget`），免得以后真正的外部改动被当成自己的跳过。
-- 正文按编辑器给的原样写，界面、core 都不另外规整（E-3）。Marko 2.0 原样输出 Markdown（2026-11-24 核对：改了别处以后，标题里的 `1.`、`3\.`、`\*` 都不变），所以「有未保存修改」直接比编辑器里的正文和载入时的（E-2）。以前保存前把 `## 1\.` 规整成 `## 1.`，对付的是旧版应用、Marko 1.x 存出来的转义，2026-11-25 去掉。
+- 正文按编辑器给的原样写，界面、core 都不另外规整（E-3）；「有未保存修改」直接比编辑器里的正文和载入时的（E-2）。Marko 2.0 没改过的地方原样输出（标题里的 `1.`、`3\.`、`\*` 都不变），只有改过的表格行按它的格式重写，见 11.4 节〔Marko 事项〕。
 
 ### 3.4 目录树（L-1～L-6、L-13）
 
@@ -746,15 +746,16 @@ front matter 里应用会写的字段：
 
 - 写作辅助：一次调用，用结构化输出（`output_config.format`，`json_schema`：`{ text }`），保证只返回替换后的文字，没有客套话。交给模型的是动作、选中的文字、文章标题、选区前后各 1500 字；「总结全文」给全文。界面不显示中间过程（结构化输出流出来的是 JSON 片段），显示「生成中」和「停止」，完成后显示差异（A-7）。
 - 选区（`shell/editorSelection.ts`）：Marko 2.0 的编辑器是 Tiptap（ProseMirror）。句柄上没有取选区、替换的方法，界面用句柄的 `editor()` 拿到编辑器实例（11.4 节）。
-  - 取：文本块（段落、标题、表格的格子）的内容就是 Markdown 原文（行内的标记也在文字里，Marko 只是显示时藏起来），所以按文档里的文字取选区和前后文（`doc.textBetween`，块之间空一行）。块自己的语法（标题的 `##`、列表的 `- `、代码的围栏、`$$`、表格的 `|`）不在文字里，而 Marko 写回时换的是选区对应的那整段原文——跨了这些块，换回去它们就都变成段落（全选时是整篇，差异窗口里还看不出来；核查发现）。所以只认两种选区：一个文本块里的文字，或者连着的几段文档最外层的段落，这两种按文字取到的就是原文。别的（跨块、全选 `AllSelection`、选中整个节点、几个格子 `CellSelection`）、光标在代码类的块（代码、公式、图表、HTML，`code: true`）里，菜单里灰着、写明原因（`selectionProblem`）。
+  - 取：文本块（段落、标题、表格的格子）的内容就是 Markdown 原文（行内的标记也在文字里，Marko 只是显示时藏起来），所以按文档里的文字取选区和前后文（`doc.textBetween`，块之间空一行）。块自己的语法（标题的 `##`、列表的 `- `、代码的围栏、`$$`、表格的 `|`）不在文字里，而 Marko 写回时换的是选区对应的那整段原文——跨了这些块，换回去它们就都变成段落（全选时是整篇，差异窗口里还看不出来；核查发现）。所以只认两种选区：一个文本块里的文字，或者连着的几段文档最外层的段落，这两种按文字取到的就是原文。别的（跨块、全选 `AllSelection`、选中整个节点、几个格子 `CellSelection`）、光标在代码类的块（代码、公式、图表、HTML，`code: true`）里，菜单里灰着、写明原因（`selectionProblem`）；只选中空白也算没选中文字（core 要选区去掉空白后不空）。
   - 规整：Marko 的 `insertText` 把结果原样拼进原文，不补容器的前缀。所以结果按选区所在的块规整（`fitResult`）：最外层的正文原样；标题、列表和引用这些容器里的段落合成一行（有了换行标题就断开，容器里有了空行后面的就跑出去）；表格的格子也合成一行，再转义没转义的 `|`。差异窗口显示、写回的都是规整后的。
   - 写回：先把选区放回去，再用 Marko 自己的命令 `insertText`：把选区那段原文换成结果、按 Markdown 重新解析（进编辑器的撤销历史，状态变为未保存）。不直接发 ProseMirror 的替换事务：从标题开头选到下一段再替换，Marko 的插件会报 `RangeError: Position NaN`，替换失败（2026-11-24 实测）。
   - 应用时先核对选区那段文字、它前后各 200 字、所在的块都没变（没选中文字时选区是空的，只核对选区不够：前面改过的话位置已经挪了；段落改成列表项时文字不变，规整的办法却变了），变了就不应用、说明原因。位置是 ProseMirror 的位置，核对、写回都用它。
   - 〔Marko 事项〕Marko 内部已经有 `getMarkdownWithSelection`（整篇原文和选区在原文里的偏移）、`selectSource`（按原文的偏移放选区），只是库的入口没有导出。导出以后，「原文的那一段交给模型、按偏移放回选区、再 `insertText`」跨块也能一字不差，这里的限制就能去掉。
-- 浮出的菜单（`features/assistant/AssistBubble.vue`）：Tiptap 的 BubbleMenu（`@tiptap/vue-3/menus` 的组件，插件来自 `@tiptap/extension-bubble-menu`），注册到 Marko 的编辑器上（`registerPlugin`）。菜单的元素放进正文区的滚动容器（外壳的 `.content-scroll`，`position: relative`）里，跟着正文滚动；Floating UI 把它定在选区上方，上方放不下就放到下方。不放 BubbleMenu 默认的编辑区（Marko 的 `#write`）：Marko 给 `#write` 的每个直接子元素都加了 `content-visibility: auto`，量尺寸会量错；正文的字体、Marko 外层的 `overflow` 裁剪也会带进来（第一行上面的菜单被裁掉）。
+- 浮出的菜单（`features/assistant/AssistBubble.vue`）：Tiptap 的 BubbleMenu（`@tiptap/vue-3/menus` 的组件，插件来自 `@tiptap/extension-bubble-menu`），注册到 Marko 的编辑器上（`registerPlugin`）。菜单的元素放进正文区的滚动容器（外壳的 `.content-scroll`，`position: relative`）里，跟着正文滚动；Floating UI 把它定在选区上方，上方放不下就放到下方。不放 BubbleMenu 默认的位置（编辑区的父元素，就是 Marko 外层的 `.marko-markdown-body`）：它是 `overflow: auto`，第一行上面的菜单会被裁掉。
   - 外壳（`shell/AppShell.vue`）在编辑模式下、正文给出编辑器实例以后放它（`ReaderView` 的 `editor` 事件）；切到阅读模式就拿掉，换了编辑器（换文章时 Marko 重建）就重建：组件只在挂上时读一次编辑器。BubbleMenu 会把自己的元素挪走，所以外面包一层留在原处的元素，界面插入、卸载节点时对着这一层。
   - 什么时候浮出（`shouldShow`）：编辑器有焦点、能编辑，选区不空，而且至少有一个动作能用。各动作能不能用就是命令 `ai.assist.<动作>` 的可用条件，和命令面板是同一份（编辑模式、打开了文章、A-9、`selectionProblem`）。全选、选中整个节点（图片、图表）、几个格子、代码类的块里、AI 不能读这篇时一个都用不了，就不浮出：不然点一下图片、选一段代码都会冒出一排灰按钮。这时命令面板里这几项灰着、写明原因。
-  - 按下按钮时不抢编辑器的焦点（`mousedown` 上 `preventDefault`），选区一直亮着。点了一个动作，先发一个只带 meta 的事务（键是菜单插件的键，值 `"hide"`，BubbleMenu 认它；不改文档、不进撤销历史）把菜单收起，再执行命令。不然菜单会留在弹出的输入框、差异窗口底下：按下菜单时 BubbleMenu 记下一笔，接下来编辑器失焦的那一次不收起菜单。窗口关掉、焦点回到正文时，选区还在就重新浮出。
+  - 按下按钮时不抢编辑器的焦点（`mousedown` 上 `preventDefault`），选区一直亮着。点了一个动作，先发一个只带 meta 的事务（键是菜单插件的键，值 `"hide"`，BubbleMenu 认它；不改文档、不进撤销历史）把菜单收起，再执行命令。窗口关掉、焦点回到正文时，选区还在就重新浮出。
+  - BubbleMenu 自己只在编辑器失焦时收起，而按下菜单时它记下一笔、接下来那一次失焦不收：点了动作以后（菜单会留在弹出的输入框、差异窗口底下）、按过菜单里没有按钮的地方以后，都会漏掉一次；点灰着的项时焦点落到菜单上，编辑器不会再失焦。所以另外在点到正文和菜单以外的地方（VueUse 的 `onClickOutside`，按下点在编辑器里的不算）、按 `Esc` 时也发 `"hide"`。
 - 整理建议：结构化输出 `{ title, tags, description, section }`。交给模型的是这篇文章、知识库已有的标签（按文章数取前 200 个）、目录列表（路径和标题）。`section` 必须是已有的目录，不是就丢掉这一项（界面那一项不能勾选）。提示词见 `ai/prompts.ts`。
 
 ### 7.4 对话记录（A-11）
@@ -948,7 +949,7 @@ SoloLog/
 ├── vendor/marko-<版本>.tgz   Marko 的包（11.4 节）
 ├── scripts/
 │   ├── update-marko.mjs     在 ../Marko 里打包，替换 vendor/ 里的包和依赖版本（界面用的 Tiptap 包照 Marko 装着的版本）
-│   ├── check-editor-deps.mjs 查 Tiptap / ProseMirror 在依赖树里只有一份、Tiptap 的包版本一样（11.4 节）
+│   ├── check-editor-deps.mjs 查 Tiptap / ProseMirror 在依赖树里只有一份（11.4 节）
 │   └── make-big-vault.mjs   生成 3000 篇的测试副本（X-8）
 ├── packages/
 │   ├── core/                src/、test/
@@ -958,7 +959,7 @@ SoloLog/
 └── .local/                  不进 git：开发用的内容仓库副本 dev-vault/，AI 编程工具画的图 diagrams/
 ```
 
-`.gitignore`：`node_modules/`、`packages/*/dist/`、`packages/app/out/`、`packages/app/release/`、`.local/`、`test-results/`、`.claude/settings.local.json`（Claude Code 本机的权限设置）。
+`.gitignore`：`node_modules/`、`packages/*/dist/`、`packages/app/out/`、`packages/app/release/`、`.local/`、`test-results/`、`zz-*.spec.ts` 和 `zz-*.test.ts`（临时核查用的测试，用完删掉）、`.claude/settings.local.json`（Claude Code 本机的权限设置）。
 
 全部文本文件 UTF-8 无 BOM、LF 换行（`.editorconfig`、`.gitattributes`）。
 
@@ -995,7 +996,7 @@ SoloLog/
   - 事件：`update:modelValue`、`save`、`imageData`、`outlineChange`（`saveAs`、`open` 不用；给了 `host.openLink` 以后不会再有 `openLink`、`openAnchor`）；
   - 方法：`replaceImagePlaceholder`。
 - 用到的 Marko 内部（K-1 没写进对外接口；Marko 改了要同步改这里，端到端测试会先发现）：
-  - 句柄上的 `editor()`：编辑器实例（Tiptap 的 `Editor`，类型声明里是 `unknown`；Marko 的源码注释里写明是给应用界面用的）。界面装自己的插件（下一条）、AI 写作取选区和写回、浮出的 AI 写作菜单（7.3 节）都靠它。Tiptap、ProseMirror 从开发依赖 `@tiptap/core`、`@tiptap/pm` 来，浮出的菜单用 `@tiptap/vue-3`、`@tiptap/extension-bubble-menu`。界面造的 `Plugin`、`Decoration` 要和 Marko 用的是同一份（两份的话过不了 Marko 那份的 `instanceof`，标题的 id、锚点都会坏），Tiptap 的包之间又按确切的版本号互相依赖：这四个包都写成 Marko 装着的那个 Tiptap 版本（它构建、测试用的就是这个；`npm run marko:update` 换包时同步）。`npm run check` 里的 `scripts/check-editor-deps.mjs` 按 package-lock.json 查这几个包各只有一份、Tiptap 的包版本都一样。
+  - 句柄上的 `editor()`：编辑器实例（Tiptap 的 `Editor`，类型声明里是 `unknown`；Marko 的源码注释里写明是给应用界面用的）。界面装自己的插件（下一条）、AI 写作取选区和写回、浮出的 AI 写作菜单（7.3 节）都靠它。Tiptap、ProseMirror 从开发依赖 `@tiptap/core`、`@tiptap/pm` 来，浮出的菜单用 `@tiptap/vue-3`、`@tiptap/extension-bubble-menu`。界面造的 `Plugin`、`Decoration` 要和 Marko 用的是同一份（两份的话过不了 Marko 那份的 `instanceof`，标题的 id、锚点都会坏），Tiptap 的包之间又按确切的版本号互相依赖：这四个包都写成 Marko 装着的那个 Tiptap 版本（它构建、测试用的就是这个；`npm run marko:update` 换包时同步）。`npm run check` 里的 `scripts/check-editor-deps.mjs` 按 package-lock.json 查这几个包各只有一份（版本不一样时 npm 安装就报冲突；硬装的话会多出一份，这里查得到）。
   - `features/reader/readerPlugin.ts`：注册到编辑器上的 ProseMirror 插件（`registerPlugin`，放在最前面；换文档时 Marko 沿用编辑器的插件列表建新状态，插件不会丢）。
     - 标题的 `id`：Marko 的标题渲染成没有 `id` 的 `<h2>` 这样，大纲的 `id` 由 `outlineChange` 给。第 n 个大纲项就是文档里的第 n 个 `heading` 节点（和 Marko 自己的 `jumpToAnchor` 一样按文档顺序数，进引用、列表，不进文本块），用节点装饰加上 `id="heading-<锚点>"`（加前缀免得和界面里别的元素重名，比如标题叫「app」）。点大纲（ElAnchor）、随滚动高亮、带锚点打开、搜索结果滚到小节都按这个 `id` 找标题（R-3、R-9、S-1）。
     - 本文锚点的链接：Marko 自己处理 `#标题`（光标移到标题、滚到看得见为止），不交给宿主，做不到 R-5 的「平滑滚过去、地址里记下锚点」。插件按 Marko 打开链接的规则（Ctrl 或 ⌘ 加单击），在它之前拦下 `a.md-link` 里 `href` 以 `#` 开头的，交给界面。键盘的「打开链接」（Ctrl+Shift+O）不拦，照 Marko 的做法跳。
@@ -1014,6 +1015,7 @@ SoloLog/
   - 只读时源码模式也只读（现在只调 `setEditable`，源码模式的编辑器不看它）；
   - 跨块的替换事务（从标题开头选到下一段再 `tr.insertText`）会让 Marko 的 `appendTransaction` 报 `RangeError: Position NaN`。正常输入、粘贴走它自己的命令碰不到，宿主直接发事务时会碰到。
   - `settings.theme` 变了（跟着系统切换深浅，U-1）时，已经画好的图表不按新主题重画（图表块只在源码变了时才画），要重新打开文章。应用这边不绕：能做到的办法要么在 Tiptap 背后换视图的 `nodeViews` 让它重建，要么重建整个组件（闪一下，编辑时丢撤销历史）。
+  - 表格里改过的那一行按 Marko 自己的格式重写，去掉对齐用的空格（`| 甲     | 第一行       |` 改一格后是 `| 甲z | 第一行 |`），别的行不动。所以在带对齐空格的表格里改一个字再改回去，仍算有未保存修改（E-2），保存时这一行也跟着变（E-3）；撤销能回到原样。应用这边不绕。
 
 ---
 

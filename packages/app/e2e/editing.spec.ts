@@ -233,6 +233,7 @@ test("E-2 E-3 文件里本来就写着「## 1\\.」的标题：打开、进编�
     await expect(editStatus(window)).toHaveText("未保存");
     await window.getByRole("button", { name: "保存" }).click();
     await expect(window.locator(".message-bar")).toContainText("文章已保存");
+    await expect(editStatus(window)).toHaveText("编辑");
     const saved = readVaultFile(vault, "docs/示例 demo/dots.md");
     expect(saved).toContain("## 1\\. 第一节");
     expect(saved).toContain("新加的一句。");

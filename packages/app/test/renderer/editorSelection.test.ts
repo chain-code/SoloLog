@@ -58,6 +58,14 @@ describe("A-4 写作辅助的选区（Marko 2.0 的编辑器）", () => {
     expect(readSelection(node)).toBeNull();
   });
 
+  it("只选中空白不算选中了文字（core 要选区去掉空白后不空）；插入类的照样能用", () => {
+    const spaced = doc(p("前面   后面"));
+    const from = at(spaced, "   ");
+    const state = EditorState.create({ doc: spaced, selection: TextSelection.create(spaced, from, from + 3) });
+    expect(selectionProblem(state, false)).toBe("先在正文里选中一段文字");
+    expect(selectionProblem(state, true)).toBeNull();
+  });
+
   it("替换类的动作要选中文字；插入类的只看选区末尾的光标", () => {
     expect(selectionProblem(select(at(sample, "第一段")), false)).toBe("先在正文里选中一段文字");
     const cursor = readSelection(select(at(sample, "第一段", 3)), { collapse: true });

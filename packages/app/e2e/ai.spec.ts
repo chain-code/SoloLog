@@ -86,6 +86,14 @@ function bubbleItem(window: Page, name: string) {
   return bubble(window).getByRole("button", { name, exact: true });
 }
 
+/** 正文的编辑器上装着几个浮出菜单的插件（编辑器实例是 Tiptap 挂在 .ProseMirror 元素上的） */
+function bubblePlugins(window: Page): Promise<number> {
+  return window.evaluate(() => {
+    const dom = document.querySelector(".reader .ProseMirror") as (HTMLElement & { editor?: { state: { plugins: Array<{ key: string }> } } }) | null;
+    return dom?.editor?.state.plugins.filter((plugin) => plugin.key.startsWith("sololog-assist-bubble$")).length ?? -1;
+  });
+}
+
 /** 「更多」菜单的「AI 写作…」：打开命令面板，只列出写作的几个动作；返回按名字找一项的函数（A-4） */
 async function openWritingPalette(window: Page) {
   await moreMenu(window, "AI 写作…");
@@ -203,10 +211,20 @@ test("A-4 A-7 写作辅助：选中一段，旁边浮出菜单；润色的结果
     expect(gap).toBeGreaterThanOrEqual(0);
     expect(gap).toBeLessThan(20);
     expect(box.x < range.right && box.x + box.width > range.left).toBe(true);
-    // 切到阅读模式时收起
-    await window.locator(".mode-switch").getByText("阅读", { exact: true }).click();
+    // 点到正文外面收起：先按一下菜单里不是按钮的地方（图标），再点页脚
+    await bubble(window).locator(".bubble-icon").click();
+    await window.locator(".doc-footer").click();
     await expect(bubble(window)).toBeHidden();
+    // 按 Esc 收起
+    await editBody(window, "select", "这是另一篇。");
+    await expect(bubble(window)).toBeVisible();
+    await window.keyboard.press("Escape");
+    await expect(bubble(window)).toBeHidden();
+    // 切到阅读模式时拿掉（插件也注销），回到编辑模式再装上一个
+    await window.locator(".mode-switch").getByText("阅读", { exact: true }).click();
+    await expect.poll(() => bubblePlugins(window)).toBe(0);
     await enterEditMode(window);
+    await expect.poll(() => bubblePlugins(window)).toBe(1);
     await editBody(window, "select", "这是另一篇。");
     await bubbleItem(window, "润色").click();
     const dialog = window.getByRole("dialog", { name: "AI · 润色" });
@@ -250,6 +268,13 @@ test("A-4 A-7 写作辅助：选中一段，旁边浮出菜单；润色的结果
     await expect(window.locator(".reader")).not.toContainText("接着写的一句。");
     await window.getByRole("button", { name: "重置修改" }).click();
     await expect(editStatus(window)).not.toHaveText("未保存");
+
+    // 换了文章（Marko 重建编辑器）以后照常浮出，编辑器上还是一个菜单插件
+    await treeItem(window, "长文章").click();
+    await expect(articleTitle(window)).toHaveText("长文章");
+    await editBody(window, "select", "这一段是填充的正文");
+    await expect(bubble(window)).toBeVisible();
+    await expect.poll(() => bubblePlugins(window)).toBe(1);
     expect(errors).toEqual([]);
   } finally {
     await app.close();
@@ -272,7 +297,14 @@ test("A-4 选区跨了标题、列表时要换掉选区的几项灰着（写明�
     await expect(polish).toBeDisabled();
     await expect(polish).toHaveAttribute("title", /跨了标题、列表/);
     await expect(bubbleItem(window, "续写")).toBeEnabled();
+    // 点灰着的项什么都不做；之后点到正文外面照样收起
+    await polish.click({ force: true });
+    await expect(bubble(window)).toBeVisible();
+    await window.locator(".doc-footer").click();
+    await expect(bubble(window)).toBeHidden();
     // 全选（Marko 的 Ctrl+A）：不是文字选区，一项都用不了，菜单收起；命令面板里灰着，写明原因
+    await selectBetween(window, "第二段", "小节标题");
+    await expect(bubble(window)).toBeVisible();
     await window.keyboard.press(process.platform === "darwin" ? "Meta+A" : "Control+A");
     await expect(bubble(window)).toBeHidden();
     await window.waitForTimeout(400);
