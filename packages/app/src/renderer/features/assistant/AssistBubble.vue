@@ -82,7 +82,7 @@ function run(action: AssistAction): void {
 onClickOutside(
   menu,
   () => {
-    if (shown() && Date.now() < 0) {
+    if (shown()) {
       hide();
     }
   },
