@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { JOB_NAMES, JOB_STAGES, type JobKind, type JobPath } from "@sololog/core/contract";
-import { ElAlert, ElButton, ElDialog, ElMessageBox, ElProgress, ElStep, ElSteps } from "element-plus";
+import { ElAlert, ElButton, ElDialog, ElMessageBox, ElStep, ElSteps } from "element-plus";
 import { computed, ref } from "vue";
 import { api, busyJobId, errorCode, messageOf } from "../../api/index.ts";
 import { confirmDanger } from "../../components/confirm.ts";
@@ -12,7 +12,7 @@ import ChangesList from "./ChangesList.vue";
 import PrivateFindings from "./PrivateFindings.vue";
 
 /**
- * 任务面板（J-1）：上传、发布、备份、生成向量（A-8）共用。说明和用到的路径、阶段条、结果消息、实时日志、主按钮；
+ * 任务面板（J-1）：上传、发布共用。说明和用到的路径、阶段条、结果消息、实时日志、主按钮；
  * 运行中可以取消（J-4）。关掉面板任务照常跑，再打开接着显示它。
  */
 const jobs = useJobsStore();
@@ -22,8 +22,6 @@ const vault = useVaultStore();
 const INTRO: Record<JobKind, string> = {
   upload: "把内容仓库的改动提交并推送到远端：git pull、add、commit、push。",
   publish: "在 Hugo 工程里构建站点，检查私有文章没有进站点，再把部署仓库提交并推送到远端。",
-  backup: "把内容仓库整个复制一份到备份目录（含 .git），每次一个新文件夹。",
-  embed: "把每篇文章按小节切成片段，送去向量服务生成向量，存在这台电脑上（语义搜索、问答的检索用）。只处理新的和改过的，删掉的文章的向量一并删除；中途失败、取消，已经生成的留着，下次接着做。",
 };
 
 const open = computed({
@@ -56,16 +54,6 @@ const paths = computed<JobPath[]>(() => {
       return [
         { label: "Hugo 工程", path: value(settings?.hugoProjectPath) },
         { label: "部署仓库", path: value(settings?.deployRepoPath) },
-      ];
-    case "backup":
-      return [
-        { label: "内容仓库", path: value(settings?.vaultPath) },
-        { label: "备份目录", path: value(settings?.backupRootPath) },
-      ];
-    case "embed":
-      return [
-        { label: "内容仓库", path: value(settings?.vaultPath) },
-        { label: "向量服务", path: value(settings?.ai.embedBaseUrl) },
       ];
   }
   return [];
@@ -110,12 +98,6 @@ const privateCheck = computed(() => {
   return job.value?.status === "failed" && check && check.findings.length > 0 ? check : null;
 });
 
-/** 生成向量的进度（A-8）：已处理 / 要生成的片段数 */
-const embedProgress = computed(() => {
-  const progress = job.value?.result.embed;
-  return progress && progress.total > 0 ? { ...progress, percent: Math.round((progress.done / progress.total) * 100) } : null;
-});
-
 /** 上传面板里的改动列表：任务结束、换了任务时重新读 */
 const changesKey = computed(() => `${job.value?.id ?? "none"}:${job.value?.status ?? ""}`);
 
@@ -137,13 +119,13 @@ async function showBusy(error: unknown): Promise<void> {
 }
 
 async function start(): Promise<void> {
-  // 通用规则 3：上传、发布前有未保存的修改先问（P-1、P-4）；备份、生成向量只读文件，不用问
-  if ((kind.value === "upload" || kind.value === "publish") && !(await docs.confirmDiscard())) {
-    return;
-  }
   starting.value = true;
   startError.value = "";
   try {
+    // 通用规则 3：上传、发布前先存好，不然提交的是旧内容；存不进去才问（P-1、P-4）
+    if (!(await docs.flushBeforeLeave())) {
+      return;
+    }
     await jobs.start(kind.value);
   } catch (error) {
     if (errorCode(error) === "busy") {
@@ -169,8 +151,8 @@ async function cancel(): Promise<void> {
 /** P-5：只删列出的旧文件，然后重新发布 */
 async function deleteStale(files: string[]): Promise<void> {
   const current = job.value;
-  // 删完接着发布：和「开始发布」一样，有未保存的修改先问（通用规则 3）
-  if (!current || files.length === 0 || !(await docs.confirmDiscard())) {
+  // 删完接着发布：和「开始发布」一样先存好（通用规则 3）
+  if (!current || files.length === 0 || !(await docs.flushBeforeLeave())) {
     return;
   }
   const confirmed = await confirmDanger(
@@ -202,7 +184,7 @@ async function deleteStale(files: string[]): Promise<void> {
   <ElDialog
     v-model="open"
     :title="name"
-    width="680px"
+    width="660px"
     align-center
     class="job-panel"
   >
@@ -240,18 +222,6 @@ async function deleteStale(files: string[]): Promise<void> {
       v-if="kind === 'upload' && !running"
       :reload-key="changesKey"
     />
-
-    <div
-      v-if="kind === 'embed' && embedProgress"
-      class="embed-progress"
-    >
-      <ElProgress
-        :percentage="embedProgress.percent"
-        :stroke-width="6"
-        :show-text="false"
-      />
-      <span>已处理 {{ embedProgress.done }} / {{ embedProgress.total }} 个片段</span>
-    </div>
 
     <ElAlert
       v-if="startError"
@@ -301,12 +271,6 @@ async function deleteStale(files: string[]): Promise<void> {
           </ul>
         </template>
       </template>
-      <p
-        v-if="job.result.snapshotPath"
-        class="detail"
-      >
-        备份目录：{{ job.result.snapshotPath }}
-      </p>
     </ElAlert>
 
     <PrivateFindings
@@ -342,7 +306,7 @@ async function deleteStale(files: string[]): Promise<void> {
 
 <style scoped>
 .intro {
-  margin: 0 0 10px;
+  margin: 0 0 8px;
   color: var(--text-secondary);
   font-size: var(--font-size-small);
 }
@@ -350,7 +314,7 @@ async function deleteStale(files: string[]): Promise<void> {
 .paths {
   display: grid;
   grid-template-columns: auto 1fr;
-  gap: 4px 12px;
+  gap: 2px 12px;
   margin: 0 0 14px;
   font-size: var(--font-size-small);
 }
@@ -363,32 +327,92 @@ async function deleteStale(files: string[]): Promise<void> {
   min-width: 0;
   margin: 0;
   overflow-wrap: anywhere;
-  color: var(--text);
+  user-select: text;
 }
 
 .paths dd.unset {
-  color: var(--warning);
+  color: var(--warning-text);
 }
 
+/* 阶段条：圆点加连线，做完的打绿勾 */
 .stages {
+  counter-reset: stage;
   margin-bottom: 14px;
+  padding: 0;
+  background: transparent;
+}
+
+.stages :deep(.el-step__icon) {
+  width: 18px;
+  height: 18px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--fill);
+  color: var(--text-secondary);
+  font-size: var(--font-size-tiny);
+  font-weight: 600;
+  counter-increment: stage;
+}
+
+.stages :deep(.el-step__icon:not(:has(.el-icon)))::before {
+  content: counter(stage);
+}
+
+.stages :deep(.el-step__icon .el-icon) {
+  font-size: var(--font-size-tiny);
+}
+
+.stages :deep(.is-process > .el-step__icon) {
+  background: var(--accent);
+  color: var(--text-on-accent);
+}
+
+.stages :deep(.is-success > .el-step__icon) {
+  background: var(--success);
+  color: var(--text-on-accent);
+}
+
+.stages :deep(.is-error > .el-step__icon) {
+  background: var(--danger);
+  color: var(--text-on-accent);
+}
+
+.stages :deep(.el-step__head) {
+  padding-right: 6px;
+}
+
+.stages :deep(.el-step__title) {
+  max-width: none;
+  color: var(--text-secondary);
+  font-size: var(--font-size-small);
+  font-weight: normal;
+  line-height: 18px;
+}
+
+.stages :deep(.el-step__title.is-process) {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.stages :deep(.el-step__arrow::before) {
+  position: static;
+  width: 100%;
+  height: 2px;
+  margin: 0 8px;
+  background: var(--fill);
+  transform: none;
+}
+
+.stages :deep(.el-step:has(> .is-success) .el-step__arrow::before) {
+  background: var(--success);
+}
+
+.stages :deep(.el-step__arrow::after) {
+  display: none;
 }
 
 .result {
   margin-bottom: 12px;
-}
-
-.embed-progress {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-bottom: 12px;
-  color: var(--text-secondary);
-  font-size: var(--font-size-small);
-}
-
-.embed-progress .el-progress {
-  flex: 1;
 }
 
 .detail {

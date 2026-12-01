@@ -2,7 +2,7 @@
   "name": "@sololog/mcp",
   "version": "0.2.0",
   "private": true,
-  "description": "SoloLog 的 MCP 服务：外部工具（Claude Code 等）搜索、读写内容仓库（M-1～M-5）",
+  "description": "SoloLog 的 MCP 服务：AI 工具（Claude Code 等）搜索、读写内容仓库（M-1～M-5）",
   "type": "module",
   "scripts": {
     "build": "node build.mjs"

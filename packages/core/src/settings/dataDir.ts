@@ -15,8 +15,8 @@ function pathFor(platform: NodeJS.Platform): path.PlatformPath {
   return platform === "win32" ? path.win32 : path.posix;
 }
 
-/** 系统的应用数据根目录：Windows 的 %APPDATA%，macOS 的 ~/Library/Application Support */
-function appDataRoot(options: PlatformContext): string {
+/** 系统的应用数据根目录：Windows 的 %APPDATA%，macOS 的 ~/Library/Application Support（PicGo 的配置也在这下面，C-3） */
+export function appDataRoot(options: PlatformContext): string {
   const platform = options.platform ?? process.platform;
   const env = options.env ?? process.env;
   const home = options.home ?? os.homedir();

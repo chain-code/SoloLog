@@ -1,11 +1,9 @@
-import { createHash } from "node:crypto";
-import path from "node:path";
 import MarkdownIt, { type Token } from "markdown-it";
 
 /** 一个片段最多这么多字，超过的按空行（段落）再切（docs/architecture.md 6.1 节） */
 export const MAX_CHUNK_CHARS = 1500;
 
-/** 全文索引、向量都以片段为单位 */
+/** 全文索引、问答的检索都以片段为单位 */
 export interface Chunk {
   /** <文章路径>#<序号> */
   id: string;
@@ -19,8 +17,6 @@ export interface Chunk {
   /** 纯文字：Markdown 的标记去掉了，代码块、行内代码、图片的说明保留 */
   text: string;
   private: boolean;
-  /** 文章标题、小节标题加文字的哈希（送去生成向量的就是这三样，7.5 节）：向量按它增量更新，只改了标题也要重新生成 */
-  hash: string;
 }
 
 export interface ChunkInput {
@@ -95,41 +91,6 @@ function pack(blocks: string[]): string[] {
   return parts;
 }
 
-function hashOf(text: string): string {
-  return createHash("sha256").update(text).digest("hex").slice(0, 16);
-}
-
-/**
- * 正文里的链接指向的文章（S-4，docs/architecture.md 6.3 节）：只认标准 Markdown 链接里指向 .md 文件的，
- * 相对当前文章解析（以 / 开头的相对 docs/，前面的 docs/ 可以带也可以不带）；网址、锚点、跑到 docs/ 外面的不算。
- */
-export function resolveDocLink(fromPath: string, href: string): string | null {
-  const raw = href.trim().replace(/^<(.*)>$/, "$1");
-  if (!raw || /^[a-z][a-z0-9+.-]*:/i.test(raw) || raw.startsWith("#") || raw.startsWith("//")) {
-    return null;
-  }
-  // 一段一段地解码：%23 这类（文件名里的 #）decodeURI 不解，阅读视图那边按 decodeURIComponent 解
-  const target = raw
-    .replace(/[?#].*$/, "")
-    .split("/")
-    .map((segment) => {
-      try {
-        return decodeURIComponent(segment);
-      } catch {
-        return segment;
-      }
-    })
-    .join("/");
-  if (!/\.md$/i.test(target)) {
-    return null;
-  }
-  const joined = target.startsWith("/")
-    ? target.replace(/^\/+(docs\/)?/, "")
-    : path.posix.join(path.posix.dirname(fromPath), target.replace(/\\/g, "/"));
-  const normalized = path.posix.normalize(joined).replace(/^\.\//, "");
-  return normalized === ".." || normalized.startsWith("../") ? null : normalized;
-}
-
 /**
  * 按一到三级标题把文章切成片段（S-1、docs/architecture.md 6.1 节）：标题由 markdown-it 解析出来，
  * 代码块里的 # 不算；第一个标题之前的内容是第一段（小节标题为空）；超过 1500 字的按段落再切。
@@ -137,22 +98,7 @@ export function resolveDocLink(fromPath: string, href: string): string | null {
  * 留一个空片段，按文章标题能搜到。
  */
 export function chunkDoc(input: ChunkInput): Chunk[] {
-  return analyzeDoc(input).chunks;
-}
-
-/** 一次解析出片段和链接（链到的文章路径，去重；一到三级标题里的链接也算） */
-export function analyzeDoc(input: ChunkInput): { chunks: Chunk[]; links: string[] } {
   const tokens = markdown.parse(input.body, {});
-  const links = new Set<string>();
-  const collectLinks = (inline: Token) => {
-    for (const child of inline.children ?? []) {
-      const href = child.type === "link_open" ? child.attrGet("href") : null;
-      const target = href === null ? null : resolveDocLink(input.path, String(href));
-      if (target && target !== input.path) {
-        links.add(target);
-      }
-    }
-  };
   const sections: Section[] = [{ heading: "", blocks: [] }];
   for (let index = 0; index < tokens.length; index += 1) {
     const token = tokens[index];
@@ -161,15 +107,9 @@ export function analyzeDoc(input: ChunkInput): { chunks: Chunk[]; links: string[
     }
     if (token.type === "heading_open" && ["h1", "h2", "h3"].includes(token.tag)) {
       const inline = tokens[index + 1];
-      if (inline) {
-        collectLinks(inline);
-      }
       sections.push({ heading: inline ? inlineText(inline).trim() : "", blocks: [] });
       index += 1;
       continue;
-    }
-    if (token.type === "inline") {
-      collectLinks(token);
     }
     const text = blockText(token);
     if (text) {
@@ -198,12 +138,11 @@ export function analyzeDoc(input: ChunkInput): { chunks: Chunk[]; links: string[
         headingNo,
         text,
         private: input.private,
-        hash: hashOf(`${input.title}\n${section.heading}\n${text}`),
       });
     }
   }
   if (chunks.length === 0) {
-    chunks.push({ id: `${input.path}#0`, path: input.path, docTitle: input.title, heading: "", headingNo: 0, text: "", private: input.private, hash: hashOf(`${input.title}\n\n`) });
+    chunks.push({ id: `${input.path}#0`, path: input.path, docTitle: input.title, heading: "", headingNo: 0, text: "", private: input.private });
   }
-  return { chunks, links: [...links] };
+  return chunks;
 }

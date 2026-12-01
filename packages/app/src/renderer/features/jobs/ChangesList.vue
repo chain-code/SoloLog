@@ -180,37 +180,40 @@ const patch = computed(() => {
 
 <style scoped>
 .changes {
-  margin-bottom: 14px;
+  margin-bottom: 12px;
 }
 
 .changes-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 6px;
+  margin: 0 2px 4px;
 }
 
 .changes-title {
-  color: var(--text);
+  color: var(--text-secondary);
   font-size: var(--font-size-small);
   font-weight: 600;
 }
 
 .note {
-  margin: 4px 0;
+  margin: 6px 2px;
   color: var(--text-secondary);
   font-size: var(--font-size-small);
 }
 
 .note.error {
-  color: var(--danger);
+  color: var(--danger-text);
 }
 
 .entries {
   max-height: 168px;
   margin: 0;
   overflow-y: auto;
-  padding: 0;
+  padding: 4px;
+  border-radius: var(--radius-group);
+  background: var(--group-bg);
+  box-shadow: var(--shadow-group);
   list-style: none;
 }
 
@@ -219,20 +222,19 @@ const patch = computed(() => {
   align-items: center;
   gap: 8px;
   width: 100%;
-  padding: 3px 6px;
+  padding: 4px 8px;
   border: 0;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius);
   background: transparent;
   color: var(--text);
   font: inherit;
   font-size: var(--font-size-small);
   text-align: left;
-  cursor: pointer;
 }
 
 .entry:hover,
 .entry:focus-visible {
-  background: var(--hover);
+  background: var(--fill);
 }
 
 .path {

@@ -7,6 +7,7 @@ import {
   directIndexPath,
   findNode,
   findSection,
+  hasDocument,
   isSpecialIndex,
   matchesKeyword,
 } from "../../src/renderer/stores/treeUtils.ts";
@@ -56,7 +57,7 @@ describe("L-4 按标题过滤（目录里有匹配项时目录留下、过滤时
   });
 });
 
-describe("S-1、S-2 所在目录", () => {
+describe("S-1 所在目录", () => {
   it("S-1 文章是它上面的各级目录；普通目录的目录页是它上面的各级目录（不算它自己）", () => {
     expect(ancestorTitles(tree, "go/basic/a.md")).toEqual(["Go", "基础"]);
     expect(ancestorTitles(tree, "go/basic/_index.md")).toEqual(["Go"]);
@@ -70,6 +71,19 @@ describe("S-1、S-2 所在目录", () => {
 
   it("R-7 普通目录的目录页不算特殊目录页", () => {
     expect(isSpecialIndex(tree, "go/basic/_index.md")).toBe(false);
+  });
+});
+
+describe("R-5 链接指向的文章在不在", () => {
+  it("R-5 文章、目录页都算；不分大小写；目录本身、没有的不算", () => {
+    expect(hasDocument(tree, "go/basic/a.md")).toBe(true);
+    expect(hasDocument(tree, "Go/Basic/A.md")).toBe(true);
+    expect(hasDocument(tree, "go/basic/_index.md")).toBe(true);
+    expect(hasDocument(tree, "about/_index.md")).toBe(true);
+    expect(hasDocument(tree, "go/basic")).toBe(false);
+    expect(hasDocument(tree, "go/_index.md")).toBe(false);
+    expect(hasDocument(tree, "missing.md")).toBe(false);
+    expect(hasDocument([], "go/flag.md")).toBe(false);
   });
 });
 

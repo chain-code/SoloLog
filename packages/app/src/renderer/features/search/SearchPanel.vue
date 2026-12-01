@@ -1,11 +1,10 @@
 <script setup lang="ts">
-import type { SearchHit, SearchSection, SemanticHit } from "@sololog/core/contract";
+import type { SearchHit, SearchSection } from "@sololog/core/contract";
 import { watchDebounced } from "@vueuse/core";
-import { ElInput, ElProgress, ElSwitch, ElTooltip } from "element-plus";
+import { ElInput, ElProgress } from "element-plus";
 import { Lock, Search } from "lucide-vue-next";
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { api, messageOf } from "../../api/index.ts";
-import { useAssistantStore } from "../../stores/assistant.ts";
 import { useSearchStore } from "../../stores/search.ts";
 import { ancestorTitles } from "../../stores/treeUtils.ts";
 import { useVaultStore } from "../../stores/vault.ts";
@@ -14,36 +13,22 @@ import { useOpenAtSection } from "../../shell/openAtSection.ts";
 /**
  * 全文搜索（S-1）：在全部文章的标题和正文里搜，结果按相关度排；每条是文章标题、所在目录、命中的小节和一段上下文（关键字高亮），
  * 私有文章带锁。点一条打开那篇文章，滚到命中的小节。索引建好之前提示「正在建立索引」。
- * 打开「语义」开关（S-7）后字面、语义一起找，每条标出是怎么命中的；生成向量、填好向量服务的密钥之前开关不可用，鼠标提示原因。
  */
 const search = useSearchStore();
 const vault = useVaultStore();
-const assistant = useAssistantStore();
 const openAtSection = useOpenAtSection();
 
-/** S-7：开关打开、而且现在能用（密钥清掉、换了向量模型时自动回到全文搜索） */
-const semanticOn = computed(() => search.semantic && assistant.semanticBlocker === null);
-const MATCH_LABELS = { literal: "字面", semantic: "语义", both: "字面 + 语义" } as const;
-
-function find(query: string, limit: number): Promise<Array<SearchHit | SemanticHit>> {
-  return semanticOn.value ? api.search.semantic.query({ q: query, limit }) : api.search.fulltext.query({ q: query, limit });
-}
-
-function matchOf(hit: SearchHit | SemanticHit): string | null {
-  return "match" in hit ? MATCH_LABELS[hit.match] : null;
+function find(query: string, limit: number): Promise<SearchHit[]> {
+  return api.search.fulltext.query({ q: query, limit });
 }
 
 const input = ref<InstanceType<typeof ElInput> | null>(null);
-const hits = ref<Array<SearchHit | SemanticHit>>([]);
+const hits = ref<SearchHit[]>([]);
 const searching = ref(false);
 const error = ref("");
 let sequence = 0;
-/** hits 是按哪个查询、哪种搜法搜出来的 */
+/** hits 是按哪个查询搜出来的 */
 let searched = "";
-
-function keyOf(query: string): string {
-  return `${semanticOn.value ? "semantic" : "text"}:${query}`;
-}
 
 async function run(): Promise<void> {
   const query = search.query.trim();
@@ -60,7 +45,7 @@ async function run(): Promise<void> {
     if (current === sequence) {
       hits.value = result;
       error.value = "";
-      searched = keyOf(query);
+      searched = query;
     }
   } catch (failure) {
     if (current === sequence) {
@@ -73,10 +58,7 @@ async function run(): Promise<void> {
   }
 }
 
-// 「语义」开着时每次搜索都要请求向量服务：打字停久一点再搜（S-7）
-watchDebounced(() => search.query, run, { debounce: () => (semanticOn.value ? 500 : 120) });
-// 开关、能不能用变了：按现在的字重搜
-watch(semanticOn, run);
+watchDebounced(() => search.query, run, { debounce: 120 });
 // 索引建好、更新以后，按现在的字重搜一次
 watch(() => search.revision, run);
 // 索引重新建了（换了内容仓库）：旧仓库的结果不再显示
@@ -100,7 +82,7 @@ async function openFirst(): Promise<void> {
   if (!query) {
     return;
   }
-  if (keyOf(query) === searched) {
+  if (query === searched) {
     const first = hits.value[0];
     if (first) {
       open(first);
@@ -153,7 +135,7 @@ function pieces(section: SearchSection): Array<{ text: string; mark: boolean }> 
   return result;
 }
 
-function open(hit: SearchHit | SemanticHit, section?: SearchSection): void {
+function open(hit: SearchHit, section?: SearchSection): void {
   void openAtSection(hit.path, section ?? hit.sections[0]);
 }
 </script>
@@ -163,33 +145,16 @@ function open(hit: SearchHit | SemanticHit, section?: SearchSection): void {
     <ElInput
       ref="input"
       v-model="search.query"
-      class="search-input"
+      class="search-field search-input"
       clearable
       placeholder="搜索标题和正文"
       aria-label="全文搜索"
       @keydown.enter="openFirst"
     >
       <template #prefix>
-        <Search class="input-icon" />
+        <Search />
       </template>
     </ElInput>
-    <div class="search-options">
-      <ElTooltip
-        :content="assistant.semanticBlocker ?? ''"
-        :disabled="assistant.semanticBlocker === null"
-        placement="bottom-start"
-      >
-        <span class="semantic-switch">
-          <ElSwitch
-            v-model="search.semantic"
-            size="small"
-            aria-label="语义"
-            :disabled="assistant.semanticBlocker !== null"
-          />
-          <span :class="{ disabled: assistant.semanticBlocker !== null }">语义</span>
-        </span>
-      </ElTooltip>
-    </div>
 
     <div
       v-if="!search.status.ready"
@@ -219,11 +184,7 @@ function open(hit: SearchHit | SemanticHit, section?: SearchSection): void {
       v-else-if="!search.query.trim()"
       class="note"
     >
-      {{
-        semanticOn
-          ? "输入要找的内容，按意思找相近的文章，不要求字面包含；字面命中的也一起列出。"
-          : "输入关键字，在全部文章的标题和正文里搜；多个词之间用空格隔开，都要包含。"
-      }}
+      输入关键字，在全部文章的标题和正文里搜；多个词之间用空格隔开，都要包含。
     </p>
     <p
       v-else-if="!searching && hits.length === 0 && search.status.ready"
@@ -249,10 +210,6 @@ function open(hit: SearchHit | SemanticHit, section?: SearchSection): void {
             class="hit-lock"
             aria-label="私有"
           />
-          <span
-            v-if="matchOf(hit)"
-            class="match-tag"
-          >{{ matchOf(hit) }}</span>
         </button>
         <span
           v-if="folderOf(hit.path)"
@@ -271,7 +228,7 @@ function open(hit: SearchHit | SemanticHit, section?: SearchSection): void {
             <span
               v-if="section.heading"
               class="section-heading"
-            >§ {{ section.heading }}</span>
+            >{{ section.heading }}</span>
             <span
               v-if="section.snippet"
               class="snippet"
@@ -292,67 +249,31 @@ function open(hit: SearchHit | SemanticHit, section?: SearchSection): void {
   flex-direction: column;
   min-height: 0;
   height: 100%;
-  padding: 0 8px;
 }
 
 .search-input {
   flex: none;
-  margin-bottom: 6px;
-}
-
-.search-options {
-  display: flex;
-  flex: none;
-  justify-content: flex-end;
-  margin: 0 4px 6px;
-}
-
-.semantic-switch {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--text-secondary);
-  font-size: var(--font-size-small);
-}
-
-.semantic-switch .disabled {
-  color: var(--text-tertiary);
-}
-
-.match-tag {
-  flex: none;
-  margin-left: auto;
-  padding: 0 6px;
-  border-radius: 999px;
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-size: var(--font-size-tiny);
-  font-weight: 500;
-  line-height: 18px;
-}
-
-.input-icon {
-  width: 14px;
-  height: 14px;
+  width: auto;
+  margin: 0 12px 8px;
 }
 
 .indexing {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  margin: 0 4px 8px;
+  margin: 0 18px 8px;
   color: var(--text-secondary);
   font-size: var(--font-size-tiny);
 }
 
 .note {
-  margin: 4px;
+  margin: 4px 18px;
   color: var(--text-secondary);
   font-size: var(--font-size-small);
 }
 
 .note.error {
-  color: var(--danger);
+  color: var(--danger-text);
 }
 
 .hits {
@@ -360,45 +281,48 @@ function open(hit: SearchHit | SemanticHit, section?: SearchSection): void {
   min-height: 0;
   margin: 0;
   overflow-y: auto;
-  padding: 0 0 12px;
+  padding: 0 5px 12px 10px;
   list-style: none;
 }
 
+/* 一条结果一张圆角卡片 */
 .hit {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  padding: 6px 4px 8px;
-  border-bottom: 1px solid var(--separator);
+  gap: 1px;
+  margin-bottom: 2px;
+  padding: 7px 3px 5px;
+  border-radius: var(--radius-group);
+}
+
+.hit:hover {
+  background: var(--hover);
 }
 
 .hit-head,
 .hit-section {
   border: 0;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-small);
   background: transparent;
   color: inherit;
   font: inherit;
   text-align: left;
-  cursor: pointer;
 }
 
 .hit-head {
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 2px 4px;
+  gap: 5px;
+  padding: 0 5px;
 }
 
 .hit-head:hover .hit-title,
 .hit-head:focus-visible .hit-title {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .hit-title {
   overflow: hidden;
-  color: var(--text);
-  font-size: var(--font-size-ui);
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -406,15 +330,15 @@ function open(hit: SearchHit | SemanticHit, section?: SearchSection): void {
 
 .hit-lock {
   flex: none;
-  width: 12px;
-  height: 12px;
-  color: var(--text-tertiary);
+  width: 11px;
+  height: 11px;
+  color: var(--text-secondary);
 }
 
 .hit-folder {
-  padding: 0 4px;
   overflow: hidden;
-  color: var(--text-tertiary);
+  padding: 0 5px;
+  color: var(--text-secondary);
   font-size: var(--font-size-tiny);
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -424,32 +348,31 @@ function open(hit: SearchHit | SemanticHit, section?: SearchSection): void {
   display: flex;
   flex-direction: column;
   gap: 1px;
-  padding: 3px 4px;
+  padding: 3px 5px;
 }
 
 .hit-section:hover,
 .hit-section:focus-visible {
-  background: var(--hover);
+  background: var(--fill);
 }
 
 .section-heading {
   color: var(--text-secondary);
   font-size: var(--font-size-tiny);
+  font-weight: 500;
 }
 
 .snippet {
   display: -webkit-box;
   overflow: hidden;
-  color: var(--text-secondary);
   font-size: var(--font-size-small);
-  line-height: 1.5;
+  line-height: 1.45;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
 }
 
 .snippet mark {
-  border-radius: 2px;
-  background: var(--accent-soft);
-  color: var(--text);
+  background: var(--mark);
+  color: inherit;
 }
 </style>

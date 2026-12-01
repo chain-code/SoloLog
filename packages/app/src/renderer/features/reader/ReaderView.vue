@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import type { Editor } from "@tiptap/core";
-import { usePreferredDark } from "@vueuse/core";
-import { ElAlert, ElSkeleton } from "element-plus";
+import { ElResult, ElSkeleton } from "element-plus";
 import {
   type ImageInsertRequest,
   MarkoMarkdownBody,
@@ -9,21 +8,24 @@ import {
   type MarkoMarkdownBodyHandle,
   type OutlineItem,
 } from "marko-editor";
-import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from "vue";
+import { MAX_IMAGE_BYTES } from "@sololog/core/contract";
 import { api, errorCode, messageOf } from "../../api/index.ts";
 import { runCommand } from "../../shell/commands.ts";
-import MessageBar from "../../shell/MessageBar.vue";
 import { useNavigation } from "../../shell/navigation.ts";
 import { useDocStore } from "../../stores/doc.ts";
-import { useUiStore } from "../../stores/ui.ts";
+import { type UiMessage, useUiStore } from "../../stores/ui.ts";
 import { toTocItems, useOutlineStore } from "../../stores/outline.ts";
+import LinkCard from "./LinkCard.vue";
+import { blockLinkElement, isOpenClick } from "./linkPlugin.ts";
+import { useLinks } from "./linkTargets.ts";
 import { installReaderPlugin, type ReaderPlugin } from "./readerPlugin.ts";
 import { scrollToHeading, scrollToHeadingWhenReady } from "./scroll.ts";
-import { resolveDocHref, resolveResourceUrl, safeDecode } from "./vaultPaths.ts";
+import { resolveResourceUrl } from "./vaultPaths.ts";
 
 /**
- * 正文（R-1～R-10、E-1～E-3、E-10）：阅读模式只读，编辑模式可改（所见即所得）；上面是消息，下面是页脚。
- * 滚动的是外面的正文区。
+ * 正文（R-1～R-11、E-2、E-3、E-10）：一直可以改（Typora 式的所见即所得，E-2），改了自动保存（E-3）；
+ * 下面是页脚。滚动的是外面的正文区。
  */
 const props = defineProps<{
   path: string;
@@ -32,40 +34,39 @@ const props = defineProps<{
   special: boolean;
   scroller: HTMLElement | null;
 }>();
-/** editor：正文的编辑器建好、重建、拿掉时给出（AI 写作取选区、浮出的菜单用，A-4） */
+/** editor：正文的编辑器建好、重建、拿掉时给出（划词菜单用，A-4） */
 const emit = defineEmits<{ navigate: []; editor: [instance: Editor | null] }>();
 
 const nav = useNavigation();
 const docs = useDocStore();
 const ui = useUiStore();
 const outline = useOutlineStore();
-const dark = usePreferredDark();
 /** Marko 2.0 的组件另外给出编辑器实例（Tiptap；类型声明里是 unknown，docs/architecture.md 11.4 节） */
 const marko = ref<(MarkoMarkdownBodyHandle & { editor(): unknown }) | null>(null);
 
 const footerPath = computed(() => props.path || "_index.md");
 /** 只按文章换编辑器：保存、外部重新载入时不重建，免得丢掉光标 */
 const bodyKey = computed(() => docs.doc?.path ?? "");
-/** 正文的主题跟着系统的深浅走（U-1） */
-const markoSettings = computed(() => ({
-  theme: dark.value ? ("dark" as const) : ("solo" as const),
-  // Marko 2.0 的源码模式（Ctrl+/）、专注模式（F8）、打字机模式（F9）应用里不用：源码模式不管只读，
-  // 进去以后切到阅读模式还能改正文；关掉这几个键（null 是 Marko 不处理），模式本身按默认的关着
+/** 正文用 Marko 自带的浅色主题，不覆盖它的样式（R-1、U-1） */
+const markoSettings = {
+  theme: "solo" as const,
+  // Marko 2.0 的源码模式（Ctrl+/）、专注模式（F8）、打字机模式（F9）应用里不用：源码模式下正文视图藏起来，
+  // 点大纲、搜索结果滚到小节都不起作用；关掉这几个键（null 是 Marko 不处理），模式本身按默认的关着
   keyBindings: { toggleSourceMode: null, toggleFocusMode: null, toggleTypewriterMode: null },
-}));
+};
 
 /**
  * 交给 Marko 的外部能力（Marko 2.0 的 host）：
- * - 正文里的相对资源地址按文章所在的目录解析成站内路径（协议只放行图片）；链接的地址原样（打开时由 onAnchor 解析）。
- * - 打开链接（Ctrl+单击、Ctrl+Shift+O）：原样的地址交给 onAnchor。不给的话 Marko 按 1.x 的规则发 openLink、openAnchor
- *   事件，本地 Markdown 链接的锚点会被去掉（R-9 带锚点打开就做不到）。本文锚点的单击在 readerPlugin 里先拦下。
+ * - 正文里的相对资源地址按文章所在的目录解析成站内路径（协议只放行图片）；链接的地址原样（打开时由 openLink 解析）。
+ * - 打开链接（Ctrl+Shift+O）：原样的地址交给 openLink。不给的话 Marko 按 1.x 的规则发 openLink、openAnchor
+ *   事件，本地 Markdown 链接的锚点会被去掉（R-9 带锚点打开就做不到）。单击链接在 linkPlugin 里先拦下。
  * - 插入图片失败的提示用应用的消息。
  */
 const markoHost = computed<Partial<MarkoEditorHost>>(() => {
   const docPath = docs.doc?.path ?? props.path;
   return {
     resolveUrl: (url, kind) => (kind === "link" ? url : resolveResourceUrl(docPath, url)),
-    openLink: (url) => onAnchor(url),
+    openLink,
     reportError: (message) => ui.error(message),
   };
 });
@@ -76,7 +77,11 @@ function editor(): Editor | null {
   return instance && !instance.isDestroyed ? instance : null;
 }
 
-/** 正文标题的 id、本文锚点的单击（readerPlugin.ts）：每次建好编辑器装上，按大纲给的 id 标；再把编辑器交给外壳 */
+/** 现在的编辑器（链接的小窗用）；没有时是 null */
+const liveEditor = shallowRef<Editor | null>(null);
+const root = ref<HTMLElement | null>(null);
+
+/** 标题的 id、链接的单击、分列（readerPlugin.ts）：每次建好编辑器装上，标题按大纲给的 id 标；再把编辑器交给外壳 */
 let plugin: ReaderPlugin | null = null;
 let outlineIds: string[] = [];
 
@@ -85,9 +90,10 @@ watch(marko, () => {
   plugin = null;
   const instance = editor();
   if (instance) {
-    plugin = installReaderPlugin(instance, { openAnchor: onAnchor });
+    plugin = installReaderPlugin(instance, { openLink });
     plugin.setHeadingIds(outlineIds);
   }
+  liveEditor.value = instance;
   emit("editor", instance);
 });
 
@@ -155,69 +161,125 @@ function goToHeading(id: string): void {
   recordAnchor(id);
 }
 
+const describeLink = useLinks(() => props.path);
+
 /**
  * R-5 打开正文里的链接（原样的地址）：本文锚点滚过去；仓库里的另一篇文章在应用里打开（带锚点的定位到那个标题，R-9）；
- * 外部网址用系统浏览器打开，只允许 http、https、mailto
+ * 外部网址用系统浏览器打开，只允许 http、https、mailto。打不开的提示原因
  */
-function onAnchor(href: string): void {
-  const target = href.trim();
-  if (!target) {
-    return;
-  }
-  if (target.startsWith("#")) {
-    const id = safeDecode(target.slice(1));
-    if (id) {
-      goToHeading(id);
-    }
-    return;
-  }
-  const url = target.startsWith("//") ? `https:${target}` : target;
-  if (/^(https?|mailto):/i.test(url)) {
-    api.shell.openExternal.mutate({ url }).catch((error: unknown) => {
+function openLink(href: string): void {
+  const { target, problem } = describeLink(href);
+  if (problem !== null) {
+    ui.error(problem);
+  } else if (target.kind === "heading") {
+    goToHeading(target.id);
+  } else if (target.kind === "doc") {
+    void nav.openDoc(target.path, target.anchor || undefined);
+  } else if (target.kind !== "invalid") {
+    api.shell.openExternal.mutate({ url: target.url }).catch((error: unknown) => {
       ui.error(messageOf(error, "链接地址无效，无法打开"));
     });
-    return;
   }
-  const doc = resolveDocHref(props.path, target);
-  if (doc) {
-    void nav.openDoc(doc.path, doc.anchor || undefined);
-    return;
-  }
-  ui.error("链接地址无效，无法打开");
-}
-
-function dataUrlBytes(dataUrl: string): Uint8Array<ArrayBuffer> {
-  const base64 = dataUrl.slice(dataUrl.indexOf(",") + 1);
-  return Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
 }
 
 /**
- * E-10 插入图片：Marko 先在正文里放好占位，这里按图片策略（C-3）存好或上传，换成图片；
- * 失败时去掉占位并提示原因。
+ * HTML 块里的链接、图片上的链接：Marko 在按下鼠标时就进入源码、不交给编辑器的 handleClick，在捕获阶段先拦下（R-5）。
+ * 按住 Alt 的不拦，照 Marko 的做法进入源码
+ */
+function blockLinkOf(event: MouseEvent): HTMLAnchorElement | null {
+  return isOpenClick(event) ? blockLinkElement(event.target) : null;
+}
+
+function onMousedownCapture(event: MouseEvent): void {
+  if (blockLinkOf(event)) {
+    event.preventDefault();
+    event.stopPropagation();
+  }
+}
+
+function onClickCapture(event: MouseEvent): void {
+  const link = blockLinkOf(event);
+  if (link) {
+    event.preventDefault();
+    event.stopPropagation();
+    openLink(link.getAttribute("href") ?? "");
+  }
+}
+
+/** 请求里的图片：一般是 File；data: 地址的按地址里写的类型还原成 File */
+function imageFile(request: ImageInsertRequest): File {
+  if ("file" in request) {
+    return request.file;
+  }
+  const bytes = Uint8Array.from(atob(request.dataUrl.slice(request.dataUrl.indexOf(",") + 1)), (char) => char.charCodeAt(0));
+  return new File([bytes], request.name, { type: /^data:([^;,]+)/.exec(request.dataUrl)?.[1] ?? "" });
+}
+
+/** 没传上去、等着「重试」的图片，和说明它们的那条消息（消息收掉了就不再算） */
+let failedImages: File[] = [];
+let failedMessage: UiMessage | null = null;
+
+/** 没传上去：说明原因，带「重试」；一次贴的几张都没传上去时一起重试 */
+function uploadFailed(file: File, reason: string): void {
+  failedImages = ui.message !== null && ui.message === failedMessage ? [...failedImages, file] : [file];
+  const count = failedImages.length;
+  ui.error(count > 1 ? `${count} 张图片没传上去：${reason}` : reason, { label: "重试", run: pasteAgain });
+  failedMessage = ui.message;
+}
+
+/** 「重试」：把没传上去的再贴进正文（光标所在处），Marko 照样先放占位、再发 imageData */
+function pasteAgain(): void {
+  const view = editor()?.view;
+  const files = failedImages;
+  if (!view) {
+    return;
+  }
+  ui.clearMessage();
+  for (const file of files) {
+    const transfer = new DataTransfer();
+    transfer.items.add(file);
+    view.dom.dispatchEvent(new ClipboardEvent("paste", { clipboardData: transfer, bubbles: true, cancelable: true }));
+  }
+}
+
+/**
+ * E-10 插入图片：Marko 先在正文里放好占位（imageData 事件），这里传到图床，拿到网址后换成图片（replaceImagePlaceholder）。
+ * 失败时去掉占位、提示原因，带「重试」（同样的图再传一次）；还没配图床时 core 不传，提示「还没配图床」，带「打开设置」。
+ * 私有文章也一样传；图片不存进内容仓库
  */
 async function onImage(request: ImageInsertRequest): Promise<void> {
-  const placeholder = request.placeholder;
-  const doc = docs.doc;
+  const replace = (url: string | null) => {
+    if (request.placeholder) {
+      marko.value?.replaceImagePlaceholder(request.placeholder, url);
+    }
+  };
+  if (request.kind && request.kind !== "image") {
+    replace(null);
+    ui.error("只能插入图片");
+    return;
+  }
+  const docPath = docs.doc?.path;
+  const file = imageFile(request);
+  if (file.size > MAX_IMAGE_BYTES) {
+    // 太大的不用整张交给主进程再拒绝
+    replace(null);
+    ui.error("图片不能超过 20MB");
+    return;
+  }
   try {
-    if (!doc) {
-      throw new Error("没有打开的文章");
-    }
-    if (request.kind && request.kind !== "image") {
-      ui.error("只能插入图片");
-      if (placeholder) marko.value?.replaceImagePlaceholder(placeholder, null);
-      return;
-    }
-    const bytes = "file" in request ? new Uint8Array(await request.file.arrayBuffer()) : dataUrlBytes(request.dataUrl);
-    const { src } = await api.asset.insert.mutate({ doc: doc.path, name: request.name, bytes });
-    if (placeholder) {
-      marko.value?.replaceImagePlaceholder(placeholder, src, request.name.replace(/\.[^.]+$/, ""));
-    }
+    const { url } = await api.image.upload.mutate({ bytes: new Uint8Array(await file.arrayBuffer()), type: file.type });
+    replace(url);
   } catch (error) {
-    if (placeholder) {
-      marko.value?.replaceImagePlaceholder(placeholder, null);
-    }
+    replace(null);
     const code = errorCode(error);
-    ui.error(code && code !== "internal" ? messageOf(error) : messageOf(error, "图片读取失败，请重试"));
+    if (code === "not_configured") {
+      ui.error(messageOf(error), { label: "打开设置", run: () => ui.openSettings("image") });
+    } else if (code === "bad_request" || docs.doc?.path !== docPath) {
+      // 类型不对，重传也一样；换了文章就不往别的文章里贴
+      ui.error(messageOf(error, "图片没传上去"));
+    } else {
+      uploadFailed(file, messageOf(error, "图片没传上去"));
+    }
   }
 }
 
@@ -226,10 +288,12 @@ defineExpose({ recordAnchor });
 
 <template>
   <div
+    ref="root"
     class="reader"
-    :class="{ special, editing: ui.mode === 'edit' }"
+    :class="{ special }"
+    @mousedown.capture="onMousedownCapture"
+    @click.capture="onClickCapture"
   >
-    <MessageBar />
     <Transition
       name="fade-content"
       mode="out-in"
@@ -237,16 +301,17 @@ defineExpose({ recordAnchor });
       <ElSkeleton
         v-if="docs.loading"
         key="loading"
+        class="reader-loading"
         :rows="6"
         animated
       />
-      <ElAlert
+      <ElResult
         v-else-if="docs.error"
         key="error"
-        type="error"
-        :title="docs.error"
-        :closable="false"
-        show-icon
+        class="reader-error"
+        icon="error"
+        title="读不到这篇文章"
+        :sub-title="docs.error"
       />
       <MarkoMarkdownBody
         v-else-if="docs.doc"
@@ -254,7 +319,7 @@ defineExpose({ recordAnchor });
         :key="bodyKey"
         class="reader-body"
         :model-value="docs.draft"
-        :read-only="ui.mode !== 'edit'"
+        :read-only="false"
         :settings="markoSettings"
         :host="markoHost"
         @update:model-value="docs.setDraft"
@@ -272,6 +337,15 @@ defineExpose({ recordAnchor });
       <span class="footer-title">{{ title }}</span>
       <span class="footer-path">{{ footerPath }}</span>
     </footer>
+
+    <!-- R-5：鼠标停在链接上的小窗 -->
+    <LinkCard
+      :container="root"
+      :scroller="scroller"
+      :editor="liveEditor"
+      :describe="describeLink"
+      @open="openLink"
+    />
   </div>
 </template>
 
@@ -279,27 +353,117 @@ defineExpose({ recordAnchor });
 .reader {
   max-width: var(--reading-width);
   margin: 0 auto;
-  padding: 28px 40px 64px;
+  padding: 4px 18px 32px;
 }
 
-/*
- * Marko 正文的底色和窗口一致：它的排版区（#write）用 --md-background 画底，深色主题是一块偏蓝的底。
- * 换成窗口的底色（不用透明：Emoji 列表这类浮层也拿它当底色）；类名写两遍是为了盖过它主题里的规则
- */
-.reader :deep(.marko-markdown-body.marko-markdown-body) {
-  --md-background: var(--window-bg);
-  background: transparent;
+.reader-loading {
+  padding: 36px 30px;
 }
 
-/* R-7 特殊目录页的版式：像一张落地页，窄一些、居中、上面多留白；没有大纲、进度条、页脚 */
+.reader-error {
+  --el-result-padding: 100px 30px;
+  --el-result-icon-font-size: 36px;
+  --el-result-title-font-size: var(--font-size-title);
+  --el-result-title-margin-top: 10px;
+  --el-result-subtitle-margin-top: 6px;
+  user-select: text;
+}
+
+/* R-5：链接上是手指；正在改的（正文有焦点、源码显示着：后面的标记没藏起来）单击只放光标，是文字光标 */
+.reader :deep(.ProseMirror a[href]) {
+  cursor: pointer;
+}
+
+.reader :deep(.ProseMirror-focused a.md-link:has(+ .md-mark:not(.md-hidden))) {
+  cursor: text;
+}
+
+/* E-10：Marko 的图片占位只写文件名，后面补上在做什么 */
+.reader :deep(.md-image-placeholder)::after {
+  content: " 正在上传到图床…";
+}
+
+/* R-7 特殊目录页的版式：没有大纲、进度条、页脚；有分列（R-11）时放宽 */
 .reader.special {
-  max-width: 640px;
-  padding-top: 56px;
-  text-align: center;
+  max-width: 680px;
 }
 
-.reader.special :deep(.marko-markdown-body) {
-  text-align: left;
+.reader.special:has(.book-columns) {
+  max-width: var(--columns-width);
+}
+
+.reader.special:has(.book-columns) :deep(#write) {
+  max-width: none;
+}
+
+/* R-11 分列：样子照博客的 book-columns */
+.reader :deep(.book-columns) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 24px;
+  padding: 0;
+  list-style: none;
+}
+
+.reader :deep(.book-columns > li) {
+  flex: 1 1 0;
+  min-width: var(--column-min-width);
+  margin: 0;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+
+.reader :deep(.book-columns :is(h1, h2, h3, h4, h5, h6)) {
+  margin: 12px 0;
+  border: 0;
+  font-size: var(--column-heading-size);
+  font-weight: normal;
+  line-height: 1.3;
+}
+
+.reader :deep(.book-columns ul),
+.reader :deep(.book-columns ol) {
+  margin: 0 0 12px;
+  padding-left: 24px;
+}
+
+.reader :deep(.book-columns li p) {
+  margin: 0;
+}
+
+.reader :deep(.book-columns a) {
+  text-decoration: none;
+}
+
+.reader :deep(.book-columns a:hover) {
+  text-decoration: underline;
+}
+
+/* 短代码的那一行：高度不变，平时看不见；光标在里面、鼠标移上去时显示 */
+.reader :deep(.book-shortcode) {
+  margin: 0;
+  color: transparent;
+  font-family: var(--font-mono);
+  font-size: var(--font-size-small);
+  line-height: 18px;
+}
+
+.reader :deep(.book-shortcode.active),
+.reader :deep(.book-shortcode:hover) {
+  color: var(--text-secondary);
+}
+
+/* 显示原来的直引号，不要 Marko 换的弯引号（它藏直引号的规则带 #write，这里也带上才盖得过） */
+.reader :deep(#write .book-shortcode .md-smart-punct) {
+  display: none;
+}
+
+.reader :deep(#write .book-shortcode .md-hidden) {
+  display: inline;
+}
+
+.reader :deep(.book-attr) {
+  display: none;
 }
 
 .doc-footer {
@@ -307,10 +471,10 @@ defineExpose({ recordAnchor });
   flex-wrap: wrap;
   justify-content: space-between;
   gap: 8px;
-  margin-top: 40px;
-  padding-top: 14px;
+  margin: 0 30px;
+  padding-top: 12px;
   border-top: 1px solid var(--separator);
-  color: var(--text-tertiary);
+  color: var(--text-secondary);
   font-size: var(--font-size-small);
 }
 

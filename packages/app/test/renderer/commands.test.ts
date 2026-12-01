@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { availability, ignoredFor, keyLabel, registerCommand, runCommand } from "../../src/renderer/shell/commands.ts";
+import { availability, ignoredFor, keyLabel, keysOf, registerCommand, runCommand } from "../../src/renderer/shell/commands.ts";
 
 const disposers: Array<() => void> = [];
 
@@ -42,8 +42,8 @@ describe("U-6 快捷键", () => {
       this.editable = editable;
       this.inEditor = inEditor;
     }
-    matches(): boolean {
-      return this.editable;
+    matches(selector: string): boolean {
+      return this.editable && (selector.includes("contenteditable") || !this.inEditor);
     }
     closest(): FakeElement | null {
       return this.inEditor ? this : null;
@@ -66,8 +66,10 @@ describe("U-6 快捷键", () => {
     expect(ignoredFor(["$mod+KeyE"])(press({}, editor))).toBe(false);
     expect(ignoredFor(["$mod+KeyE"])(press({ defaultPrevented: true }, new FakeElement(true, false)))).toBe(false);
     expect(ignoredFor(["Alt+ArrowLeft"])(press({ defaultPrevented: true }))).toBe(false);
-    // 输入框里 Alt+← 留给输入框；正文里的 Ctrl+S 由编辑器自己处理
+    // 输入框里 Alt+← 留给输入框；正文一直可以改，不算输入框，编辑器没处理的照样后退；正文里的 Ctrl+S 由编辑器自己处理
     expect(ignoredFor(["Alt+ArrowLeft"])(press({}, new FakeElement(true, false)))).toBe(true);
+    expect(ignoredFor(["Alt+ArrowLeft"])(press({}, editor))).toBe(false);
+    expect(ignoredFor(["Alt+ArrowLeft"])(press({ defaultPrevented: true }, editor))).toBe(true);
     expect(ignoredFor(["$mod+KeyS"])(press({}, editor))).toBe(true);
   });
 
@@ -78,5 +80,13 @@ describe("U-6 快捷键", () => {
     expect(keyLabel("$mod+Shift+KeyP", false)).toBe("Ctrl+Shift+P");
     expect(keyLabel("Alt+ArrowLeft", false)).toBe("Alt+←");
     expect(keyLabel("$mod+Comma", true)).toBe("⌘,");
+  });
+
+  it("U-2 按钮的提示里写命令的快捷键：几个都写，没有的是空的", () => {
+    disposers.push(registerCommand({ id: "test.forward", title: "前进", keys: ["Alt+ArrowRight", "$mod+BracketRight"], run: () => undefined }));
+    disposers.push(registerCommand({ id: "test.plain", title: "没有快捷键", run: () => undefined }));
+    expect(keysOf("test.forward")).toBe("Alt+→ / Ctrl+]");
+    expect(keysOf("test.plain")).toBe("");
+    expect(keysOf("test.missing")).toBe("");
   });
 });

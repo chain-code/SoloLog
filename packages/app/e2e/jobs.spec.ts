@@ -1,11 +1,11 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import { makeRepo, remoteHead } from "./git.ts";
 import { launch, makeDataDir, makeFixtureVault, removeDir, writeVaultFile } from "./launch.ts";
-import { exact, moreMenu } from "./ui.ts";
+import { exact } from "./ui.ts";
 
 const FAKE_HUGO = path.resolve(import.meta.dirname, "../../core/test/fixtures/fake-hugo.mjs");
 const PRIVATE = { path: "content/docs/secret.md", title: "私有笔记", permalink: "https://example.com/docs/secret/" };
@@ -31,7 +31,7 @@ function fakeHugo(): string {
 }
 
 /** 打开一种任务的面板（顶栏按钮），点主按钮 */
-async function openPanel(window: Page, name: "上传" | "发布" | "备份") {
+async function openPanel(window: Page, name: "上传" | "发布") {
   await window.getByRole("button", { name, exact: true }).click();
   const panel = window.getByRole("dialog", { name });
   await expect(panel).toBeVisible();
@@ -46,31 +46,6 @@ test.afterEach(() => {
 
 test.afterAll(() => {
   dirs.splice(0).forEach(removeDir);
-});
-
-test("P-6 J-1 备份：面板里有路径、阶段、日志；完成后显示备份目录，按钮变成「再次备份」", async () => {
-  const vault = makeFixtureVault();
-  dirs.push(vault);
-  const backups = tempDir("backups");
-  const dataDir = makeDataDir(vault, { backupRootPath: backups });
-  dirs.push(dataDir);
-  const { app, window } = await launch(dataDir);
-  try {
-    const panel = await openPanel(window, "备份");
-    await expect(panel.locator(".paths")).toContainText(backups);
-    await expect(panel.locator(".log-view")).toContainText("点击“开始备份”后显示实时日志");
-    await panel.getByRole("button", { name: "开始备份" }).click();
-    await expect(panel.locator(".el-alert")).toContainText("备份完成");
-    await expect(panel.getByRole("button", { name: "再次备份" })).toBeVisible();
-    await expect(panel.locator(".log-view")).toContainText("扫描完成");
-    const [snapshot] = readdirSync(backups);
-    expect(snapshot).toMatch(/^\d{4}年\d{2}月\d{2}日\d{2}时\d{2}分\d{2}秒-备份$/);
-    expect(existsSync(path.join(backups, snapshot ?? "", "docs", "示例 demo", "rich.md"))).toBe(true);
-    await expect(panel.locator(".el-alert")).toContainText(snapshot ?? "");
-    await expect(window.locator(".toolbar .job-status")).toHaveText(exact("空闲"));
-  } finally {
-    await app.close();
-  }
 });
 
 test("P-3 P-1 上传：先列出未上传的改动、看差异；上传后推到远端，列表清空", async () => {
@@ -139,13 +114,13 @@ test("P-4 P-5 发布（假 hugo）：私有检查找到以前留下的旧文件�
     expect(existsSync(oldPage)).toBe(false);
     expect(remoteHead(remote)).toMatch(/^docs: update /);
     await expect(panel.locator(".log-view")).toContainText("私有检查通过：1 篇私有文章都不在站点里");
-    await expect(window.locator(".toolbar .job-status")).toHaveText(exact("空闲"));
+    await expect(window.locator(".toolbar .job-status")).toHaveCount(0);
   } finally {
     await app.close();
   }
 });
 
-test("J-4 J-5 J-6 取消：顶栏显示「发布中」，取消后写明停在哪一步；最近的任务里能找到它", async () => {
+test("J-4 J-5 取消：顶栏显示「发布中」，取消后写明停在哪一步；再打开发布面板显示的还是这一次", async () => {
   const vault = makeFixtureVault();
   dirs.push(vault);
   const hugoRoot = tempDir("hugo");
@@ -170,14 +145,11 @@ test("J-4 J-5 J-6 取消：顶栏显示「发布中」，取消后写明停在�
     await expect(panel).toBeVisible();
     await panel.getByRole("button", { name: "取消发布" }).click();
     await expect(panel.locator(".el-alert")).toContainText("已取消：停在 build 这一步");
-    await expect(window.locator(".toolbar .job-status")).toHaveText(exact("空闲"));
+    await expect(window.locator(".toolbar .job-status")).toHaveCount(0);
     await panel.locator(".el-dialog__headerbtn").click();
 
-    await moreMenu(window, "查看最近的任务…");
-    const recent = window.getByRole("dialog", { name: "最近的任务" });
-    await expect(recent.locator(".el-table__row")).toHaveCount(1);
-    await expect(recent.locator(".el-table__row")).toContainText("已取消");
-    await recent.locator(".el-table__row").click();
+    await expect(panel).toBeHidden();
+    await window.getByRole("button", { name: "发布", exact: true }).click();
     await expect(panel).toBeVisible();
     await expect(panel.locator(".el-alert")).toContainText("已取消");
   } finally {

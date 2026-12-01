@@ -19,8 +19,6 @@ import { type CommandOutput, formatCommand, runStreaming, tail, UNKILLABLE_GRACE
 
 /** 每个任务最多留的日志行数（J-3） */
 export const MAX_LOG_LINES = 600;
-/** 内存里最多留的任务数，运行中的不删（J-6） */
-export const MAX_JOBS = 30;
 /** 日志攒这么久推一次，免得一行一个事件 */
 const LOG_FLUSH_MS = 50;
 
@@ -46,7 +44,7 @@ export interface JobContext {
   stage(name: string): void;
   /** 这个阶段不用做（比如没有要提交的）：阶段条上标成跳过，不算已经完成 */
   skip(name: string): void;
-  /** 补充结果（提交信息、冲突文件、私有检查、备份目录） */
+  /** 补充结果（提交信息、冲突文件、私有检查） */
   result(patch: Partial<JobResult>): void;
   /** 已经取消时抛出 cancelled；耗时的循环里调 */
   checkCancelled(): void;
@@ -134,7 +132,7 @@ const FINAL_LEVEL: Record<Exclude<JobStatus, "running">, JobLogLevel> = {
 };
 
 /**
- * 任务运行器（J-1～J-6，docs/architecture.md 5.1 节）：登记任务、记阶段和日志、按资源互斥、取消、只留最近 30 个。
+ * 任务运行器（J-1～J-5，docs/architecture.md 5.1 节）：登记任务、记阶段和日志、按资源互斥、取消，每种只留最近一次。
  * 每种任务写成一个函数（JobSpec.run），运行器负责状态、事件和出错时的收尾。
  */
 export class JobRunner {
@@ -177,6 +175,7 @@ export class JobRunner {
     for (const resource of resources) {
       this.holders.set(resource, job.id);
     }
+    this.prune();
     this.emitState(record);
     const initial = snapshot(job);
     record.done = this.execute(record, spec);
@@ -191,9 +190,16 @@ export class JobRunner {
     return { ...snapshot(record.job), logs: record.job.logs.map((line) => ({ ...line })) };
   }
 
-  /** 最近的任务，新的在前（J-6） */
-  list(): JobState[] {
-    return [...this.records.values()].map((record) => snapshot(record.job)).sort((a, b) => b.startedAt - a.startedAt);
+  /** 每种任务最近的一次（J-5：最近一次失败时工具栏显示「异常」，点它打开那个任务） */
+  last(): JobState[] {
+    const latest = new Map<JobKind, JobRecord>();
+    for (const record of this.records.values()) {
+      const current = latest.get(record.job.kind);
+      if (!current || record.job.startedAt >= current.job.startedAt) {
+        latest.set(record.job.kind, record);
+      }
+    }
+    return [...latest.values()].map((record) => snapshot(record.job));
   }
 
   /** J-4：结束正在执行的命令（连同子进程），任务记「已取消」 */
@@ -260,7 +266,6 @@ export class JobRunner {
       }
     }
     this.emitState(record);
-    this.prune();
   }
 
   private contextFor(record: JobRecord): JobContext {
@@ -368,12 +373,11 @@ export class JobRunner {
     this.hooks.onState(snapshot(record.job));
   }
 
+  /** 每种只留最近一次（J-5）：同一种里更早的、已经结束的删掉；运行中的不删 */
   private prune(): void {
+    const latest = new Set(this.last().map((state) => state.id));
     for (const [id, record] of this.records) {
-      if (this.records.size <= MAX_JOBS) {
-        return;
-      }
-      if (record.job.status !== "running") {
+      if (!latest.has(id) && record.job.status !== "running") {
         this.records.delete(id);
       }
     }

@@ -5,7 +5,7 @@ import { parseArgs } from "node:util";
 export interface McpArgs {
   /** --vault <路径>：用这个内容仓库（只在内存里，不写进设置）；不给就用应用设置里的。相对路径按当前目录算成绝对路径 */
   vault?: string;
-  /** --read-only：只提供读的四个工具 */
+  /** --read-only：只提供读的三个工具 */
   readOnly: boolean;
   /** --dev：用开发版的数据目录（npm run mcp 带上） */
   dev: boolean;

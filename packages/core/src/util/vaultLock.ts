@@ -73,7 +73,7 @@ export class VaultLock {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ELOCKED") {
         this.#logger.warn("等不到内容仓库的写锁", error);
-        throw new AppError("busy", "另一个程序（SoloLog 或外部工具）正在写这个内容仓库，稍后再试");
+        throw new AppError("busy", "另一个程序（SoloLog 或它的 MCP 服务）正在写这个内容仓库，稍后再试");
       }
       if (!this.#warned) {
         this.#warned = true;

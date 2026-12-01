@@ -35,9 +35,6 @@ export type DocKind = "home" | "article" | "section";
 export interface DocProps {
   title?: string;
   weight?: number;
-  date?: string;
-  description?: string;
-  tags: string[];
   private: boolean;
   /** 目录页的 bookFlatSection（默认展开，L-12） */
   flat: boolean;
@@ -46,15 +43,12 @@ export interface DocProps {
 }
 
 /**
- * 改属性（E-7～E-9、L-12）：只给要改的项；null、空串表示删掉这个字段。
+ * 改属性（E-7、E-8、L-12）：只给要改的项；null、空串表示删掉这个字段。
  * flat、collapse 只用于目录页（bookFlatSection、bookCollapseSection）。
  */
 export interface DocPropsPatch {
   title?: string | null;
   weight?: number | null;
-  date?: string | null;
-  description?: string | null;
-  tags?: string[];
   private?: boolean;
   flat?: boolean;
   collapse?: boolean;
@@ -82,10 +76,9 @@ export interface Doc {
   frontMatterError?: string;
 }
 
-/** 每个仓库各自的状态：上次打开、最近打开（R-9、S-2）。 */
+/** 每个仓库各自的状态：上次打开（R-9）。 */
 export interface VaultState {
   lastOpened: string | null;
-  recent: string[];
 }
 
 /** 内容仓库在外面被改了（K-3）：新的目录树，和变了、删了的文件（相对 docs/，首页是 ""）；bulk 表示整体变了 */

@@ -1,112 +1,72 @@
 <script setup lang="ts">
-import { useMediaQuery } from "@vueuse/core";
-import { ElDropdown, ElDropdownItem, ElDropdownMenu, ElProgress, ElSegmented, ElTag } from "element-plus";
+import { ElProgress, ElTag } from "element-plus";
 import {
-  Archive,
   ChevronLeft,
   ChevronRight,
+  CircleAlert,
   CloudUpload,
-  Ellipsis,
-  ExternalLink,
+  Command,
   LoaderCircle,
   PanelLeft,
   PanelRight,
   Rocket,
   RotateCw,
-  Save,
-  Undo2,
+  Settings,
+  TriangleAlert,
 } from "lucide-vue-next";
-import { computed } from "vue";
+import { type Component, computed } from "vue";
+import { useDocStore } from "../stores/doc.ts";
 import { useJobsStore } from "../stores/jobs.ts";
-import type { Mode } from "../stores/ui.ts";
-import { availability, runCommand } from "./commands.ts";
-import { NARROW_QUERY } from "./layout.ts";
 import ToolbarButton from "./ToolbarButton.vue";
 
 /**
- * 工具栏（U-2），和标题栏合一：左边是边栏开关、后退、前进；中间是文章标题、编辑状态和任务状态；
- * 右边是阅读 / 编辑切换、编辑模式的保存 / 重置 / Typora、上传、发布、备份、重新加载、右边栏开关和「更多」菜单。
- * 窄窗口（U-5）只留保存和「更多」，其余进「更多」菜单。空白处能拖动窗口。
+ * 工具栏（U-2），和标题栏合一：左边是（左边栏收着时的）边栏开关、后退、前进，然后是文章标题，下面一行小字是所在的目录
+ * 和保存状态；右边是保存失败 / 有冲突、任务状态（平时都不显示），再是三组按钮：上传、发布、重新加载；命令面板、设置；
+ * 右边栏开关。窄窗口（U-5）时按钮也都在。空白处能拖动窗口。
  */
-const props = defineProps<{
+defineProps<{
   title: string;
   subtitle: string;
   progress: number | null;
-  sidebarOpen: boolean;
-  inspectorOpen: boolean;
-  mode: Mode;
-  dirty: boolean;
+  /** 左边栏固定在左边（不是收着、也不是抽屉）：它的开关在它自己的右上角 */
+  sidebarDocked: boolean;
 }>();
 
-/** E-1 编辑状态：阅读模式「只读」，编辑模式「编辑」，有未保存修改时「未保存」 */
-const status = computed(() => {
-  if (props.dirty) return { text: "未保存", type: "warning" as const };
-  return props.mode === "edit" ? { text: "编辑", type: "primary" as const } : { text: "只读", type: "info" as const };
-});
-
+const docs = useDocStore();
 const jobs = useJobsStore();
-const narrow = useMediaQuery(NARROW_QUERY);
 
-/** J-5：点「异常」「上传中」打开那个任务的面板 */
-function openIndicatedJob(): void {
-  const id = jobs.indicator.jobId;
-  if (id) {
-    jobs.openJob(id);
+/** E-3：正在写、刚写完，在标题下面的小字里；「已保存」2 秒后消失（stores/doc.ts） */
+const savingText = computed(() => (docs.status === "saving" ? "保存中…" : docs.status === "saved" ? "已保存" : ""));
+
+interface SaveProblem {
+  text: string;
+  type: "danger" | "warning";
+  icon: Component;
+  hint: string;
+  run: () => void;
+}
+
+/** E-3：「保存失败」点了重试，「有冲突」点了重新打开冲突窗口（E-6） */
+const saveProblem = computed<SaveProblem | null>(() => {
+  switch (docs.status) {
+    case "failed":
+      return { text: "保存失败", type: "danger", icon: CircleAlert, hint: "点击重试", run: () => void docs.save() };
+    case "conflict":
+      return { text: "有冲突", type: "warning", icon: TriangleAlert, hint: "这篇文章在外部被改过，点击处理", run: () => void docs.showConflict() };
+    default:
+      return null;
   }
-}
-
-const modeOptions = [
-  { label: "阅读", value: "read" },
-  { label: "编辑", value: "edit" },
-];
-
-const modeModel = computed({
-  get: () => props.mode,
-  set: (value: Mode) => {
-    if (value !== props.mode) {
-      runCommand("mode.toggle");
-    }
-  },
 });
-
-/** 「更多」菜单里的全部操作（U-2）；不可用的灰掉，鼠标移上去显示原因 */
-const moreItems = [
-  { command: "doc.save", label: "保存" },
-  { command: "doc.reset", label: "重置修改" },
-  { command: "doc.typora", label: "用 Typora 打开" },
-  { command: "mode.toggle", label: "切换阅读 / 编辑", divided: true },
-  { command: "search.quickOpen", label: "快速打开…", divided: true },
-  { command: "search.focus", label: "全文搜索" },
-  { command: "capture.open", label: "快速记录…" },
-  { command: "command.palette", label: "命令面板…" },
-  { command: "ai.assistant", label: "AI 助手", divided: true },
-  { command: "ai.assist.menu", label: "AI 写作…" },
-  { command: "ai.organize", label: "AI 整理建议…" },
-  { command: "job.embed", label: "生成向量…" },
-  { command: "job.upload", label: "上传…", divided: true },
-  { command: "job.publish", label: "发布…" },
-  { command: "job.backup", label: "备份…" },
-  { command: "jobs.recent", label: "查看最近的任务…" },
-  { command: "app.reload", label: "重新加载", divided: true },
-  { command: "view.sidebar", label: "显示 / 隐藏左边栏", divided: true },
-  { command: "view.inspector", label: "显示 / 隐藏右边栏" },
-  { command: "app.settings", label: "设置…", divided: true },
-];
-
-function tipOf(command: string): string | undefined {
-  const state = availability(command);
-  return state === true ? undefined : state;
-}
 </script>
 
 <template>
   <header class="toolbar drag-region chrome">
     <div class="toolbar-group">
       <ToolbarButton
+        v-if="!sidebarDocked"
         command="view.sidebar"
         :icon="PanelLeft"
         label="显示 / 隐藏左边栏"
-        :active="sidebarOpen"
       />
       <ToolbarButton
         command="nav.back"
@@ -120,131 +80,84 @@ function tipOf(command: string): string | undefined {
       />
     </div>
 
-    <div
-      class="toolbar-title"
-      :title="subtitle"
-    >
-      <span class="title-row">
-        <span class="title">{{ title }}</span>
-        <ElTag
-          class="status"
-          size="small"
-          round
-          :type="status.type"
-          effect="light"
-        >
-          {{ status.text }}
-        </ElTag>
-        <ElTag
-          class="job-status no-drag"
-          :class="[`tone-${jobs.indicator.tone}`, { clickable: jobs.indicator.jobId }]"
-          size="small"
-          round
-          :type="jobs.indicator.tone === 'error' ? 'danger' : jobs.indicator.tone === 'running' ? 'primary' : 'info'"
-          effect="plain"
-          :title="jobs.indicator.jobId ? '打开任务面板' : '没有正在执行的任务'"
-          @click="openIndicatedJob"
-        >
-          <LoaderCircle
-            v-if="jobs.indicator.tone === 'running'"
-            class="spin"
-          />
-          {{ jobs.indicator.text }}
-        </ElTag>
-      </span>
+    <div class="toolbar-title">
       <span
-        v-if="subtitle"
-        class="subtitle"
-      >{{ subtitle }}</span>
+        class="title"
+        :title="title"
+      >{{ title }}</span>
+      <span class="subtitle">
+        <span class="folder">{{ subtitle }}</span>
+        <span
+          v-if="savingText"
+          class="save-status"
+        >{{ savingText }}</span>
+      </span>
     </div>
 
+    <ElTag
+      v-if="saveProblem"
+      class="status save-status no-drag"
+      disable-transitions
+      :type="saveProblem.type"
+      :title="saveProblem.hint"
+      @click="saveProblem.run()"
+    >
+      <component :is="saveProblem.icon" />
+      {{ saveProblem.text }}
+    </ElTag>
+    <!-- J-5：点它打开那个任务的面板 -->
+    <ElTag
+      v-if="jobs.indicator"
+      class="status job-status no-drag"
+      disable-transitions
+      :type="jobs.indicator.tone === 'error' ? 'danger' : 'primary'"
+      title="打开任务面板"
+      @click="jobs.openJob(jobs.indicator.jobId)"
+    >
+      <LoaderCircle
+        v-if="jobs.indicator.tone === 'running'"
+        class="spin"
+      />
+      <CircleAlert v-else />
+      {{ jobs.indicator.text }}
+    </ElTag>
+
     <div class="toolbar-group">
-      <ElSegmented
-        v-model="modeModel"
-        class="mode-switch"
-        size="small"
-        :options="modeOptions"
+      <ToolbarButton
+        command="job.upload"
+        :icon="CloudUpload"
+        label="上传"
+        hint="上传：把内容仓库的改动推送到远端"
       />
       <ToolbarButton
-        v-if="mode === 'edit'"
-        command="doc.save"
-        :icon="Save"
-        label="保存"
-        hint="保存（Ctrl+S）"
+        command="job.publish"
+        :icon="Rocket"
+        label="发布"
+        hint="发布：构建博客并推送部署仓库"
       />
-      <template v-if="!narrow">
-        <template v-if="mode === 'edit'">
-          <ToolbarButton
-            command="doc.reset"
-            :icon="Undo2"
-            label="重置修改"
-          />
-          <ToolbarButton
-            command="doc.typora"
-            :icon="ExternalLink"
-            label="用 Typora 打开"
-          />
-        </template>
-        <span class="toolbar-divider" />
-        <ToolbarButton
-          command="job.upload"
-          :icon="CloudUpload"
-          label="上传"
-          hint="上传：把内容仓库的改动推送到远端"
-        />
-        <ToolbarButton
-          command="job.publish"
-          :icon="Rocket"
-          label="发布"
-          hint="发布：构建博客并推送部署仓库"
-        />
-        <ToolbarButton
-          command="job.backup"
-          :icon="Archive"
-          label="备份"
-          hint="备份：把内容仓库复制一份"
-        />
-        <ToolbarButton
-          command="app.reload"
-          :icon="RotateCw"
-          label="重新加载"
-          hint="重新读取设置、目录和当前文章"
-        />
-        <ToolbarButton
-          command="view.inspector"
-          :icon="PanelRight"
-          label="显示 / 隐藏右边栏"
-          :active="inspectorOpen"
-        />
-      </template>
-      <ElDropdown
-        trigger="click"
-        placement="bottom-end"
-        @command="(command: string) => runCommand(command)"
-      >
-        <span
-          class="more-button no-drag"
-          role="button"
-          tabindex="0"
-          aria-label="更多"
-        >
-          <Ellipsis />
-        </span>
-        <template #dropdown>
-          <ElDropdownMenu>
-            <ElDropdownItem
-              v-for="item in moreItems"
-              :key="item.command"
-              :command="item.command"
-              :divided="item.divided"
-              :disabled="availability(item.command) !== true"
-              :title="tipOf(item.command)"
-            >
-              {{ item.label }}
-            </ElDropdownItem>
-          </ElDropdownMenu>
-        </template>
-      </ElDropdown>
+      <ToolbarButton
+        command="app.reload"
+        :icon="RotateCw"
+        label="重新加载"
+        hint="重新读取设置、目录和当前文章"
+      />
+      <span class="divider" />
+      <ToolbarButton
+        command="command.palette"
+        :icon="Command"
+        label="命令面板"
+      />
+      <ToolbarButton
+        command="app.settings"
+        :icon="Settings"
+        label="设置"
+      />
+      <span class="divider" />
+      <ToolbarButton
+        command="view.inspector"
+        :icon="PanelRight"
+        label="显示 / 隐藏右边栏"
+      />
     </div>
 
     <!-- R-4 阅读进度：工具栏下沿的细线 -->
@@ -264,14 +177,13 @@ function tipOf(command: string): string | undefined {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   height: var(--toolbar-height);
   flex: none;
   /* Windows 的窗口按钮画在右端（titleBarOverlay），给它们让出位置 */
-  padding: 0 calc(12px + 100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw)) 0 12px;
+  padding: 0 calc(10px + 100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw)) 0 10px;
   border-bottom: 1px solid var(--separator);
-  background: var(--toolbar-bg);
-  backdrop-filter: saturate(180%) blur(20px);
+  background: var(--window-bg);
 }
 
 .toolbar-group {
@@ -281,105 +193,69 @@ function tipOf(command: string): string | undefined {
   flex: none;
 }
 
-.toolbar-title {
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  flex: 1;
-  min-width: 0;
-  line-height: 1.25;
+.divider {
+  width: 1px;
+  height: 18px;
+  margin: 0 6px;
+  background: var(--separator);
 }
 
-.title-row {
+.toolbar-title {
   display: flex;
-  align-items: center;
-  gap: 6px;
+  flex: 1;
+  flex-direction: column;
   min-width: 0;
+  line-height: 1.3;
 }
 
 .title {
   overflow: hidden;
-  color: var(--text);
-  font-size: var(--font-size-ui);
+  font-size: var(--font-size-lead);
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.status {
-  flex: none;
-}
-
-.job-status {
-  flex: none;
-  gap: 4px;
-}
-
-.job-status.clickable {
-  cursor: pointer;
-}
-
-.job-status.tone-idle {
-  color: var(--text-tertiary);
-}
-
-.job-status :deep(.el-tag__content) {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.spin {
-  width: 12px;
-  height: 12px;
-  animation: spin 1s linear infinite;
-}
-
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-.toolbar-divider {
-  width: 1px;
-  height: 16px;
-  margin: 0 4px;
-  background: var(--separator);
-}
-
 .subtitle {
-  overflow: hidden;
+  display: flex;
+  min-width: 0;
   color: var(--text-secondary);
   font-size: var(--font-size-tiny);
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.mode-switch {
-  margin-right: 6px;
+.folder {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.more-button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 30px;
-  height: 28px;
-  border-radius: var(--radius-sm);
-  color: var(--text-secondary);
+.subtitle .save-status {
+  flex: none;
+}
+
+.subtitle .save-status::before {
+  margin: 0 5px;
+  content: "—";
+}
+
+.status {
+  flex: none;
   cursor: pointer;
 }
 
-.more-button:hover,
-.more-button:focus-visible {
-  background: var(--hover);
-  color: var(--text);
+.status :deep(.el-tag__content) {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 
-.more-button svg {
-  width: 17px;
-  height: 17px;
+.status svg {
+  width: 12px;
+  height: 12px;
+}
+
+.spin {
+  animation: spin 1s linear infinite;
 }
 
 .reading-progress {

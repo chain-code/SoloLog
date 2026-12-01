@@ -19,20 +19,19 @@ async function open(files: Record<string, string> = FILES, options: { readOnly?:
 }
 
 describe("M-2 工具", () => {
-  it("M-2、M-4 登记六个工具；只读时只有读的四个", async () => {
+  it("M-2、M-4 登记五个工具；只读时只有读的三个", async () => {
     const full = await open();
     const readOnly = await open(FILES, { readOnly: true });
     try {
       expect((await full.client.listTools()).tools.map((tool) => tool.name).sort()).toEqual([
         "create_note",
-        "list_tags",
         "list_tree",
         "read_note",
         "search_notes",
         "update_note",
       ]);
       const tools = (await readOnly.client.listTools()).tools;
-      expect(tools.map((tool) => tool.name).sort()).toEqual(["list_tags", "list_tree", "read_note", "search_notes"]);
+      expect(tools.map((tool) => tool.name).sort()).toEqual(["list_tree", "read_note", "search_notes"]);
       expect(tools.every((tool) => tool.annotations?.readOnlyHint === true)).toBe(true);
       // 没登记的工具：协议层面就找不到（客户端报错），不是工具的失败结果
       await expect(readOnly.call("create_note", { dir: "chain", title: "x", body: "y" })).rejects.toThrow(/create_note/);
@@ -58,7 +57,7 @@ describe("M-2 工具", () => {
     }
   });
 
-  it("M-2 read_note：属性、正文、版本号；目录页、首页写明只能读", async () => {
+  it("M-2 read_note：属性、正文、版本号，不报标签；目录页、首页写明只能读", async () => {
     const { call, close, core } = await open();
     try {
       const result = await call("read_note", { path: "chain/consensus.md" });
@@ -67,10 +66,10 @@ describe("M-2 工具", () => {
       // 版本号单独占到行尾
       expect(result.text).toContain(`\n版本号：${version}\n`);
       expect(result.text).toContain("把上面的版本号原样交给 update_note");
-      expect(result.text).toContain("标签：区块链、算法");
+      expect(result.text).not.toContain("标签");
       expect(result.text).toContain("私有：否");
       expect(result.text).toContain("PBFT 能容忍三分之一的恶意节点。");
-      expect((await call("read_note", { path: "chain/_index.md" })).text).toContain("类型：目录页（外部工具只能读，不能改）");
+      expect((await call("read_note", { path: "chain/_index.md" })).text).toContain("类型：目录页（AI 工具只能读，不能改）");
       expect((await call("read_note", { path: "" })).text).toContain("路径：（首页）");
       const missing = await call("read_note", { path: "chain/没有.md" });
       expect(missing.isError).toBe(true);
@@ -95,15 +94,6 @@ describe("M-2 工具", () => {
     }
   });
 
-  it("M-2 list_tags：全部标签和文章数，多的在前", async () => {
-    const { call, close } = await open();
-    try {
-      const result = await call("list_tags");
-      expect(result.text.split("\n").slice(1, 4)).toEqual(["- Go（1）", "- 区块链（1）", "- 算法（1）"]);
-    } finally {
-      await close();
-    }
-  });
 });
 
 describe("M-3 写入规则", () => {
@@ -124,10 +114,10 @@ describe("M-3 写入规则", () => {
     }
   });
 
-  it("M-3 create_note：文件名按标题整理，标题原样，默认私有，正文、标签写进去", async () => {
+  it("M-3 create_note：文件名按标题整理，标题原样，默认私有，正文写进去", async () => {
     const { call, close, vault, core } = await open();
     try {
-      const result = await call("create_note", { dir: "chain", title: "新的 想法/一", body: "## 小节\n\n新写的 zebra 内容\n", tags: ["想法"] });
+      const result = await call("create_note", { dir: "chain", title: "新的 想法/一", body: "## 小节\n\n新写的 zebra 内容\n" });
       expect(result.isError).toBe(false);
       expect(result.text).toContain("已新建：chain/新的-想法-一.md");
       expect(result.text).toContain("私有：是");
@@ -136,7 +126,6 @@ describe("M-3 写入规则", () => {
       expect(raw).toContain("新写的 zebra 内容");
       const doc = await core.vault.readDoc("chain/新的-想法-一.md");
       expect(doc.title).toBe("新的 想法/一");
-      expect(doc.props.tags).toEqual(["想法"]);
       expect(result.text).toContain(`版本号：${doc.version}`);
       const publicNote = await call("create_note", { dir: "go", title: "公开的", body: "正文\n", private: false });
       expect(publicNote.text).toContain("私有：否");
@@ -177,12 +166,13 @@ describe("M-3 写入规则", () => {
       const current = await core.vault.readDoc("go/goroutine.md");
       expect(stale.text).toMatch(new RegExp(`\\n现在的版本号：${current.version}$`));
       expect(stale.text).toContain("read_note");
-      // 用新的版本号：改标题、标签、私有，正文不动
-      const props = await call("update_note", { path: "go/goroutine.md", version: current.version, title: "Go 的并发", tags: ["Go", "并发"], private: true });
+      // 用新的版本号：改标题、私有，正文不动；文件里的 tags 原样留着（X-2）
+      const props = await call("update_note", { path: "go/goroutine.md", version: current.version, title: "Go 的并发", private: true });
       expect(props.isError).toBe(false);
       const after = await core.vault.readDoc("go/goroutine.md");
       expect(after).toMatchObject({ title: "Go 的并发", body: "改过的正文\n" });
-      expect(after.props).toMatchObject({ tags: ["Go", "并发"], private: true });
+      expect(after.props).toMatchObject({ private: true });
+      expect(await fs.readFile(path.join(vault, "docs", "go", "goroutine.md"), "utf8")).toContain("tags: [Go]");
       expect(props.text).toContain(`版本号：${after.version}`);
     } finally {
       await close();
@@ -210,7 +200,7 @@ describe("M-3 写入规则", () => {
     }
   });
 
-  it("M1 正文和属性一次写入：改属性做不了时正文也不动；L9 重复的标签只写一次", async () => {
+  it("M1 正文和属性一次写入：改属性做不了时正文也不动", async () => {
     const files = { ...FILES, "docs/go/inline.md": "---\n{title: 一行}\n---\n\n原来的正文\n" };
     const { call, close, vault, core } = await open(files);
     try {
@@ -219,14 +209,12 @@ describe("M-3 写入规则", () => {
       const { version } = await core.vault.readDoc("go/inline.md");
       const result = await call("update_note", { path: "go/inline.md", version, body: "不该写进去\n", title: "新标题" });
       expect(result.isError).toBe(true);
-      // 说清楚外部工具能做什么（M5 复核）
+      // 说清楚 AI 工具能做什么（M5 复核）
+      expect(result.text).toContain("AI 工具改不了这篇的 front matter");
       expect(result.text).toContain("只改正文可以");
       expect(await fs.readFile(file, "utf8")).toBe(before);
       // 原来的版本号还能用：什么都没写
       expect((await call("update_note", { path: "go/inline.md", version, body: "只改正文\n" })).isError).toBe(false);
-      const go = await core.vault.readDoc("go/goroutine.md");
-      await call("update_note", { path: "go/goroutine.md", version: go.version, tags: ["Go", "Go", "并发"] });
-      expect((await core.vault.readDoc("go/goroutine.md")).props.tags).toEqual(["Go", "并发"]);
     } finally {
       await close();
     }

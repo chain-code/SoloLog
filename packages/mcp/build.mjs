@@ -17,8 +17,11 @@ const result = await build({
   metafile: true,
 });
 
-// MCP 不用 AI（docs/architecture.md 7.1 节）：AI 的 SDK 由应用注入，不该被打进来；打进来了说明主入口又引入了 AI 的代码
-const leaked = Object.keys(result.metafile.inputs).filter((file) => /node_modules[\\/](@anthropic-ai|voyageai)[\\/]|src[\\/]ai[\\/]service\.ts$/.test(file));
+// MCP 不用 AI、不传图（docs/architecture.md 1.6、3.7、7.1 节）：AI 服务、图床服务由应用注入，不该被打进来；
+// 打进来了说明主入口又引入了它们的代码（ai/ 下只有不注入时用的 backend.ts 可以在）。图床用的 ali-oss 也不该在
+const leaked = Object.keys(result.metafile.inputs).filter(
+  (file) => /src[\\/]ai[\\/](?!backend\.ts$)/.test(file) || /src[\\/]images[\\/]/.test(file) || /node_modules[\\/]ali-oss[\\/]/.test(file),
+);
 if (leaked.length > 0) {
-  throw new Error(`MCP 的单文件里不应该有 AI 的代码：\n${leaked.slice(0, 10).join("\n")}`);
+  throw new Error(`MCP 的单文件里不应该有 AI、图床的代码：\n${leaked.slice(0, 10).join("\n")}`);
 }

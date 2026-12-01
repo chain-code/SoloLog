@@ -1,4 +1,4 @@
-import type { Page } from "@playwright/test";
+import { type ElectronApplication, expect, type Page } from "@playwright/test";
 
 /** 正则：整段文字就是 text（两头可以有空白） */
 export function exact(text: string): RegExp {
@@ -17,20 +17,40 @@ export function articleTitle(window: Page) {
   return window.locator(".doc-footer .footer-title");
 }
 
-/** 工具栏里的编辑状态（E-1）：只读、编辑、未保存 */
-export function editStatus(window: Page) {
-  return window.locator(".toolbar .status");
+/** 工具栏上的保存状态（E-3）：平时没有；保存中…、已保存、保存失败、有冲突 */
+export function saveStatus(window: Page) {
+  return window.locator(".toolbar .save-status");
 }
 
-/** 「更多」菜单里的一项（U-2） */
-export async function moreMenu(window: Page, item: string): Promise<void> {
-  await window.getByRole("button", { name: "更多" }).click();
-  await window.getByRole("menuitem", { name: item }).click();
+/** 点工具栏上的「设置」（U-2），返回设置窗口 */
+export async function openSettings(window: Page) {
+  await window.locator(".toolbar").getByRole("button", { name: "设置", exact: true }).click();
+  const dialog = window.getByRole("dialog", { name: "设置" });
+  await dialog.waitFor();
+  return dialog;
 }
 
-/** 切到编辑模式（E-1） */
-export async function enterEditMode(window: Page): Promise<void> {
-  await window.locator(".mode-switch").getByText("编辑", { exact: true }).click();
+/** 命令面板的输入框（S-5；工具栏上有个同名的按钮） */
+export function paletteInput(window: Page) {
+  return window.getByRole("textbox", { name: "命令面板" });
+}
+
+/** 把窗口的内容区改成这么大 */
+export async function resizeWindow(app: ElectronApplication, window: Page, width: number, height: number): Promise<void> {
+  await app.evaluate(
+    ({ BrowserWindow }, size) => {
+      const [win] = BrowserWindow.getAllWindows();
+      win?.unmaximize();
+      win?.setContentSize(size.width, size.height);
+    },
+    { width, height },
+  );
+  await expect.poll(() => window.evaluate(() => globalThis.innerWidth)).toBe(width);
+}
+
+/** 正文里显示的文字就是 text 的链接（R-5） */
+export function bodyLink(window: Page, text: string) {
+  return window.locator(".reader .ProseMirror a[href]").filter({ hasText: exact(text) });
 }
 
 /**

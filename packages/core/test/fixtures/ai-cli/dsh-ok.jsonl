@@ -1,0 +1,8 @@
+{"type":"session","sessionId":"session-00000000-0000-0000-0000-000000000000","cwd":"C:\\tmp\\ai-x"}
+{"type":"status","phase":"turn_start","turn":1}
+{"type":"status","phase":"step_start","turn":1,"step":1}
+{"type":"thinking","text":"The user asks: explain in two or three sentences why TCP thr"}
+{"type":"text","text":"两次握手只能让服务端确认“客户端能发也能收”，却无法让服务端确认自己的 SYN-ACK 是否被对方收到，也无法让客户端确认自己的报文被正确接收；只有第三次 ACK 才能完成这种双向确认。更要命的是，如果只握手两次，一个滞留在网络中的旧 SYN 到达后，服务端一发出 SYN-ACK 就会建立连接并分配资源，但客户端根本不会理会，于是留下一个半开连接；第三次握手给了客户端拒绝这种历史请求的机会。此外，双方各自的初始序列号也需要在一次完整的往返中被确认，才能保证后续数据不被乱序或重放干扰。"}
+{"type":"status","phase":"step_end","turn":1,"step":1,"usage":{"inputTokens":604,"outputTokens":435,"cacheReadTokens":3200,"cacheWriteTokens":0,"totalTokens":4239}}
+{"type":"status","phase":"turn_end","turn":1,"reason":{"kind":"completed"}}
+{"type":"final","sessionId":"session-00000000-0000-0000-0000-000000000000","reason":{"kind":"completed"},"text":"两次握手只能让服务端确认“客户端能发也能收”，却无法让服务端确认自己的 SYN-ACK 是否被对方收到，也无法让客户端确认自己的报文被正确接收；只有第三次 ACK 才能完成这种双向确认。更要命的是，如果只握手两次，一个滞留在网络中的旧 SYN 到达后，服务端一发出 SYN-ACK 就会建立连接并分配资源，但客户端根本不会理会，于是留下一个半开连接；第三次握手给了客户端拒绝这种历史请求的机会。此外，双方各自的初始序列号也需要在一次完整的往返中被确认，才能保证后续数据不被乱序或重放干扰。"}

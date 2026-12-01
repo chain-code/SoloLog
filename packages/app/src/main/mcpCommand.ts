@@ -38,29 +38,60 @@ function envArg(key: string, value: string, platform: string): string {
   return PLAIN.test(value) ? `${key}=${value}` : quoteArg(`${key}=${value}`, platform);
 }
 
+/** TOML 的字符串：单引号是字面的，Windows 路径里的反斜杠不用转义；值里有单引号时用双引号（转义写法和 JSON 一样） */
+function tomlString(value: string): string {
+  return value.includes("'") ? JSON.stringify(value) : `'${value}'`;
+}
+
+/** YAML 的单引号字符串：反斜杠不用转义，里面的单引号写两个 */
+function yamlString(value: string): string {
+  return `'${value.replaceAll("'", "''")}'`;
+}
+
 /**
- * 登记 MCP 用的命令（C-8）。Claude Code：选项都放在名字前面，名字不紧跟在 --env 后面（会被当成又一个 KEY=value）；
- * --scope user 让所有项目里都能用；-- 后面是程序和参数，原样交给服务。配置文件的写法贴进文件，不经过命令行。
+ * 在各家 AI 工具里登记 MCP 的写法（C-8），都是实际登记过核对的（docs/architecture.md 第 8 节）。
+ * - Claude Code：选项都放在名字前面，名字不紧跟在 --env 后面（会被当成又一个 KEY=value）；--scope user 让所有项目里都能用。
+ * - Codex：名字在选项前面；另给 config.toml 的写法。
+ * - DeepSeek Harness：没有现成的设置页，写进它的配置文件（mcp-manager 的 servers）。
+ * 命令行里 -- 后面是程序和参数，原样交给服务。配置文件的写法贴进文件，不经过命令行。
  */
 export function mcpCommandOf(launch: McpLaunch, platform: string): McpCommand {
   const args = [launch.script];
   const env: Record<string, string> = { ELECTRON_RUN_AS_NODE: "1", ...(launch.dataDir ? { SOLOLOG_DATA_DIR: launch.dataDir } : {}) };
-  const claudeAdd = [
-    "claude mcp add",
-    ...Object.entries(env).map(([key, value]) => `--env ${envArg(key, value, platform)}`),
-    "--transport stdio --scope user",
-    MCP_SERVER_NAME,
-    "--",
-    ...[launch.command, ...args].map((arg) => quoteArg(arg, platform)),
-  ].join(" ");
+  const envOptions = Object.entries(env)
+    .map(([key, value]) => `--env ${envArg(key, value, platform)}`)
+    .join(" ");
+  const program = [launch.command, ...args].map((arg) => quoteArg(arg, platform)).join(" ");
+  const claudeAdd = `claude mcp add ${envOptions} --transport stdio --scope user ${MCP_SERVER_NAME} -- ${program}`;
+  const codexAdd = `codex mcp add ${MCP_SERVER_NAME} ${envOptions} -- ${program}`;
+  const codexToml = [
+    `[mcp_servers.${MCP_SERVER_NAME}]`,
+    `command = ${tomlString(launch.command)}`,
+    `args = [${args.map(tomlString).join(", ")}]`,
+    `env = { ${Object.entries(env)
+      .map(([key, value]) => `${key} = ${tomlString(value)}`)
+      .join(", ")} }`,
+  ].join("\n");
+  const dshYaml = [
+    "- id: mcp-manager",
+    "  config:",
+    "    servers:",
+    `      ${MCP_SERVER_NAME}:`,
+    "        transport: stdio",
+    `        command: ${yamlString(launch.command)}`,
+    "        args:",
+    ...args.map((arg) => `          - ${yamlString(arg)}`),
+    "        env:",
+    ...Object.entries(env).map(([key, value]) => `          ${key}: ${yamlString(value)}`),
+  ].join("\n");
   const json = JSON.stringify({ mcpServers: { [MCP_SERVER_NAME]: { command: launch.command, args, env } } }, null, 2);
   const warnings: string[] = [];
   // Windows 的双引号里，PowerShell 会展开 $变量、把反引号当转义符，cmd 会展开 %变量%（M5 核查）
   if (platform === "win32" && [launch.command, ...args, ...Object.values(env)].some((value) => /[$`%]/.test(value))) {
-    warnings.push("路径里有 $、` 或 %：贴进 PowerShell、cmd 时会被当成变量或转义符，一行命令会坏。请用下面配置文件的写法。");
+    warnings.push("路径里有 $、` 或 %：贴进 PowerShell、cmd 时会被当成变量或转义符，一行命令会坏。请用配置文件的写法。");
   }
   if (launch.dataDir) {
-    warnings.push(`应用现在用的数据目录不是安装版默认的（开发模式或另外指定的）：命令里带上了 SOLOLOG_DATA_DIR=${launch.dataDir}，MCP 才会读同一份设置。`);
+    warnings.push(`应用现在用的数据目录不是安装版默认的（开发模式或另外指定的）：下面都带上了 SOLOLOG_DATA_DIR=${launch.dataDir}，MCP 才会读同一份设置。`);
   }
-  return { command: launch.command, args, env, available: launch.available, claudeAdd, json, warnings };
+  return { available: launch.available, claudeAdd, codexAdd, codexToml, dshYaml, json, warnings };
 }

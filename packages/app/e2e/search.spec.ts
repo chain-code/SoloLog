@@ -1,9 +1,9 @@
-import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
-import { launch, makeDataDir, makeFixtureVault, readVaultFile, removeDir, writeVaultFile } from "./launch.ts";
-import { articleTitle, exact } from "./ui.ts";
+import { launch, makeDataDir, makeFixtureVault, removeDir, writeVaultFile } from "./launch.ts";
+import { articleTitle, paletteInput } from "./ui.ts";
 
 const cleanup: string[] = [];
 const mod = process.platform === "darwin" ? "Meta" : "Control";
@@ -70,64 +70,12 @@ test("S-1 点结果里的小节：打开文章并滚到那个小节，地址里�
   }
 });
 
-test("S-2 快速打开：Ctrl+P，输入标题回车打开；不输入时是最近打开的", async () => {
-  const { app, window } = await start();
-  try {
-    await window.locator(".sidebar-dock .el-tree-node__content", { hasText: "另一篇文章" }).click();
-    await expect(articleTitle(window)).toHaveText("另一篇文章");
-    await window.keyboard.press(`${mod}+P`);
-    const input = window.getByLabel("快速打开");
-    await expect(input).toBeFocused();
-    await expect(window.locator(".el-autocomplete-suggestion li").first()).toContainText("另一篇文章");
-    await input.fill("长文章");
-    await expect(window.locator(".el-autocomplete-suggestion li").first()).toContainText("长文章");
-    await input.press("Enter");
-    await expect(articleTitle(window)).toHaveText("长文章");
-  } finally {
-    await app.close();
-  }
-});
-
-test("S-3 标签：列出标签和文章数，点标签列出文章，点文章打开", async () => {
-  const { app, window } = await start({
-    "docs/示例 demo/tagged.md": "---\ntitle: 带标签的文章\ntags: [笔记, Go]\n---\n\n正文\n",
-    "docs/second/tagged2.md": "---\ntitle: 另一篇带标签的\ntags: [笔记]\n---\n\n正文\n",
-  });
-  try {
-    await window.locator(".sidebar-tabs").getByText("标签", { exact: true }).click();
-    const tag = window.locator(".tags-panel .tag", { hasText: "笔记" });
-    await expect(tag).toContainText("2");
-    await tag.click();
-    await expect(window.locator(".tags-panel .doc")).toHaveCount(2);
-    await window.locator(".tags-panel .doc", { hasText: "带标签的文章" }).click();
-    await expect(articleTitle(window)).toHaveText("带标签的文章");
-  } finally {
-    await app.close();
-  }
-});
-
-test("S-4 链接：右边栏列出链到这篇的和这篇链出去的", async () => {
-  const { app, window } = await start();
-  try {
-    await window.locator(".sidebar-dock .el-tree-node__content", { hasText: "另一篇文章" }).click();
-    await expect(articleTitle(window)).toHaveText("另一篇文章");
-    await window.locator(".inspector-dock").getByText("链接", { exact: true }).click();
-    const incoming = window.locator(".links-panel .group").first();
-    await expect(incoming.locator(".doc")).toContainText("图片与图表");
-    await incoming.locator(".doc").first().click();
-    await expect(articleTitle(window)).toHaveText("图片与图表");
-    await expect(window.locator(".links-panel .group").nth(1).locator(".doc")).toContainText("另一篇文章");
-  } finally {
-    await app.close();
-  }
-});
-
 test("S-5 命令面板：列出操作，输入过滤，回车执行", async () => {
   const { app, window } = await start();
   try {
     await expect(articleTitle(window)).toBeVisible();
     await window.keyboard.press(`${mod}+Shift+P`);
-    const input = window.getByLabel("命令面板");
+    const input = paletteInput(window);
     await expect(input).toBeFocused();
     await input.fill("设置");
     await expect(window.locator(".el-autocomplete-suggestion li").first()).toContainText("设置");
@@ -138,43 +86,11 @@ test("S-5 命令面板：列出操作，输入过滤，回车执行", async () =
   }
 });
 
-test("S-6 快速记录：Ctrl+N，Ctrl+Enter 存进收集箱（私有），提示里能直接打开", async () => {
-  const { app, window, vault } = await start();
-  try {
-    await expect(articleTitle(window)).toBeVisible();
-    await window.keyboard.press(`${mod}+N`);
-    const dialog = window.getByRole("dialog", { name: "快速记录" });
-    await expect(dialog).toBeVisible();
-    await dialog.getByPlaceholder("标题（可以不填）").fill("一个想法");
-    await dialog.getByLabel("正文").fill("想到的内容");
-    await dialog.getByLabel("正文").press(`${mod}+Enter`);
-    await expect(dialog).toBeHidden();
-    await expect(window.locator(".message-bar")).toContainText("已记到收集箱");
-    const [name] = readdirSync(path.join(vault, "docs", "收集箱")).filter((file) => file !== "_index.md");
-    expect(name).toMatch(/^\d{4}-\d{2}-\d{2}-一个想法\.md$/);
-    const saved = readVaultFile(vault, `docs/收集箱/${name}`);
-    expect(saved).toContain("draft: true");
-    expect(saved).toContain("想到的内容");
-    await window.locator(".message-bar").getByRole("button", { name: exact("打开") }).click();
-    await expect(articleTitle(window)).toHaveText("一个想法");
-  } finally {
-    await app.close();
-  }
-});
-
-test("S-1、S-2 刚打完字马上回车：打开的是按新的字搜到的，不是上一次列表里的（M4 核查）", async () => {
+test("S-1 刚打完字马上回车：打开的是按新的字搜到的，不是上一次列表里的（M4 核查）", async () => {
   const { app, window } = await start();
   try {
     await window.locator(".sidebar-dock .el-tree-node__content", { hasText: "图片与图表" }).click();
     await expect(articleTitle(window)).toHaveText("图片与图表");
-    await window.keyboard.press(`${mod}+P`);
-    const quick = window.getByLabel("快速打开");
-    await expect(window.locator(".el-autocomplete-suggestion li").first()).toContainText("图片与图表");
-    await window.keyboard.type("长文章");
-    await window.keyboard.press("Enter");
-    await expect(articleTitle(window)).toHaveText("长文章");
-    await expect(quick).toBeHidden();
-
     await window.keyboard.press(`${mod}+Shift+F`);
     const input = window.getByLabel("全文搜索");
     await input.fill("这是另一篇");
@@ -187,51 +103,43 @@ test("S-1、S-2 刚打完字马上回车：打开的是按新的字搜到的，�
   }
 });
 
-test("U-6 快速打开、命令面板按一次 Esc 就关；焦点在正文里时 Ctrl+Shift+F、Ctrl+P、Ctrl+N 照样是应用的操作", async () => {
+test("U-6 命令面板按一次 Esc 就关；焦点在正文里时 Ctrl+Shift+F、Ctrl+Shift+P 照样是应用的操作", async () => {
   const { app, window } = await start();
   try {
     await window.locator(".sidebar-dock .el-tree-node__content", { hasText: "另一篇文章" }).click();
     await expect(articleTitle(window)).toHaveText("另一篇文章");
     // 关掉的那个对话框的下拉列表还留在页面上（隐藏着），只找看得见的
     const suggestion = window.locator(".el-autocomplete-suggestion li:visible").first();
-    await window.keyboard.press(`${mod}+P`);
-    await expect(suggestion).toBeVisible();
-    await window.keyboard.press("Escape");
-    await expect(window.getByLabel("快速打开")).toBeHidden();
     await window.keyboard.press(`${mod}+Shift+P`);
     await expect(suggestion).toBeVisible();
     await window.keyboard.press("Escape");
-    await expect(window.getByLabel("命令面板")).toBeHidden();
+    await expect(paletteInput(window)).toBeHidden();
 
-    await window.locator(".mode-switch").getByText("编辑", { exact: true }).click();
     await window.locator(".reader .ProseMirror").click();
     await window.keyboard.press(`${mod}+Shift+F`);
     await expect(window.getByLabel("全文搜索")).toBeFocused();
     await window.locator(".reader .ProseMirror").click();
-    await window.keyboard.press(`${mod}+P`);
-    await expect(window.getByLabel("快速打开")).toBeFocused();
-    await window.keyboard.press("Escape");
-    await window.locator(".reader .ProseMirror").click();
-    await window.keyboard.press(`${mod}+N`);
-    await expect(window.getByRole("dialog", { name: "快速记录" })).toBeVisible();
+    await window.keyboard.press(`${mod}+Shift+P`);
+    await expect(paletteInput(window)).toBeFocused();
   } finally {
     await app.close();
   }
 });
 
-test("S-5 命令面板里的「新建文章」：编辑模式下在当前文章所在的目录里新建；阅读模式下是灰的、写明原因", async () => {
+test("S-5 命令面板里的「新建文章」：在当前文章所在的目录里新建；首页上是灰的、写明原因（通用规则 10：不分模式）", async () => {
   const { app, window } = await start();
   try {
-    await window.locator(".sidebar-dock .el-tree-node__content", { hasText: "另一篇文章" }).click();
-    await expect(articleTitle(window)).toHaveText("另一篇文章");
+    // 启动时在首页：根层不能建文章
+    await expect(window.locator(".toolbar .title")).toHaveText("首页");
     await window.keyboard.press(`${mod}+Shift+P`);
-    const palette = window.getByLabel("命令面板");
+    const palette = paletteInput(window);
     await expect(palette).toBeFocused();
     await palette.fill("新建文章");
-    await expect(window.locator(".el-autocomplete-suggestion li:visible").first()).toContainText("编辑模式下才能新建文章");
+    await expect(window.locator(".el-autocomplete-suggestion li:visible").first()).toContainText("根层不能建文章");
     await window.keyboard.press("Escape");
 
-    await window.locator(".mode-switch").getByText("编辑", { exact: true }).click();
+    await window.locator(".sidebar-dock .el-tree-node__content", { hasText: "另一篇文章" }).click();
+    await expect(articleTitle(window)).toHaveText("另一篇文章");
     await window.keyboard.press(`${mod}+Shift+P`);
     await expect(palette).toBeFocused();
     await palette.fill("新建文章");

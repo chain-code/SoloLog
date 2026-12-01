@@ -22,7 +22,7 @@ async function finished(core: Awaited<ReturnType<typeof newCore>>, id: string) {
   }
 }
 
-describe("任务的装配（J-1～J-6）", () => {
+describe("任务的装配（J-1～J-5）", () => {
   it("C-4 构建命令：不能为空，带 -D 的保存不了", async () => {
     const core = await newCore();
     expect(core.settings.current().buildCommand).toBe("hugo");
@@ -51,21 +51,23 @@ describe("任务的装配（J-1～J-6）", () => {
     expect(job.status).toBe("success");
     expect(states.at(-1)?.status).toBe("success");
     expect(logLines).toBe(job.logs.length);
-    expect(core.jobs.list().map((item) => item.id)).toEqual([started.id]);
+    expect(core.jobs.last().map((item) => item.id)).toEqual([started.id]);
   });
 
-  it("J-2 上传和备份都占用内容仓库：一个在跑时另一个报 busy", async () => {
+  it("J-2 上传占用内容仓库：在跑时再开始上传报 busy，发布可以同时开始；J-5 每种只留最近一次", async () => {
     const core = await newCore();
     const { work } = await makeRepoPair({ "_index.md": "首页\n", "docs/a.md": "a\n" });
-    await core.settings.save({ vaultPath: work, backupRootPath: await tempDir("backups") });
+    await core.settings.save({ vaultPath: work });
     const upload = core.jobs.start("upload");
-    expect(() => core.jobs.start("backup")).toThrow(expect.objectContaining({ code: "busy", message: "上传任务正在执行" }));
+    expect(() => core.jobs.start("upload")).toThrow(expect.objectContaining({ code: "busy", message: "上传任务正在执行" }));
     // 发布占用的是 Hugo 工程和部署仓库，可以同时开始（这里没设置，自己失败）
     const publish = core.jobs.start("publish");
     expect((await finished(core, publish.id)).message).toBe("没有设置 Hugo 工程，请先在设置里选择");
     await finished(core, upload.id);
-    const backup = core.jobs.start("backup");
-    expect((await finished(core, backup.id)).status).toBe("success");
+    const again = core.jobs.start("upload");
+    expect((await finished(core, again.id)).status).toBe("success");
+    expect(core.jobs.last().map((item) => item.id).sort()).toEqual([again.id, publish.id].sort());
+    expect(() => core.jobs.get(upload.id)).toThrow(expect.objectContaining({ code: "not_found" }));
     await core.close();
   });
 
@@ -73,10 +75,11 @@ describe("任务的装配（J-1～J-6）", () => {
     const core = await newCore();
     const vault = await tempDir("vault");
     await writeFiles(vault, { "_index.md": "x", "docs/.keep": "" });
-    await core.settings.save({ vaultPath: vault, backupRootPath: await tempDir("backups") });
-    const backup = core.jobs.start("backup");
-    await finished(core, backup.id);
-    await expect(core.jobs.deleteStale(backup.id, ["a.html"])).rejects.toMatchObject({ code: "bad_request" });
+    await core.settings.save({ vaultPath: vault });
+    // 不是 git 仓库：上传自己失败
+    const upload = core.jobs.start("upload");
+    await finished(core, upload.id);
+    await expect(core.jobs.deleteStale(upload.id, ["a.html"])).rejects.toMatchObject({ code: "bad_request" });
     await expect(core.jobs.deleteStale("publish-x", ["a.html"])).rejects.toMatchObject({ code: "not_found" });
   });
 

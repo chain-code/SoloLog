@@ -1,10 +1,11 @@
-import { existsSync, readdirSync } from "node:fs";
+import { chmodSync, existsSync, rmSync } from "node:fs";
 import path from "node:path";
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 import { launch, makeDataDir, makeFixtureVault, readVaultFile, removeDir, writeVaultFile } from "./launch.ts";
-import { articleTitle, editStatus, enterEditMode, treeItem, typeAtEnd } from "./ui.ts";
+import { articleTitle, editBody, saveStatus, treeItem, typeAtEnd } from "./ui.ts";
 
 const cleanup: string[] = [];
+const mod = process.platform === "darwin" ? "Meta" : "Control";
 
 test.afterAll(() => {
   cleanup.forEach(removeDir);
@@ -23,68 +24,231 @@ async function start(extra: Record<string, string> = {}) {
 }
 
 const OTHER = "docs/示例 demo/other.md";
+/** 在应用外面改了「另一篇文章」以后文件里的内容（K-3、E-6） */
+const EXTERNAL = "---\ntitle: 另一篇文章\nweight: 2\n---\n\n外面改的。\n";
+/** 通用规则 3：存不进去时才问的那句 */
+const LEAVE = "这篇文章的修改没能保存，继续会丢掉这些修改。是否继续？";
 
-test("E-1～E-5 编辑、保存、重置；E-3 front matter 原样保留", async () => {
+/** 在正文里改一处，马上在应用外面改同一个文件：这边还没存的修改和外面的改动冲突（E-6） */
+async function makeConflict(window: Page, vault: string, external = EXTERNAL) {
+  await treeItem(window, "另一篇文章").click();
+  await expect(window.locator(".reader")).toContainText("这是另一篇。");
+  await editBody(window, "prepend", "我在应用里改的。");
+  writeVaultFile(vault, OTHER, external);
+  const conflict = window.getByRole("dialog", { name: "保存冲突" });
+  await expect(conflict).toContainText("这篇文章在外部被改过");
+  return conflict;
+}
+
+test("E-2 E-3 正文一直可以改，停手 1 秒自动保存：标题后面显示「已保存」，2 秒后消失；front matter 原样保留", async () => {
   const { app, window, vault, errors } = await start();
   try {
     await treeItem(window, "另一篇文章").click();
     await expect(articleTitle(window)).toHaveText("另一篇文章");
-    await expect(editStatus(window)).toHaveText("只读");
+    // U-2：没有阅读 / 编辑切换、保存按钮、重置修改；平时不显示保存状态
+    await expect(window.getByText("阅读", { exact: true })).toHaveCount(0);
+    await expect(window.getByRole("button", { name: "保存", exact: true })).toHaveCount(0);
+    await expect(window.getByRole("button", { name: "重置修改" })).toHaveCount(0);
+    await expect(saveStatus(window)).toHaveCount(0);
 
-    await enterEditMode(window);
-    await expect(editStatus(window)).toHaveText("编辑");
     await typeAtEnd(window, "加了一句。");
-    await expect(editStatus(window)).toHaveText("未保存");
-
-    await window.keyboard.press(process.platform === "darwin" ? "Meta+S" : "Control+S");
-    await expect(window.locator(".message-bar")).toContainText("文章已保存");
-    await expect(editStatus(window)).toHaveText("编辑");
+    await expect(saveStatus(window)).toHaveText("已保存");
     const saved = readVaultFile(vault, OTHER);
     expect(saved.startsWith("---\ntitle: 另一篇文章\nweight: 2\n---\n")).toBe(true);
     expect(saved).toContain("加了一句。");
-
-    // E-5 重置修改
-    await typeAtEnd(window, "这句不要。");
-    await expect(editStatus(window)).toHaveText("未保存");
-    await window.getByRole("button", { name: "重置修改" }).click();
-    await expect(editStatus(window)).toHaveText("编辑");
-    await expect(window.locator(".reader")).not.toContainText("这句不要。");
-
-    // E-1 切回阅读：只读
-    await window.locator(".mode-switch").getByText("阅读", { exact: true }).click();
-    await expect(editStatus(window)).toHaveText("只读");
+    await expect(saveStatus(window)).toHaveCount(0);
     expect(errors).toEqual([]);
   } finally {
     await app.close();
   }
 });
 
-test("E-4 有未保存修改时换文章先问；取消就留在原地", async () => {
-  const { app, window } = await start();
+test("E-3 写不进去：标题右边是红色的「保存失败」，正文上方说明原因、带「重试」，正文不变；能写了点一下就存好", async () => {
+  test.skip(process.platform !== "win32", "别的系统上只读的文件照样能被换掉");
+  const { app, window, vault } = await start();
+  const file = path.join(vault, ...OTHER.split("/"));
   try {
     await treeItem(window, "另一篇文章").click();
-    await enterEditMode(window);
-    await typeAtEnd(window, "没保存的字。");
-    await treeItem(window, "图片与图表").click();
-    const dialog = window.locator(".el-message-box");
-    await expect(dialog).toContainText("当前有未保存修改，继续将丢失这些修改。是否继续？");
-    await dialog.getByRole("button", { name: "取消" }).click();
     await expect(articleTitle(window)).toHaveText("另一篇文章");
-    await expect(editStatus(window)).toHaveText("未保存");
+    const before = readVaultFile(vault, OTHER);
+    chmodSync(file, 0o444);
+    await typeAtEnd(window, "先存不进去的。");
+    // 文件被占用时会先重试几秒
+    await expect(saveStatus(window)).toHaveText("保存失败", { timeout: 30_000 });
+    await expect(saveStatus(window)).toHaveCSS("color", "rgb(196, 34, 26)");
+    await expect(window.locator(".message-bar")).toHaveClass(/el-alert--error/);
+    await expect(window.locator(".message-bar").getByRole("button", { name: "重试" })).toBeVisible();
+    await expect(window.locator(".reader")).toContainText("先存不进去的。");
+    expect(readVaultFile(vault, OTHER)).toBe(before);
+    chmodSync(file, 0o666);
+    await saveStatus(window).click();
+    await expect(saveStatus(window)).toHaveText("已保存");
+    expect(readVaultFile(vault, OTHER)).toContain("先存不进去的。");
+    await expect(window.locator(".message-bar")).toHaveCount(0);
+  } finally {
+    chmodSync(file, 0o666);
+    await app.close();
+  }
+});
 
-    await treeItem(window, "图片与图表").click();
-    await window.locator(".el-message-box").getByRole("button", { name: "继续" }).click();
-    await expect(articleTitle(window)).toHaveText("图片与图表");
+test("U-6 Ctrl+S 立即保存，不等停手 1 秒", async () => {
+  const { app, window, vault } = await start();
+  try {
+    await treeItem(window, "另一篇文章").click();
+    await typeAtEnd(window, "马上存。");
+    await window.keyboard.press(`${mod}+S`);
+    await expect.poll(() => readVaultFile(vault, OTHER), { timeout: 700 }).toContain("马上存。");
   } finally {
     await app.close();
   }
 });
 
-test("E-7 属性：改标题只改 front matter 里那一行，目录树跟着变", async () => {
+test("U-6 焦点在属性的输入框里也能 Ctrl+S 立即保存", async () => {
   const { app, window, vault } = await start();
   try {
     await treeItem(window, "另一篇文章").click();
-    await enterEditMode(window);
+    await window.locator(".inspector-dock").getByText("属性", { exact: true }).click();
+    const title = window.locator(".properties").getByLabel("标题");
+    await editBody(window, "prepend", "开头加的。");
+    await title.click();
+    await window.keyboard.press(`${mod}+S`);
+    await expect.poll(() => readVaultFile(vault, OTHER), { timeout: 700 }).toContain("开头加的。");
+  } finally {
+    await app.close();
+  }
+});
+
+test("E-4 换文章前先存好：还没存的修改先写进文件再换过去，不问", async () => {
+  const { app, window, vault } = await start();
+  try {
+    await treeItem(window, "另一篇文章").click();
+    await editBody(window, "prepend", "换走前写的。");
+    await treeItem(window, "图片与图表").click();
+    await expect(articleTitle(window)).toHaveText("图片与图表");
+    await expect(window.locator(".el-message-box")).toBeHidden();
+    expect(readVaultFile(vault, OTHER)).toContain("换走前写的。");
+  } finally {
+    await app.close();
+  }
+});
+
+test("E-6 E-4 冲突窗口不选就关掉：不再自动存，点「有冲突」再打开；离开时才问，取消就留在原地、继续就换过去", async () => {
+  const { app, window, vault } = await start();
+  try {
+    const conflict = await makeConflict(window, vault);
+    await conflict.locator(".el-dialog__headerbtn").click();
+    await expect(conflict).toBeHidden();
+    await expect(saveStatus(window)).toHaveText("有冲突");
+
+    // 接着改也不存
+    await typeAtEnd(window, "接着改的。");
+    await window.waitForTimeout(1500);
+    expect(readVaultFile(vault, OTHER)).toBe(EXTERNAL);
+    await expect(saveStatus(window)).toHaveText("有冲突");
+
+    // 点「有冲突」重新打开冲突窗口
+    await saveStatus(window).click();
+    await expect(conflict).toBeVisible();
+    await conflict.locator(".el-dialog__headerbtn").click();
+    await expect(conflict).toBeHidden();
+
+    // 换文章：存不进去，先问；默认焦点在「取消」上（U-4）
+    await treeItem(window, "图片与图表").click();
+    const ask = window.locator(".el-message-box");
+    await expect(ask).toContainText(LEAVE);
+    await expect(ask.getByRole("button", { name: "取消" })).toBeFocused();
+    await ask.getByRole("button", { name: "取消" }).click();
+    await expect(articleTitle(window)).toHaveText("另一篇文章");
+    await expect(saveStatus(window)).toHaveText("有冲突");
+
+    await treeItem(window, "图片与图表").click();
+    await window.locator(".el-message-box").getByRole("button", { name: "继续" }).click();
+    await expect(articleTitle(window)).toHaveText("图片与图表");
+    await expect(saveStatus(window)).toHaveCount(0);
+    expect(readVaultFile(vault, OTHER)).toBe(EXTERNAL);
+  } finally {
+    await app.close();
+  }
+});
+
+test("E-6 查看差异：并排显示文件里现在的版本和我的版本，写明哪边是哪个", async () => {
+  const { app, window, vault } = await start();
+  try {
+    const conflict = await makeConflict(window, vault);
+    await conflict.getByRole("button", { name: "查看差异" }).click();
+    await expect(conflict.locator(".diff-labels")).toContainText("文件里现在的版本");
+    await expect(conflict.locator(".diff-labels")).toContainText("我的版本");
+    const sides = conflict.locator(".d2h-file-side-diff");
+    await expect(sides).toHaveCount(2);
+    await expect(sides.nth(0)).toContainText("外面改的。");
+    await expect(sides.nth(1)).toContainText("我在应用里改的。");
+    // 不显示 diff2html 的文件头（里面是两个版本的名字和一个没意义的 RENAMED）
+    await expect(conflict.locator(".d2h-file-header")).toBeHidden();
+    await conflict.getByRole("button", { name: "收起差异" }).click();
+    await expect(sides).toHaveCount(0);
+    await conflict.getByRole("button", { name: "放弃我的修改" }).click();
+    await expect(conflict).toBeHidden();
+  } finally {
+    await app.close();
+  }
+});
+
+test("E-6 用我的版本覆盖：按我的正文写进文件，front matter 用文件里现在的", async () => {
+  const { app, window, vault } = await start();
+  try {
+    const conflict = await makeConflict(window, vault, "---\ntitle: 外面改的标题\nweight: 2\n---\n\n外面改的。\n");
+    await conflict.getByRole("button", { name: "用我的版本覆盖" }).click();
+    await expect(conflict).toBeHidden();
+    await expect(saveStatus(window)).toHaveText("已保存");
+    const saved = readVaultFile(vault, OTHER);
+    expect(saved.startsWith("---\ntitle: 外面改的标题\nweight: 2\n---\n")).toBe(true);
+    expect(saved).toContain("我在应用里改的。");
+    expect(saved).not.toContain("外面改的。");
+  } finally {
+    await app.close();
+  }
+});
+
+test("E-4 关窗口、退出应用：还没存的先存好再关", async () => {
+  const { app, window, vault } = await start();
+  await treeItem(window, "另一篇文章").click();
+  await editBody(window, "prepend", "关窗口前写的。");
+  await app.close();
+  expect(readVaultFile(vault, OTHER)).toContain("关窗口前写的。");
+});
+
+test("E-4 关窗口时存不进去：在应用里问（不弹系统对话框），取消就不关，继续才关", async () => {
+  const { app, window, vault } = await start();
+  let closed = false;
+  try {
+    const conflict = await makeConflict(window, vault);
+    await conflict.locator(".el-dialog__headerbtn").click();
+    await expect(saveStatus(window)).toHaveText("有冲突");
+    const closeWindow = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.close());
+
+    await closeWindow();
+    const ask = window.locator(".el-message-box");
+    await expect(ask).toContainText(LEAVE);
+    await ask.getByRole("button", { name: "取消" }).click();
+    await expect(ask).toBeHidden();
+    await expect(articleTitle(window)).toHaveText("另一篇文章");
+
+    await closeWindow();
+    await expect(ask).toContainText(LEAVE);
+    await Promise.all([app.waitForEvent("close"), ask.getByRole("button", { name: "继续" }).click().catch(() => undefined)]);
+    closed = true;
+    expect(readVaultFile(vault, OTHER)).toBe(EXTERNAL);
+  } finally {
+    if (!closed) {
+      await app.close();
+    }
+  }
+});
+
+test("E-7 属性：不分模式随时可改；改标题只改 front matter 里那一行，目录树跟着变", async () => {
+  const { app, window, vault } = await start();
+  try {
+    await treeItem(window, "另一篇文章").click();
     await window.locator(".inspector-dock").getByText("属性", { exact: true }).click();
     const titleInput = window.locator(".properties").getByLabel("标题");
     await titleInput.fill("改过的标题");
@@ -103,13 +267,80 @@ test("E-7 属性：改标题只改 front matter 里那一行，目录树跟着�
   }
 });
 
-test("L-7 新建文章：按模板生成，建好后打开", async () => {
+test("E-7 正文自动保存，不动属性里正在填的标题", async () => {
   const { app, window, vault } = await start();
   try {
-    await enterEditMode(window);
+    await treeItem(window, "另一篇文章").click();
+    await window.locator(".inspector-dock").getByRole("tab", { name: "属性" }).click();
+    const titleInput = window.locator(".properties").getByLabel("标题");
+    await expect(titleInput).toHaveValue("另一篇文章");
+    await editBody(window, "prepend", "刚改的正文。");
+    await titleInput.fill("新的标题");
+    await expect.poll(() => readVaultFile(vault, OTHER)).toContain("刚改的正文。");
+    await expect(saveStatus(window)).toHaveText("已保存");
+    await expect(titleInput).toHaveValue("新的标题");
+    await titleInput.press("Enter");
+    await expect(treeItem(window, "新的标题")).toBeVisible();
+    expect(readVaultFile(vault, OTHER)).toContain("title: 新的标题");
+    expect(readVaultFile(vault, OTHER)).toContain("刚改的正文。");
+  } finally {
+    await app.close();
+  }
+});
+
+test("L-9 拖文章：按 Esc 取消、拖到正文区松开都不移动，目录树还原", async () => {
+  const { app, window, vault } = await start();
+  try {
+    await treeItem(window, "第二个目录").click();
+    const note = treeItem(window, "第二个目录里的笔记");
+    await expect(note).toBeVisible();
+    const overSection = async () => {
+      // 展开目录有动画：等这一行停下再拖
+      await note.hover();
+      await window.waitForTimeout(400);
+      await note.hover();
+      await window.mouse.down();
+      const box = await treeItem(window, "示例目录").boundingBox();
+      const x = (box?.x ?? 0) + 60;
+      const y = (box?.y ?? 0) + (box?.height ?? 0) / 2;
+      await window.mouse.move(x, y, { steps: 10 });
+      await window.mouse.move(x + 2, y);
+      await expect(window.locator(".sidebar-dock .el-tree-node.is-drop-inner")).toHaveCount(1);
+    };
+    // 拖到正文区松开
+    await overSection();
+    await window.mouse.move(700, 400, { steps: 8 });
+    await window.mouse.up();
+    await window.waitForTimeout(500);
+    expect(existsSync(path.join(vault, "docs", "second", "note.md"))).toBe(true);
+    expect(existsSync(path.join(vault, "docs", "示例 demo", "note.md"))).toBe(false);
+    await expect(note).toBeVisible();
+    await expect(window.locator(".sidebar-dock .el-tree-node:has(> .el-tree-node__content .tree-label:text-is('第二个目录')) .tree-label", { hasText: "第二个目录里的笔记" })).toBeVisible();
+    // 按 Esc 取消
+    await overSection();
+    await window.keyboard.press("Escape");
+    await window.mouse.up();
+    await window.waitForTimeout(500);
+    expect(existsSync(path.join(vault, "docs", "second", "note.md"))).toBe(true);
+    expect(existsSync(path.join(vault, "docs", "示例 demo", "note.md"))).toBe(false);
+    await expect(note).toBeVisible();
+  } finally {
+    await app.close();
+  }
+});
+
+test("L-7 新建文章：「＋」只在鼠标移到目录那一行时出现（通用规则 10）；按模板生成，建好后打开", async () => {
+  const { app, window, vault } = await start();
+  try {
+    await expect(treeItem(window, "图片与图表")).toBeVisible();
     const section = treeItem(window, "第二个目录");
-    await section.hover();
-    await section.getByRole("button", { name: "新建文章" }).click();
+    const plus = section.getByRole("button", { name: "新建文章" });
+    await expect(plus).toBeHidden();
+    // 刚启动时目录树还在展开默认展开的目录（有动画），这一行会往下挪、离开鼠标：移上去点不到就再移上去
+    await expect(async () => {
+      await section.hover();
+      await plus.click({ timeout: 1000 });
+    }).toPass();
     const prompt = window.locator(".el-message-box");
     await expect(prompt).toContainText("在「第二个目录」目录下新建文章");
     await prompt.locator("input").fill("我的 新文章");
@@ -125,13 +356,34 @@ test("L-7 新建文章：按模板生成，建好后打开", async () => {
 test("L-9 把文章拖到别的目录上移动", async () => {
   const { app, window, vault } = await start();
   try {
-    await enterEditMode(window);
     // 「第二个目录」默认是收起的，先展开
     await treeItem(window, "第二个目录").click();
     await treeItem(window, "第二个目录里的笔记").dragTo(treeItem(window, "示例目录"));
     await expect(window.locator(".message-bar")).toContainText("文章移动成功");
     expect(existsSync(path.join(vault, "docs", "示例 demo", "note.md"))).toBe(true);
     expect(existsSync(path.join(vault, "docs", "second", "note.md"))).toBe(false);
+  } finally {
+    await app.close();
+  }
+});
+
+test("K-3 外面删了正在看的文章：没改过就回首页；正在改的接着保存会重新创建它，私有不丢", async () => {
+  const { app, window, vault } = await start();
+  const secret = path.join(vault, "docs", "secret.md");
+  try {
+    await treeItem(window, "另一篇文章").click();
+    await expect(articleTitle(window)).toHaveText("另一篇文章");
+    rmSync(path.join(vault, ...OTHER.split("/")));
+    await expect(window.locator(".message-bar")).toContainText("文章已在外部被删除或移走，已回到首页");
+    await expect(treeItem(window, "另一篇文章")).toHaveCount(0);
+
+    await treeItem(window, "私有笔记").click();
+    await expect(articleTitle(window)).toHaveText("私有笔记");
+    await editBody(window, "prepend", "删的时候正在改。");
+    rmSync(secret);
+    await expect.poll(() => (existsSync(secret) ? readVaultFile(vault, "docs/secret.md") : "")).toContain("删的时候正在改。");
+    expect(readVaultFile(vault, "docs/secret.md")).toContain("draft: true");
+    await expect(treeItem(window, "私有笔记")).toBeVisible();
   } finally {
     await app.close();
   }
@@ -146,59 +398,22 @@ test("K-3 外面改了正在看的文章：没改过就重新载入；改过就�
     await expect(window.locator(".message-bar")).toContainText("文章已在外部更新，已重新载入");
     await expect(window.locator(".reader")).toContainText("外面改的第一版。");
 
-    await enterEditMode(window);
     await typeAtEnd(window, "我在应用里改的。");
     writeVaultFile(vault, OTHER, "---\ntitle: 另一篇文章\nweight: 2\n---\n\n外面改的第二版。\n");
     const conflict = window.getByRole("dialog", { name: "保存冲突" });
     await expect(conflict).toContainText("这篇文章在外部被改过");
     await conflict.getByRole("button", { name: "放弃我的修改" }).click();
     await expect(window.locator(".reader")).toContainText("外面改的第二版。");
-    await expect(editStatus(window)).toHaveText("编辑");
+    await expect(saveStatus(window)).toHaveCount(0);
   } finally {
     await app.close();
   }
 });
 
-test("E-10 粘贴图片：存进文章所在目录的 assets/，正文里是相对路径", async () => {
-  const { app, window, vault } = await start();
-  try {
-    await treeItem(window, "另一篇文章").click();
-    await enterEditMode(window);
-    await window.locator(".reader .ProseMirror").click();
-    await window.keyboard.press("Control+End");
-    await window.locator(".reader .ProseMirror").evaluate((element) => {
-      const png = Uint8Array.from(
-        atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="),
-        (char) => char.charCodeAt(0),
-      );
-      const transfer = new DataTransfer();
-      transfer.items.add(new File([png], "截图.png", { type: "image/png" }));
-      element.dispatchEvent(new ClipboardEvent("paste", { clipboardData: transfer, bubbles: true, cancelable: true }));
-    });
-    // 正文里先有占位，图片存进仓库以后才换成图片地址：等文件出来，再一直保存到文件里有图片地址为止
-    const assets = path.join(vault, "docs", "示例 demo", "assets");
-    await expect.poll(() => readdirSync(assets).filter((name) => name.startsWith("other-")).length).toBe(1);
-    const save = process.platform === "darwin" ? "Meta+S" : "Control+S";
-    await expect
-      .poll(async () => {
-        await window.keyboard.press(save);
-        return readVaultFile(vault, OTHER);
-      })
-      .toMatch(/!\[[^\]]*\]\(assets\/other-\d+\.png\)/);
-    await expect(editStatus(window)).toHaveText("编辑");
-    const saved = readVaultFile(vault, OTHER);
-    const match = /!\[[^\]]*\]\((assets\/other-\d+\.png)\)/.exec(saved);
-    expect(existsSync(path.join(vault, "docs", "示例 demo", ...(match?.[1] ?? "").split("/")))).toBe(true);
-  } finally {
-    await app.close();
-  }
-});
-
-test("E-1 Marko 2.0 的源码模式（Ctrl+/）、专注模式（F8）、打字机模式（F9）不开：源码模式不管只读", async () => {
+test("E-2 Marko 2.0 的源码模式（Ctrl+/）、专注模式（F8）、打字机模式（F9）不开", async () => {
   const { app, window } = await start();
   try {
     await treeItem(window, "另一篇文章").click();
-    await enterEditMode(window);
     await window.locator(".reader .ProseMirror").click();
     const modes = () =>
       window.evaluate(() => {
@@ -206,95 +421,68 @@ test("E-1 Marko 2.0 的源码模式（Ctrl+/）、专注模式（F8）、打字�
         const marko = editor?.storage.marko ?? {};
         return { source: marko.sourceMode, focus: marko.focusMode, typewriter: marko.typewriterMode };
       });
-    for (const key of [`${process.platform === "darwin" ? "Meta" : "Control"}+/`, "F8", "F9"]) {
+    for (const key of [`${mod}+/`, "F8", "F9"]) {
       await window.keyboard.press(key);
     }
     expect(await modes()).toEqual({ source: false, focus: false, typewriter: false });
     await expect(window.locator(".reader .md-source-mode")).toHaveCount(0);
     await expect(window.locator(".reader .ProseMirror")).toBeVisible();
-    await expect(editStatus(window)).toHaveText("编辑");
   } finally {
     await app.close();
   }
 });
 
-test("E-2 E-3 文件里本来就写着「## 1\\.」的标题：打开、进编辑模式都不算改过；改了别处保存，它原样留着", async () => {
-  const { app, window, vault, errors } = await start({
-    "docs/示例 demo/dots.md": ["---", "title: 带序号的标题", "weight: 4", "---", "", "## 1\\. 第一节", "", "正文。", ""].join("\n"),
-  });
+test("E-2 E-3 文件里本来就写着「## 1\\.」的标题：打开不算改过、不写文件；改了别处自动保存，它原样留着", async () => {
+  const DOTS = "docs/示例 demo/dots.md";
+  const original = ["---", "title: 带序号的标题", "weight: 4", "---", "", "## 1\\. 第一节", "", "正文。", ""].join("\n");
+  const { app, window, vault, errors } = await start({ [DOTS]: original });
   try {
     await treeItem(window, "带序号的标题").click();
     await expect(articleTitle(window)).toHaveText("带序号的标题");
-    await expect(editStatus(window)).toHaveText("只读");
-    await enterEditMode(window);
-    await expect(editStatus(window)).toHaveText("编辑");
+    // 过了停手的 1 秒也不写：打开不算改过
+    await window.waitForTimeout(1500);
+    await expect(saveStatus(window)).toHaveCount(0);
+    expect(readVaultFile(vault, DOTS)).toBe(original);
     // 保存时不再把 ## 1\. 规整成 ## 1.（E-3）：正文按编辑器给的原样写
     await typeAtEnd(window, "新加的一句。");
-    await expect(editStatus(window)).toHaveText("未保存");
-    await window.getByRole("button", { name: "保存" }).click();
-    await expect(window.locator(".message-bar")).toContainText("文章已保存");
-    await expect(editStatus(window)).toHaveText("编辑");
-    const saved = readVaultFile(vault, "docs/示例 demo/dots.md");
-    expect(saved).toContain("## 1\\. 第一节");
-    expect(saved).toContain("新加的一句。");
+    await expect.poll(() => readVaultFile(vault, DOTS)).toContain("新加的一句。");
+    expect(readVaultFile(vault, DOTS)).toContain("## 1\\. 第一节");
     expect(errors).toEqual([]);
   } finally {
     await app.close();
   }
 });
 
-test("U-6 焦点在属性的输入框里也能 Ctrl+S 保存", async () => {
+test("E-12 首页、目录页的正文同样直接改、自动保存", async () => {
   const { app, window, vault } = await start();
   try {
-    await treeItem(window, "另一篇文章").click();
-    await enterEditMode(window);
-    await typeAtEnd(window, "新加的一句。");
-    await expect(editStatus(window)).toHaveText("未保存");
-    await window.locator(".inspector-dock").getByText("属性", { exact: true }).click();
-    await window.locator(".properties").getByLabel("标题").click();
-    await window.keyboard.press(process.platform === "darwin" ? "Meta+S" : "Control+S");
-    await expect(window.locator(".message-bar")).toContainText("文章已保存");
-    expect(readVaultFile(vault, OTHER)).toContain("新加的一句。");
+    await expect(window.locator(".reader")).toContainText("测试首页的正文");
+    await typeAtEnd(window, "首页加的。");
+    await expect.poll(() => readVaultFile(vault, "_index.md")).toContain("首页加的。");
+    expect(readVaultFile(vault, "_index.md").startsWith("---\ntitle: Home\n---\n")).toBe(true);
+
+    await treeItem(window, "关于").click();
+    await expect(window.locator(".reader")).toContainText("联系方式");
+    await typeAtEnd(window, "目录页加的。");
+    await expect.poll(() => readVaultFile(vault, "docs/about/_index.md")).toContain("目录页加的。");
+    expect(readVaultFile(vault, "docs/about/_index.md").startsWith("---\ntitle: 关于\nspecial: true\nweight: 9\n---\n")).toBe(true);
   } finally {
     await app.close();
   }
 });
 
-test("U-6 焦点在正文里时，和编辑器冲突的快捷键以编辑器为准：Ctrl+E 不切回阅读；焦点在别处时照常切换", async () => {
-  const { app, window } = await start();
-  const mod = process.platform === "darwin" ? "Meta" : "Control";
+test("U-6 Ctrl+E 留给正文编辑器（应用不占用）：焦点在正文里、在别处按了，正文都照样可以改", async () => {
+  const { app, window, errors } = await start();
   try {
     await treeItem(window, "另一篇文章").click();
-    await enterEditMode(window);
-    await expect(editStatus(window)).toHaveText("编辑");
-    await window.locator(".reader .ProseMirror").click();
+    const body = window.locator(".reader .ProseMirror");
+    await body.click();
     await window.keyboard.press(`${mod}+E`);
-    // 还在编辑模式、焦点还在正文里：接着打字就是未保存
-    await window.keyboard.type("x");
-    await expect(editStatus(window)).toHaveText("未保存");
-    await window.getByRole("button", { name: "重置修改" }).click();
-    await expect(editStatus(window)).toHaveText("编辑");
+    await expect(body).toHaveAttribute("contenteditable", "true");
     await window.locator(".toolbar .title").click();
     await window.keyboard.press(`${mod}+E`);
-    await expect(editStatus(window)).toHaveText("只读");
-  } finally {
-    await app.close();
-  }
-});
-
-test("E-1 切回阅读模式时，新建文章的窗口关掉", async () => {
-  const { app, window } = await start();
-  try {
-    await enterEditMode(window);
-    const section = treeItem(window, "第二个目录");
-    await section.hover();
-    await section.getByRole("button", { name: "新建文章" }).click();
-    const prompt = window.locator(".el-message-box");
-    await expect(prompt).toBeVisible();
-    await prompt.locator("input").click();
-    await window.keyboard.press(process.platform === "darwin" ? "Meta+E" : "Control+E");
-    await expect(prompt).toBeHidden();
-    await expect(editStatus(window)).toHaveText("只读");
+    await expect(body).toHaveAttribute("contenteditable", "true");
+    expect(errors).toEqual([]);
   } finally {
     await app.close();
   }

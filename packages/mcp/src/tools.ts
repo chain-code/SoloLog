@@ -9,7 +9,7 @@ interface ToolResult {
   isError?: boolean;
 }
 
-/** 搜索、标签要等索引建好，最多等这么久 */
+/** 搜索要等索引建好，最多等这么久 */
 const INDEX_WAIT_MS = 30_000;
 const SEARCH_LIMIT_DEFAULT = 10;
 const SEARCH_LIMIT_MAX = 50;
@@ -38,8 +38,8 @@ function failure(error: unknown): ToolResult {
     const version = typeof error.details?.version === "string" ? error.details.version : null;
     const existing = typeof error.details?.path === "string" ? error.details.path : null;
     if (error.details?.frontMatter) {
-      // 外部工具没法改 front matter 的写法：说清楚能做什么（M5 复核）
-      message = `这篇的 front matter 外部工具改不了（${error.message}）。只改正文可以（不带 title、tags、private）；要改属性，先在编辑器里把 front matter 改成每个字段一行。`;
+      // AI 工具没法改 front matter 的写法：说清楚能做什么（M5 复核）
+      message = `AI 工具改不了这篇的 front matter（${error.message}）。只改正文可以（不带 title、private）；要改属性，先在编辑器里把 front matter 改成每个字段一行。`;
     } else if (error.code === "conflict" && version) {
       message = `版本号已变：文件在你读过之后被改过。请先 read_note 重新读（看看改了什么），再带上新的版本号改。\n现在的版本号：${version}`;
     } else if (error.code === "conflict" && existing) {
@@ -210,14 +210,11 @@ function formatDoc(doc: Doc, readOnly: boolean): string {
   const lines = [
     `标题：${doc.title}`,
     `路径：${doc.path || "（首页）"}`,
-    `类型：${kind}${doc.kind === "article" || readOnly ? "" : "（外部工具只能读，不能改）"}`,
+    `类型：${kind}${doc.kind === "article" || readOnly ? "" : "（AI 工具只能读，不能改）"}`,
     // 版本号单独占到行尾，免得和后面的说明粘在一起被当成版本号的一部分
     `版本号：${doc.version}`,
     `私有：${doc.props.private ? "是（不会发布到博客）" : "否"}`,
-    `标签：${doc.props.tags.length > 0 ? doc.props.tags.join("、") : "无"}`,
   ];
-  if (doc.props.date) lines.push(`日期：${doc.props.date}`);
-  if (doc.props.description) lines.push(`摘要：${doc.props.description}`);
   if (doc.frontMatterError) lines.push(`注意：front matter 解析失败（${doc.frontMatterError}）`);
   if (doc.kind === "article" && !readOnly) lines.push("（改这篇时，把上面的版本号原样交给 update_note）");
   return `${lines.join("\n")}\n\n---\n\n${doc.body}`;
@@ -230,7 +227,7 @@ function isSectionPath(docPath: string): boolean {
 const READ_ONLY = { readOnlyHint: true, openWorldHint: false } as const;
 
 /**
- * 登记 MCP 的工具（M-2、M-3，docs/architecture.md 4.4 节）。readOnly 时只登记读的四个（M-4）。
+ * 登记 MCP 的工具（M-2、M-3，docs/architecture.md 4.4 节）。readOnly 时只登记读的三个（M-4）。
  * 没有删除、移动、重命名；不能写首页、目录页；目标目录必须是目录树里已有的目录。
  */
 export function registerTools(server: McpServer, core: Core, options: { readOnly: boolean }): void {
@@ -270,8 +267,8 @@ export function registerTools(server: McpServer, core: Core, options: { readOnly
     {
       title: "读一篇文章",
       description: options.readOnly
-        ? "读一篇文章（或目录页、首页）：标题、标签、是否私有等属性和正文。"
-        : "读一篇文章（或目录页、首页）：标题、标签、是否私有等属性，正文，以及版本号（改文章时要带上）。",
+        ? "读一篇文章（或目录页、首页）：标题、是否私有等属性和正文。"
+        : "读一篇文章（或目录页、首页）：标题、是否私有等属性，正文，以及版本号（改文章时要带上）。",
       inputSchema: z.object({
         path: pathParam.describe("路径，相对 docs/（search_notes、list_tree 给的）；首页是空串"),
       }),
@@ -312,31 +309,6 @@ export function registerTools(server: McpServer, core: Core, options: { readOnly
     }),
   );
 
-  server.registerTool(
-    "list_tags",
-    {
-      title: "全部标签",
-      description: "知识库里的全部标签和各自的文章数，多的在前。",
-      inputSchema: z.object({}),
-      annotations: READ_ONLY,
-    },
-    guarded(async () => {
-      const waiting = await waitForIndex(core);
-      if (waiting) {
-        return waiting;
-      }
-      const tags = await core.meta.tags();
-      if (tags.length === 0) {
-        return text("还没有文章用标签");
-      }
-      const lines = capLines(
-        tags.map((tag) => `- ${tag.tag}（${tag.count}）`),
-        (rest) => `（还有 ${rest} 个用得少的标签没列出）`,
-      );
-      return text(["标签（文章数）：", ...lines].join("\n"));
-    }),
-  );
-
   if (options.readOnly) {
     return;
   }
@@ -346,31 +318,25 @@ export function registerTools(server: McpServer, core: Core, options: { readOnly
     {
       title: "新建文章",
       description:
-        "在已有的目录里新建一篇文章：文件名按标题整理，front matter 按文章模板生成，再写进标题、正文、标签。默认私有（不会发布到博客）。目录必须是目录树里已有的，不能建在根层。",
+        "在已有的目录里新建一篇文章：文件名按标题整理，front matter 按文章模板生成，再写进标题、正文。默认私有（不会发布到博客）。目录必须是目录树里已有的，不能建在根层。",
       inputSchema: z.object({
         dir: pathParam.min(1).describe("放在哪个目录，相对 docs/（必须已经存在）"),
         title: z.string().trim().min(1).max(200).describe("标题"),
         body: z.string().max(1_000_000).describe("正文（Markdown，不含 front matter）"),
-        tags: z.array(z.string().trim().min(1).max(100)).max(20).optional().describe("标签"),
         private: z.boolean().optional().describe("是否私有；默认 true"),
       }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },
     guarded(
-      async ({ dir, title, body, tags, private: isPrivate }) => {
+      async ({ dir, title, body, private: isPrivate }) => {
         const scope = cleanDir(dir);
         const section = scope ? await resolveSection(core, scope) : null;
         if (!section?.path) {
           return scope ? noSuchSection(scope) : failureText("文章要建在某个目录里，不能建在根层");
         }
         const priv = isPrivate ?? true;
-        // 标题、标签、私有、正文在内存里拼好一次写入（M5 核查：分几步写，中途失败会留下半成品）
-        const created = await core.vault.createDoc(section.path, title, {
-          title,
-          body,
-          private: priv,
-          ...(tags && tags.length > 0 ? { tags } : {}),
-        });
+        // 标题、私有、正文在内存里拼好一次写入（M5 核查：分几步写，中途失败会留下半成品）
+        const created = await core.vault.createDoc(section.path, title, { title, body, private: priv });
         return text(`已新建：${created.path}\n标题：${title}\n私有：${priv ? "是" : "否"}\n版本号：${created.version}`);
       },
       { write: true },
@@ -382,26 +348,24 @@ export function registerTools(server: McpServer, core: Core, options: { readOnly
     {
       title: "修改文章",
       description:
-        "改一篇文章的正文、标题、标签、是否私有（只改给了的）。必须带上 read_note 读到的版本号：文件在那之后被改过就拒绝，返回现在的版本号。改正文时 front matter 保留；不能改首页、目录页。",
+        "改一篇文章的正文、标题、是否私有（只改给了的）。必须带上 read_note 读到的版本号：文件在那之后被改过就拒绝，返回现在的版本号。改正文时 front matter 保留；不能改首页、目录页。",
       inputSchema: z.object({
         path: pathParam.min(1).describe("文章路径，相对 docs/"),
         version: z.string().min(1).max(64).describe("read_note 读到的版本号"),
         body: z.string().max(1_000_000).optional().describe("新的正文（Markdown，不含 front matter），整篇换掉"),
         title: z.string().trim().min(1).max(200).optional().describe("新的标题"),
-        tags: z.array(z.string().trim().min(1).max(100)).max(20).optional().describe("新的标签，整个换掉（空的就是删掉全部标签）"),
         private: z.boolean().optional().describe("是否私有"),
       }),
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     },
     guarded(
-      async ({ path, version, body, title, tags, private: isPrivate }) => {
+      async ({ path, version, body, title, private: isPrivate }) => {
         const patch: DocPropsPatch = {
           ...(title !== undefined ? { title } : {}),
-          ...(tags !== undefined ? { tags } : {}),
           ...(isPrivate !== undefined ? { private: isPrivate } : {}),
         };
         if (body === undefined && Object.keys(patch).length === 0) {
-          return failureText("没有要改的：body、title、tags、private 至少给一项");
+          return failureText("没有要改的：body、title、private 至少给一项");
         }
         // 目录页的文件名不分大小写地拦（M5 核查：写成 _INDEX.md 能绕过）；core 也按真实文件名判断
         if (!path.trim() || isSectionPath(path)) {

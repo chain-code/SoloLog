@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { DocProps, DocPropsPatch, TreeNode } from "@sololog/core/contract";
 import { ElButton, ElDialog, ElForm, ElFormItem, ElInput, ElInputNumber, ElSwitch } from "element-plus";
-import { reactive, ref, watch } from "vue";
+import { reactive, ref } from "vue";
 import { api, messageOf } from "../../api/index.ts";
 import { useDocStore } from "../../stores/doc.ts";
 import { useUiStore } from "../../stores/ui.ts";
@@ -82,14 +82,6 @@ async function save(): Promise<void> {
   }
 }
 
-// E-1：切回阅读模式时关掉，不保存
-watch(
-  () => ui.editDialogsEpoch,
-  () => {
-    open.value = false;
-  },
-);
-
 defineExpose({ show });
 </script>
 
@@ -97,32 +89,48 @@ defineExpose({ show });
   <ElDialog
     v-model="open"
     :title="`目录属性：${section?.title ?? ''}`"
-    width="420px"
+    width="440px"
     align-center
   >
     <ElForm
-      label-position="top"
+      label-position="left"
       @submit.prevent="save"
     >
-      <ElFormItem label="标题">
-        <ElInput v-model="form.title" />
-      </ElFormItem>
-      <ElFormItem label="排序（weight，小的在前）">
-        <ElInputNumber
-          v-model="form.weight"
-          :step="1"
-          controls-position="right"
-        />
-      </ElFormItem>
-      <ElFormItem label="默认展开（bookFlatSection）">
-        <ElSwitch v-model="form.flat" />
-      </ElFormItem>
-      <ElFormItem label="默认折叠（bookCollapseSection）">
-        <ElSwitch v-model="form.collapse" />
-      </ElFormItem>
-      <ElFormItem label="私有（目录页不发布；目录里的文章要各自设为私有）">
-        <ElSwitch v-model="form.private" />
-      </ElFormItem>
+      <div class="form-group">
+        <ElFormItem label="标题">
+          <ElInput v-model="form.title" />
+        </ElFormItem>
+        <ElFormItem>
+          <template #label>
+            排序<small>weight，小的在前</small>
+          </template>
+          <ElInputNumber
+            v-model="form.weight"
+            :step="1"
+            controls-position="right"
+          />
+        </ElFormItem>
+      </div>
+      <div class="form-group">
+        <ElFormItem>
+          <template #label>
+            默认展开<small>bookFlatSection</small>
+          </template>
+          <ElSwitch v-model="form.flat" />
+        </ElFormItem>
+        <ElFormItem>
+          <template #label>
+            默认折叠<small>bookCollapseSection</small>
+          </template>
+          <ElSwitch v-model="form.collapse" />
+        </ElFormItem>
+        <ElFormItem>
+          <template #label>
+            私有<small>目录页不发布；目录里的文章要各自设为私有</small>
+          </template>
+          <ElSwitch v-model="form.private" />
+        </ElFormItem>
+      </div>
     </ElForm>
     <template #footer>
       <ElButton @click="open = false">

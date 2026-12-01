@@ -4,14 +4,9 @@ import type { VaultStatus } from "../contract/vault.ts";
 import { isDirectory, isFile, statOrNull } from "../util/fsx.ts";
 
 /**
- * 其余的路径设置（C-1）：没填就是空串；填了要是完整的路径、存在的目录。
- * create 为真时（备份目录）不存在就建好。不合格时返回原因。
+ * 其余的路径设置（C-1）：没填就是空串；填了要是完整的路径、存在的目录。不合格时返回原因。
  */
-export async function checkFolderSetting(
-  value: string,
-  label: string,
-  options: { create?: boolean } = {},
-): Promise<{ ok: true; path: string } | { ok: false; problem: string }> {
+export async function checkFolderSetting(value: string, label: string): Promise<{ ok: true; path: string } | { ok: false; problem: string }> {
   const trimmed = value.trim();
   if (!trimmed) {
     return { ok: true, path: "" };
@@ -21,14 +16,6 @@ export async function checkFolderSetting(
   }
   const resolved = path.resolve(trimmed);
   const stat = await statOrNull(resolved);
-  if (!stat && options.create) {
-    try {
-      await fs.mkdir(resolved, { recursive: true });
-      return { ok: true, path: resolved };
-    } catch {
-      return { ok: false, problem: `${label}不存在，也建不了：${resolved}` };
-    }
-  }
   if (!stat?.isDirectory()) {
     return { ok: false, problem: `${label}不是一个存在的目录：${resolved}` };
   }

@@ -6,9 +6,8 @@ export const ERROR_CODES = [
   "busy",
   "not_configured",
   "command_not_found",
-  "typora_missing",
   "ai_error",
-  "ai_refused",
+  "image_error",
   "cancelled",
   "internal",
 ] as const;

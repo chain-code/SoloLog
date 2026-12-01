@@ -15,7 +15,11 @@ export function onAnswerLinkClick(event: MouseEvent, onCite?: (n: number) => voi
     onCite?.(Number(cite));
     return;
   }
-  const href = link.getAttribute("href") ?? "";
+  openWebLink(link.getAttribute("href") ?? "");
+}
+
+/** 网址交给系统浏览器打开（R-5、A-4）；别的不跟 */
+export function openWebLink(href: string): void {
   if (/^(https?:|mailto:)/i.test(href)) {
     void api.shell.openExternal.mutate({ url: href }).catch(() => undefined);
   }

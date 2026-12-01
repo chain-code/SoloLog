@@ -4,7 +4,7 @@ import { computed, ref } from "vue";
 import { api, messageOf } from "../../api/index.ts";
 import { useVaultStore } from "../../stores/vault.ts";
 
-/** K-2 首次使用：还没有设置内容仓库，或设置的路径已经不能用。macOS 欢迎窗口的样子 */
+/** K-2 首次使用：还没有设置内容仓库，或设置的路径已经不能用 */
 const vault = useVaultStore();
 const busy = ref(false);
 const error = ref("");
@@ -96,32 +96,29 @@ async function choose(): Promise<void> {
 }
 
 .welcome {
-  width: min(420px, 100%);
+  width: min(520px, 100%);
   text-align: center;
 }
 
 .logo {
-  width: 72px;
-  height: 72px;
-  border-radius: 16px;
+  width: 84px;
+  height: 84px;
 }
 
 h1 {
-  margin: 16px 0 6px;
-  font-size: 22px;
-  font-weight: 600;
+  margin: 14px 0 6px;
+  font-size: var(--font-size-hero);
+  font-weight: 700;
 }
 
 .intro {
-  margin: 0 0 20px;
+  margin: 0 0 22px;
   color: var(--text-secondary);
+  font-size: var(--font-size-lead);
 }
 
 code {
-  border-radius: 4px;
-  background: var(--control-bg);
-  padding: 1px 5px;
-  font-size: var(--font-size-small);
+  font-family: var(--font-mono);
 }
 
 .notice {

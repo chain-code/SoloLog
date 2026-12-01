@@ -44,7 +44,7 @@ export function answerHtml(parts: readonly AiAnswerPart[]): string {
   return sanitize(withCiteMarks(renderMarkdown(answerSource(parts))));
 }
 
-/** 生成中的文字（还没有引用）、写作辅助的结果等 */
+/** 生成中的文字（还没有引用） */
 export function markdownHtml(text: string): string {
   return sanitize(renderMarkdown(text));
 }

@@ -73,7 +73,7 @@ async function save(): Promise<void> {
       ...(section.value !== INBOX ? { section: section.value } : {}),
     });
     target.value = null;
-    // 和快速记录一样：目录树马上显示新文章（收集箱可能是这次新建的）
+    // 目录树马上显示新文章（收集箱可能是这次新建的）
     await vault.loadTree(true);
     ui.success("已存为文章（私有）", { label: "打开", run: () => void nav.openDoc(path) });
   } catch (failure) {
@@ -145,6 +145,7 @@ async function save(): Promise<void> {
 .note {
   margin: 0;
   color: var(--text-secondary);
-  font-size: var(--font-size-small);
+  font-size: var(--font-size-tiny);
+  line-height: 1.5;
 }
 </style>

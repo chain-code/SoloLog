@@ -5,20 +5,6 @@ import which from "which";
 import { AppError } from "../contract/errors.ts";
 import { isFile } from "../util/fsx.ts";
 
-export interface CommandResult {
-  stdout: string;
-  stderr: string;
-}
-
-export interface RunOptions {
-  cwd?: string;
-  signal?: AbortSignal;
-  /** 超过这么久就结束它（连同它拉起的子进程），毫秒 */
-  timeoutMs?: number;
-  /** 开始结束它以后最多再等多久（默认 ABANDON_AFTER_KILL_MS，测试用） */
-  abandonMs?: number;
-}
-
 /** 结束命令时先礼后兵：macOS 上先发 SIGTERM（git 这类程序会自己清掉锁文件），过这么久还没退出再强行结束 */
 const FORCE_KILL_AFTER_MS = 3000;
 
@@ -118,76 +104,30 @@ export function formatCommand(program: string, args: readonly string[]): string 
   return [program, ...args].map((part) => (part === "" || /[\s"']/.test(part) ? JSON.stringify(part) : part)).join(" ");
 }
 
+/** PATH 里的一个目录，比较用的写法（Windows 不分大小写，可能带引号） */
+function pathDirKey(dir: string): string {
+  return path.resolve(dir.replace(/^"(.*)"$/, "$1")).toLowerCase();
+}
+
 /**
  * 找程序（P-7）：带路径的看文件在不在（相对路径按命令执行的目录算），不带的按 PATH 找
  * （交给 which，Windows 上会补 .exe、.cmd；macOS 上用补过的 PATH）。
  * 先找好再拉起：Windows 上找不到时 execa 会退到 cmd，报的是本地化的文字，认不出「找不到」。
+ * Windows 上 which 先在应用的当前目录里找、不管它在不在 PATH 里：从放着 claude.cmd、git.exe 的目录启动应用就会执行到它，
+ * 所以只认 PATH 里（绝对路径）的目录中找到的。
  */
 export async function resolveProgram(program: string, env: NodeJS.ProcessEnv = commandEnv(), cwd?: string): Promise<string | null> {
   if (program.includes("/") || program.includes("\\")) {
     const file = cwd ? path.resolve(cwd, program) : program;
     return (await isFile(file)) ? file : null;
   }
+  if (process.platform === "win32") {
+    const entries = (process.env.PATH ?? "").split(path.delimiter).filter((dir) => path.isAbsolute(dir.replace(/^"/, "")));
+    const dirs = new Set(entries.map(pathDirKey));
+    const found = await which(program, { nothrow: true, all: true });
+    return found?.find((file) => dirs.has(pathDirKey(path.dirname(file)))) ?? null;
+  }
   return which(program, { nothrow: true, ...(process.platform === "darwin" && env.PATH ? { path: env.PATH } : {}) });
-}
-
-/**
- * 拉起设置里的一条命令（不经过 shell），extraArgs 加在最后；交给 execa。图片的上传命令（C-3）用它。
- * 找不到程序时报 command_not_found；超时、取消时连同子进程一起结束；退出码不是 0 时报 internal，带上错误输出的最后几行。
- */
-export async function runCommandLine(commandLine: string, extraArgs: string[], options: RunOptions = {}): Promise<CommandResult> {
-  const [program, ...args] = splitCommandLine(commandLine);
-  if (!program) {
-    throw new AppError("bad_request", "命令是空的");
-  }
-  const env = commandEnv();
-  const resolved = await resolveProgram(program, env, options.cwd);
-  if (!resolved) {
-    throw commandNotFound(program);
-  }
-  // 超时、取消都会开始结束它：从那时起最多再等 ABANDON_AFTER_KILL_MS
-  const killStarted = new AbortController();
-  const timer = options.timeoutMs ? setTimeout(() => killStarted.abort(), options.timeoutMs) : undefined;
-  const onCancel = () => killStarted.abort();
-  options.signal?.addEventListener("abort", onCancel, { once: true });
-  try {
-    const subprocess = execa(resolved, [...args, ...extraArgs], {
-      cwd: options.cwd,
-      env,
-      extendEnv: false,
-      cancelSignal: options.signal,
-      timeout: options.timeoutMs,
-      ...KILL_OPTIONS,
-      windowsHide: true,
-      stripFinalNewline: true,
-    });
-    const result = await waitOrAbandon(subprocess, killStarted.signal, options.abandonMs ?? ABANDON_AFTER_KILL_MS);
-    if (result === null) {
-      throw options.signal?.aborted ? new AppError("cancelled", "已取消") : new AppError("internal", `命令「${program}」运行超时`);
-    }
-    return { stdout: result.stdout, stderr: result.stderr };
-  } catch (error) {
-    throw toAppError(error, program);
-  } finally {
-    clearTimeout(timer);
-    options.signal?.removeEventListener("abort", onCancel);
-  }
-}
-
-function toAppError(error: unknown, program: string): AppError {
-  const failure = error as { code?: string; isCanceled?: boolean; timedOut?: boolean; stderr?: unknown; exitCode?: number };
-  if (failure.code === "ENOENT") {
-    return commandNotFound(program);
-  }
-  if (failure.isCanceled) {
-    return new AppError("cancelled", "已取消");
-  }
-  if (failure.timedOut) {
-    return new AppError("internal", `命令「${program}」运行超时`);
-  }
-  const stderr = typeof failure.stderr === "string" ? tail(failure.stderr, 5) : "";
-  const exit = typeof failure.exitCode === "number" ? `（退出码 ${failure.exitCode}）` : "";
-  return new AppError("internal", `命令「${program}」运行失败${exit}${stderr ? `：${stderr}` : ""}`);
 }
 
 /** 最后几行（去掉空行） */
@@ -218,6 +158,8 @@ export interface StreamOptions {
   abandonMs?: number;
   /** 每一行输出（已去掉 \r，空行不报） */
   onLine?: (stream: "stdout" | "stderr", line: string) => void;
+  /** 从标准输入交给它的内容（AI 工具的提示词，docs/architecture.md 7.1 节）；不给就不接标准输入 */
+  input?: string;
 }
 
 export interface CommandOutput {
@@ -285,7 +227,7 @@ export async function runStreaming(program: string, args: readonly string[], opt
       extendEnv: false,
       reject: false,
       windowsHide: true,
-      stdin: "ignore",
+      ...(options.input === undefined ? { stdin: "ignore" as const } : { input: options.input }),
       stdout: report("stdout"),
       stderr: report("stderr"),
       stripFinalNewline: true,

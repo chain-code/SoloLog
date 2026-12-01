@@ -24,7 +24,7 @@ const EDITABLE = "[contenteditable], [contenteditable] *, input, select, textare
 /**
  * 哪些按键不当快捷键（U-6）：输入法组字中的、按住不放的不算。焦点在输入框里时，
  * 带 Ctrl（macOS 上是 ⌘）的照常算（在属性的标题框里也能 Ctrl+S 保存），别的（Alt+←）留给输入框。
- * 焦点在正文编辑器（Marko）里时：它处理了的按键都会 preventDefault，和它冲突的（Ctrl+E、macOS 的 ⌘[ ⌘] 等）以它为准
+ * 焦点在正文编辑器（Marko）里时（正文一直可以改，不算输入框，Alt+← 照样后退）：它处理了的按键都会 preventDefault，和它冲突的（macOS 的 ⌘[ ⌘] 等）以它为准
  * （docs/architecture.md 第 10 节）；它自己处理 Ctrl+S，那里不重复。只看正文编辑器：目录树这类组件处理方向键时
  * 也会 preventDefault（不管按没按 Alt），在那里 Alt+← 照样是后退。
  */
@@ -39,13 +39,14 @@ export function ignoredFor(keys: readonly string[]): (event: KeyboardEvent) => b
     if (!(target instanceof Element) || target === event.currentTarget || !target.matches(EDITABLE)) {
       return false;
     }
-    if (event.defaultPrevented && target.closest("[contenteditable]") !== null) {
+    const inBody = target.closest("[contenteditable]") !== null && !target.matches("input, select, textarea");
+    if (event.defaultPrevented && inBody) {
       return true;
     }
     if (!withMod) {
-      return true;
+      return !inBody;
     }
-    return isSave && target.closest("[contenteditable]") !== null;
+    return isSave && inBody;
   };
 }
 
@@ -95,6 +96,11 @@ export function runCommand(id: string): boolean {
 
 export function isMacPlatform(): boolean {
   return typeof window !== "undefined" && window.sololog?.platform === "darwin";
+}
+
+/** 一个命令的快捷键（U-6）的写法；没有的是空的 */
+export function keysOf(id: string): string {
+  return (registry.get(id)?.keys ?? []).map((key) => keyLabel(key)).join(" / ");
 }
 
 /** 全部登记的命令（命令面板用，S-5）；登记、注销时跟着变 */

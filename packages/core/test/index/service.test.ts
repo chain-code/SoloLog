@@ -2,7 +2,6 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { IndexStatus } from "../../src/contract/search.ts";
-import { resolveDocLink } from "../../src/index/chunk.ts";
 import { makeSnippet, SearchService } from "../../src/index/service.ts";
 import { cleanupTempDirs, makeVault, tempDir, writeFiles } from "../helpers.ts";
 
@@ -99,6 +98,11 @@ describe("S-1 全文搜索", () => {
     expect(statuses[0]).toMatchObject({ ready: false });
     expect(statuses.at(-1)).toMatchObject({ ready: true, done: 4, total: 4 });
     await service.close();
+    // 缓存的格式版本是 6：没有链接、快速打开的小索引（docs/architecture.md 6.2 节）
+    const [id] = await fs.readdir(path.join(dataDir, "vaults"));
+    const cache = JSON.parse(await fs.readFile(path.join(dataDir, "vaults", String(id), "fulltext.json"), "utf8")) as Record<string, unknown>;
+    expect(cache.version).toBe(6);
+    expect(cache).not.toHaveProperty("quick");
     await writeFiles(vault, { "docs/go/goroutine.md": "---\ntitle: Go 并发\n---\n\n改过的正文 select\n" });
     const again: IndexStatus[] = [];
     const second = new SearchService({ dataDir, onProgress: (status) => again.push(status) });
@@ -194,12 +198,12 @@ describe("S-1 多个词、各种写法（M4 核查）", () => {
     expect((await service.search("s")).map((hit) => hit.path)).toEqual(["a/s.md"]);
   });
 
-  it("S-1 建好之前搜索、标签、链接都是空的", async () => {
+  it("S-1 建好之前搜索、检索都是空的", async () => {
     const vault = await makeVault(FILES);
     const service = new SearchService({ dataDir: await tempDir("data") });
     const opening = service.open(vault);
     expect(await service.search("拜占庭")).toEqual([]);
-    expect(await service.tags()).toEqual([]);
+    expect(await service.retrieve("拜占庭")).toEqual([]);
     await opening;
     expect((await service.search("拜占庭")).length).toBe(1);
   });
@@ -289,56 +293,7 @@ describe("S-1 索引跟着仓库走（M4 核查）", () => {
   });
 });
 
-describe("S-2～S-4 快速打开、标签、链接", () => {
-  it("S-2 按标题和路径匹配", async () => {
-    const { service } = await open();
-    expect((await service.quickOpen("共识")).map((ref) => ref.path)).toEqual(["chain/consensus.md"]);
-    expect((await service.quickOpen("go")).map((ref) => ref.path)).toEqual(["go/goroutine.md"]);
-    expect((await service.quickOpen("chain 以太")).map((ref) => ref.path)).toEqual(["chain/eth.md"]);
-    expect(await service.refs(["go/goroutine.md", "没有.md"])).toEqual([{ path: "go/goroutine.md", title: "Go 并发", private: false }]);
-  });
-
-  it("S-2 文件名也算路径的一部分（标题里没有的英文文件名）", async () => {
-    const { service } = await open({ "docs/ops/kubernetes-notes.md": "---\ntitle: 容器编排笔记\n---\n\n正文\n" });
-    expect((await service.quickOpen("kubernetes")).map((ref) => ref.path)).toEqual(["ops/kubernetes-notes.md"]);
-    expect((await service.quickOpen("notes")).map((ref) => ref.path)).toEqual(["ops/kubernetes-notes.md"]);
-  });
-
-  it("S-3 标签和各自的文章数，多的在前；点标签列出文章", async () => {
-    const { service } = await open();
-    expect(await service.tags()).toEqual([
-      { tag: "区块链", count: 2 },
-      { tag: "Go", count: 1 },
-      { tag: "算法", count: 1 },
-    ]);
-    expect((await service.byTag("区块链")).map((ref) => ref.path)).toEqual(["chain/consensus.md", "chain/eth.md"]);
-  });
-
-  it("S-3 同一篇里写了两遍的标签只算一篇", async () => {
-    const { service } = await open({ "docs/a/b.md": "---\ntags: [Go, Go]\n---\n\n正文\n" });
-    expect(await service.tags()).toEqual([{ tag: "Go", count: 1 }]);
-  });
-
-  it("S-4 链到当前文章的、当前文章链出去的", async () => {
-    const { service } = await open();
-    const links = await service.links("chain/consensus.md");
-    expect(links.outgoing.map((ref) => ref.path)).toEqual(["chain/eth.md"]);
-    expect(links.incoming.map((ref) => ref.path)).toEqual(["chain/eth.md"]);
-    expect((await service.links("go/goroutine.md")).incoming).toEqual([]);
-  });
-
-  it("S-4 链接只认指向仓库里 .md 的", () => {
-    expect(resolveDocLink("a/b.md", "c.md")).toBe("a/c.md");
-    expect(resolveDocLink("a/b.md", "../x/%E4%B8%AD.md#小节")).toBe("x/中.md");
-    expect(resolveDocLink("a/b.md", "/docs/y.md")).toBe("y.md");
-    expect(resolveDocLink("a/b.md", "https://example.com/a.md")).toBeNull();
-    expect(resolveDocLink("a/b.md", "../../outside.md")).toBeNull();
-    expect(resolveDocLink("a/b.md", "#anchor")).toBeNull();
-    expect(resolveDocLink("a/b.md", "image.png")).toBeNull();
-  });
-});
-
-describe("A-2 问答的检索、S-7 按 ID 取片段", () => {
+describe("A-2 问答的检索、按 ID 取片段", () => {
   it("A-2 问句里的词不要求都命中：命中的词多的片段在前，带原文、小节、是否私有", async () => {
     const { service } = await open();
     const hits = await service.retrieve("拜占庭容错的共识算法是怎么回事？", 5);
@@ -356,22 +311,6 @@ describe("A-2 问答的检索、S-7 按 ID 取片段", () => {
     expect(hits.find((hit) => hit.id === "chain/eth.md#0")?.private).toBe(true);
     expect(await service.retrieve("？？", 5)).toEqual([]);
     expect(await service.retrieve("完全无关的话题", 5)).toEqual([]);
-  });
-
-  it("S-7 按 ID 取片段：不在的跳过", async () => {
-    const { service } = await open();
-    const chunks = await service.chunks(["go/goroutine.md#0", "chain/没有.md#0", "go/goroutine.md#9"]);
-    expect(chunks).toEqual([
-      {
-        id: "go/goroutine.md#0",
-        path: "go/goroutine.md",
-        docTitle: "Go 并发",
-        heading: "GMP 模型",
-        headingNo: 1,
-        text: "goroutine 由调度器按 GMP 模型调度。",
-        private: false,
-      },
-    ]);
   });
 });
 

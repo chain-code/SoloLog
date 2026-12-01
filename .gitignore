@@ -6,6 +6,7 @@ node_modules/
 packages/*/dist/
 packages/app/out/
 packages/app/release/
+安装包/
 
 # 测试
 test-results/

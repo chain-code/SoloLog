@@ -1,50 +1,55 @@
-import type {
-  AiConversationSummary,
-  AiConversationView,
-  AiScope,
-  AiStatus,
-  AiStreamEvent,
-  AiTurn,
-  AiUsage,
-  AssistAction,
-  ErrorCode,
+import {
+  AI_TOOL_INFO,
+  type AiConversationSummary,
+  type AiConversationView,
+  type AiMode,
+  type AiQuote,
+  type AiScope,
+  type AiStatus,
+  type AiStreamEvent,
+  type AiTool,
+  type AiTurn,
+  type AiUsage,
+  type CommandInput,
+  type ErrorCode,
 } from "@sololog/core/contract";
 import { defineStore } from "pinia";
-import { computed, ref, watch } from "vue";
+import { computed, ref } from "vue";
 import { api, errorCode, messageOf } from "../api/index.ts";
 import { useDocStore } from "./doc.ts";
-import { useJobsStore } from "./jobs.ts";
 
-/** A-9：设置里打开了「AI 不读取私有文章」、当前文章是私有的时，AI 入口不可用的原因 */
-export const PRIVATE_BLOCKED_REASON = "设置里打开了「AI 不读取私有文章」，这篇是私有的";
+/** 划词的「问 AI」「AI 搜索」交给主进程的那段：选中的文字、前后文、文章标题（A-4） */
+export type QuoteInput = NonNullable<CommandInput<"ai.ask">["quote"]>;
 
 /** 正在回答的一轮：问题、已经收到的文字；出错时带原因（可以重试） */
 interface PendingTurn {
   streamId: string | null;
   question: string;
+  mode: AiMode;
   scope: AiScope;
   docPath?: string;
+  /** 划词引用的那段（显示用的是 quote，重试时把整个 quoteInput 再交一次） */
+  quote?: AiQuote;
+  quoteInput?: QuoteInput;
   text: string;
   error: { code: ErrorCode | undefined; message: string } | null;
   /** 还没拿到流 ID 就点了停止：拿到以后马上停 */
   stopRequested?: boolean;
 }
 
-/** 写作辅助的结果（A-4） */
-export interface AssistOutcome {
+/** 划词的翻译（A-4）：在选区下方的小窗里流式显示，不进对话 */
+export interface Translation {
+  streamId: string | null;
   text: string;
-  usage: AiUsage;
-  model: string;
-}
-
-interface AssistWaiter {
-  resolve: (outcome: AssistOutcome) => void;
-  reject: (error: Error & { code?: ErrorCode }) => void;
+  /** 完成了：哪个工具译的、用量 */
+  result: { tool: AiTool; usage: AiUsage | null } | null;
+  error: string | null;
+  stopRequested?: boolean;
 }
 
 /**
- * AI 助手（A-2、A-3、A-6、A-10、A-11）：主进程推来的流事件（ai.onEvent）按流 ID 分给问答和写作辅助；
- * 当前对话（还没问过就是新对话）、对话列表、正在回答的一轮都收在这里。
+ * AI 助手（A-2～A-4、A-6、A-10、A-11）：主进程推来的流事件（ai.onEvent）按流 ID 对上正在回答的一轮或翻译；
+ * 当前对话（还没问过就是新对话）、对话列表、正在回答的一轮、AI 工具的状态（A-1）都收在这里。
  */
 export const useAssistantStore = defineStore("assistant", () => {
   const status = ref<AiStatus | null>(null);
@@ -52,58 +57,35 @@ export const useAssistantStore = defineStore("assistant", () => {
   const conversation = ref<AiConversationView | null>(null);
   const scope = ref<AiScope>("vault");
   const pending = ref<PendingTurn | null>(null);
-  const assistWaiters = new Map<string, AssistWaiter>();
+  const translation = ref<Translation | null>(null);
 
   const busy = computed(() => pending.value !== null && pending.value.error === null);
   const docs = useDocStore();
-  /** A-9：打开了「AI 不读取私有文章」、当前文章是私有的：「当前文章」范围、写作辅助、整理建议不可用 */
-  const privateDocBlocked = computed(() => Boolean(status.value?.excludePrivate && docs.doc?.props.private));
-
-  /** 语义搜索、混合检索不能用的原因（S-7、A-8）；能用是 null */
-  const semanticBlocker = computed<string | null>(() => {
+  const turns = computed<AiTurn[]>(() => conversation.value?.turns ?? []);
+  /** 设置里选的工具的名字（A-2：输入框下面写着用的是哪个） */
+  const toolName = computed(() => (status.value ? AI_TOOL_INFO[status.value.tool].name : ""));
+  /** 选的工具没找到时的原因（A-4：划词菜单的三个 AI 项灰着，鼠标移上去说原因）；还不知道时是 null */
+  const toolProblem = computed<string | null>(() => {
     const current = status.value;
-    if (!current) {
-      return "AI 的状态还没读到";
-    }
-    if (current.semanticReady) {
+    if (!current || current.tools.find((tool) => tool.tool === current.tool)?.path) {
       return null;
     }
-    if (current.secretsUnavailable) {
-      return current.secretsUnavailable;
-    }
-    if (!current.keys.voyage) {
-      return "先在设置的「AI」页填向量服务的密钥";
-    }
-    if (current.vectorModelChanged) {
-      return "向量模型换了，要重新生成向量（「更多」菜单 › 生成向量）";
-    }
-    return "先生成向量（「更多」菜单 › 生成向量）";
+    const { name, command } = AI_TOOL_INFO[current.tool];
+    return `没找到 ${name} 的命令 ${command}：装好、登录以后，在设置的「AI」页点「测试」`;
   });
 
-  // 生成向量的任务结束了（成功、失败、取消）：向量的片段数、语义搜索能不能用都可能变了
-  const jobs = useJobsStore();
-  watch(
-    () => {
-      const job = jobs.latestOf("embed");
-      return job && job.status !== "running" ? `${job.id}:${job.status}` : "";
-    },
-    (finished) => {
-      if (finished) {
-        void refreshStatus();
-      }
-    },
-  );
-  const turns = computed<AiTurn[]>(() => conversation.value?.turns ?? []);
-
   function applyEvent(event: AiStreamEvent): void {
-    const waiter = assistWaiters.get(event.streamId);
-    if (waiter) {
-      if (event.type === "done" && event.result.kind === "assist") {
-        assistWaiters.delete(event.streamId);
-        waiter.resolve({ text: event.result.text, usage: event.result.usage, model: event.result.model });
+    const translating = translation.value;
+    if (translating && translating.streamId === event.streamId) {
+      if (event.type === "delta") {
+        translating.text += event.text;
+      } else if (event.type === "done" && event.result.kind === "translate") {
+        translating.text = event.result.text;
+        translating.result = { tool: event.result.tool, usage: event.result.usage };
+        translating.streamId = null;
       } else if (event.type === "error") {
-        assistWaiters.delete(event.streamId);
-        waiter.reject(Object.assign(new Error(event.message), { code: event.code }));
+        translating.error = event.code === "cancelled" ? null : event.message;
+        translating.streamId = null;
       }
       return;
     }
@@ -119,11 +101,15 @@ export const useAssistantStore = defineStore("assistant", () => {
         conversation.value.turns.push(done);
         conversation.value.updatedAt = done.at;
       } else {
-        conversation.value = { id: conversationId, title: done.question, createdAt: done.at, updatedAt: done.at, turns: [done] };
+        const title = done.question || `AI 搜索：${done.quote?.text ?? ""}`;
+        conversation.value = { id: conversationId, title, createdAt: done.at, updatedAt: done.at, turns: [done] };
       }
       pending.value = null;
       pendingConversationId.value = null;
       void loadConversations();
+    } else if (event.type === "error" && event.code === "cancelled") {
+      // 一个字还没生成就停止的：这一轮不记（A-2），不当出错
+      pending.value = null;
     } else if (event.type === "error") {
       turn.error = { code: event.code, message: event.message };
       turn.streamId = null;
@@ -138,9 +124,10 @@ export const useAssistantStore = defineStore("assistant", () => {
     return () => subscription.unsubscribe();
   }
 
-  async function refreshStatus(): Promise<void> {
+  /** refresh：重新找一遍三个工具的命令（打开设置的「AI」页时，A-1） */
+  async function refreshStatus(refresh = false): Promise<void> {
     try {
-      status.value = await api.ai.status.query();
+      status.value = await api.ai.status.query({ refresh });
     } catch {
       status.value = null;
     }
@@ -181,14 +168,29 @@ export const useAssistantStore = defineStore("assistant", () => {
     await loadConversations();
   }
 
-  /** 问一个问题（A-2）；出错（没填密钥等）时这一轮显示原因，可以重试 */
-  async function ask(question: string, docPath: string | null): Promise<void> {
+  /**
+   * 问一个问题（A-2）；划词的「问 AI」带上 quote，AI 搜索是 mode: search（没有问题，A-4），这两个按「整个知识库」检索。
+   * 都接着当前对话新开一轮；出错（没找到工具、没登录等）时这一轮显示原因，可以重试
+   */
+  async function ask(question: string, docPath: string | null, extra: { quote?: QuoteInput; mode?: AiMode } = {}): Promise<void> {
     const text = question.trim();
-    if (!text || busy.value) {
+    const mode = extra.mode ?? "ask";
+    // 交给主进程的是普通对象（传进来的可能是响应式的代理，IPC 克隆不了）
+    const quote = extra.quote ? { text: extra.quote.text, before: extra.quote.before, after: extra.quote.after, title: extra.quote.title } : undefined;
+    if ((mode === "ask" && !text) || (mode === "search" && !quote) || busy.value) {
       return;
     }
-    const turnScope = scope.value;
-    pending.value = { streamId: null, question: text, scope: turnScope, ...(docPath ? { docPath } : {}), text: "", error: null };
+    const turnScope: AiScope = quote ? "vault" : scope.value;
+    pending.value = {
+      streamId: null,
+      question: text,
+      mode,
+      scope: turnScope,
+      ...(docPath ? { docPath } : {}),
+      ...(quote ? { quote: { text: quote.text, title: quote.title }, quoteInput: quote } : {}),
+      text: "",
+      error: null,
+    };
     // 读回来的是响应式的代理：之后拿它比「还是不是这一轮」，改它的字段界面才会跟着变
     const turn = pending.value;
     // 「当前文章」：编辑器里有没保存的修改时按眼前的正文问
@@ -197,9 +199,11 @@ export const useAssistantStore = defineStore("assistant", () => {
       const started = await api.ai.ask.mutate({
         question: text,
         scope: turnScope,
+        mode,
         ...(conversation.value ? { conversationId: conversation.value.id } : pendingConversationId.value ? { conversationId: pendingConversationId.value } : {}),
         ...(turnScope === "doc" && docPath ? { docPath } : {}),
         ...(docText !== undefined ? { docText } : {}),
+        ...(quote ? { quote } : {}),
       });
       const current = pending.value;
       if (current === turn) {
@@ -227,10 +231,9 @@ export const useAssistantStore = defineStore("assistant", () => {
     if (!turn?.error) {
       return;
     }
-    scope.value = turn.scope;
-    const question = turn.question;
+    scope.value = turn.quoteInput ? scope.value : turn.scope;
     pending.value = null;
-    await ask(question, turn.docPath ?? null);
+    await ask(turn.question, turn.docPath ?? null, { mode: turn.mode, ...(turn.quoteInput ? { quote: turn.quoteInput } : {}) });
   }
 
   function dismissError(): void {
@@ -240,7 +243,7 @@ export const useAssistantStore = defineStore("assistant", () => {
   }
 
   /**
-   * 换了内容仓库（C-1）：对话、向量都是按仓库分开存的。停掉正在回答的，回到新对话，重读对话列表和状态。
+   * 换了内容仓库（C-1）：对话是按仓库分开存的。停掉正在回答的，回到新对话，重读对话列表和状态。
    */
   async function switchVault(): Promise<void> {
     await stop();
@@ -263,35 +266,50 @@ export const useAssistantStore = defineStore("assistant", () => {
     await api.ai.stop.mutate({ streamId: turn.streamId }).catch(() => undefined);
   }
 
-  /** 写作辅助（A-4）：开始一次，等它完成；返回流 ID（用来停止）和结果的 Promise */
-  async function assist(input: {
-    action: AssistAction;
-    docPath: string;
-    selection: string;
-    before: string;
-    after: string;
-    instruction?: string;
-    docText?: string;
-  }): Promise<{ streamId: string; result: Promise<AssistOutcome> }> {
-    const { streamId } = await api.ai.assist.mutate(input);
-    const result = new Promise<AssistOutcome>((resolve, reject) => assistWaiters.set(streamId, { resolve, reject }));
-    return { streamId, result };
+  /** 翻译选中的文字（A-4）：结果流进划词菜单的小窗；上一次还在译的先停掉 */
+  async function translate(text: string): Promise<void> {
+    closeTranslation();
+    translation.value = { streamId: null, text: "", result: null, error: null };
+    const current = translation.value;
+    try {
+      const started = await api.ai.translate.mutate({ text });
+      if (translation.value === current && !current.stopRequested) {
+        current.streamId = started.streamId;
+      } else {
+        void api.ai.stop.mutate({ streamId: started.streamId }).catch(() => undefined);
+      }
+    } catch (error) {
+      if (translation.value === current) {
+        current.error = messageOf(error, "翻译失败");
+      }
+    }
   }
 
-  async function stopAssist(streamId: string): Promise<void> {
-    await api.ai.stop.mutate({ streamId }).catch(() => undefined);
+  /** 小窗关了：还在译的停掉，结果不要了 */
+  function closeTranslation(): void {
+    const current = translation.value;
+    if (!current) {
+      return;
+    }
+    if (current.streamId) {
+      void api.ai.stop.mutate({ streamId: current.streamId }).catch(() => undefined);
+    } else {
+      current.stopRequested = true;
+    }
+    translation.value = null;
   }
 
   return {
     status,
-    semanticBlocker,
-    privateDocBlocked,
     conversations,
     conversation,
     scope,
     pending,
+    translation,
     busy,
     turns,
+    toolName,
+    toolProblem,
     connect,
     refreshStatus,
     loadConversations,
@@ -303,8 +321,8 @@ export const useAssistantStore = defineStore("assistant", () => {
     dismissError,
     stop,
     switchVault,
-    assist,
-    stopAssist,
+    translate,
+    closeTranslation,
     pendingConversationId,
   };
 });

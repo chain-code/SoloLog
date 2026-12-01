@@ -54,17 +54,12 @@ function isVisibleSection(section: TreeNode): boolean {
   return (section.children?.length ?? 0) > 0 || section.special === true || section.indexPath !== undefined;
 }
 
-/** 扫描时每篇文章的 front matter 字段交给它（收集已有的标签，E-9） */
-export type FieldsVisitor = (relativePath: string, fields: Record<string, unknown>) => void;
-
 export interface ScanOptions {
-  visit?: FieldsVisitor;
   logger?: Logger;
 }
 
 interface Scanner {
   readFields(file: string): Promise<Record<string, unknown>>;
-  visit?: FieldsVisitor;
 }
 
 async function buildSection(absoluteDir: string, relativeDir: string, scanner: Scanner): Promise<TreeNode> {
@@ -86,7 +81,6 @@ async function buildSection(absoluteDir: string, relativeDir: string, scanner: S
       }
       const relative = path.posix.join(relativeDir, entry.name);
       const fields = await scanner.readFields(absolute);
-      scanner.visit?.(relative, fields);
       return compact({
         key: `article:${relative}`,
         type: "article",
@@ -120,7 +114,6 @@ async function buildSection(absoluteDir: string, relativeDir: string, scanner: S
 export async function buildTree(docsRoot: string, options: ScanOptions = {}): Promise<TreeNode[]> {
   const limit = pLimit(READ_CONCURRENCY);
   const scanner: Scanner = {
-    visit: options.visit,
     readFields: (file) =>
       limit(async () => {
         try {
@@ -133,13 +126,4 @@ export async function buildTree(docsRoot: string, options: ScanOptions = {}): Pr
   };
   const root = await buildSection(docsRoot, "", scanner);
   return root.children ?? [];
-}
-
-/** front matter 的 tags：列表或单个字符串（E-9） */
-export function tagsOf(fields: Record<string, unknown>): string[] {
-  const value = fields.tags;
-  const list = Array.isArray(value) ? value : typeof value === "string" ? [value] : [];
-  const tags = list.filter((tag): tag is string => typeof tag === "string" && tag.trim() !== "").map((tag) => tag.trim());
-  // 同一篇里写了两遍的只算一个（S-3 的文章数）
-  return [...new Set(tags)];
 }

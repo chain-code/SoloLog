@@ -1,4 +1,4 @@
-import { on } from "node:events";
+import { type EventEmitter, on } from "node:events";
 import {
   AppError,
   commandInputs,
@@ -19,6 +19,8 @@ import { type McpLaunch, mcpCommandOf } from "./mcpCommand.ts";
 
 /** 路由要用的平台能力；Electron 的实现在 platform.ts，测试里换成假的 */
 export interface Platform {
+  /** 系统这边来的事件：command（在系统菜单里点的命令，U-2） */
+  readonly events: EventEmitter;
   appInfo(): AppInfo;
   pickFolder(title: string): Promise<string | null>;
   openExternal(url: string): Promise<void>;
@@ -101,6 +103,12 @@ const input = commandInputs;
 export const appRouter = t.router({
   app: t.router({
     info: procedure.query(({ ctx }) => ctx.platform.appInfo()),
+    /** U-2：在系统菜单里点的命令（S-5 登记的 id），界面照着执行 */
+    onCommand: procedure.subscription(async function* ({ ctx, signal }) {
+      for await (const [id] of on(ctx.platform.events, "command", { signal })) {
+        yield id as string;
+      }
+    }),
   }),
   settings: t.router({
     get: procedure.query(({ ctx }) => ctx.core.settings.view()),
@@ -114,7 +122,6 @@ export const appRouter = t.router({
   vault: t.router({
     status: procedure.query(({ ctx }) => ctx.core.vault.status()),
     tree: procedure.input(input["vault.tree"]).query(({ ctx, input }) => ctx.core.vault.tree(input.refresh ?? false)),
-    tags: procedure.query(({ ctx }) => ctx.core.vault.tags()),
     /** K-3：内容仓库在外面被改了 */
     onChanged: procedure.subscription(async function* ({ ctx, signal }) {
       for await (const [event] of on(ctx.core.events, "vault.changed", { signal })) {
@@ -157,14 +164,22 @@ export const appRouter = t.router({
       .input(input["section.setProps"])
       .mutation(({ ctx, input }) => ctx.core.vault.setSectionProps(input.path, input.patch, input.version)),
   }),
-  asset: t.router({
-    insert: procedure
-      .input(input["asset.insert"])
-      .mutation(({ ctx, input }) => ctx.core.vault.insertImage(input.doc, input.name, input.bytes)),
+  /** 图床（E-10、C-3，docs/architecture.md 3.7 节） */
+  image: t.router({
+    upload: procedure.input(input["image.upload"]).mutation(({ ctx, input }) => ctx.core.images.upload(input.bytes, input.type)),
+    test: procedure.input(input["image.test"]).mutation(({ ctx, input }) => ctx.core.images.test(input.config)),
+    /** 密钥直接存好，只把表单的其余项交给界面 */
+    importPicgo: procedure.mutation(({ ctx }) => ctx.core.images.importPicgo()),
   }),
-  typora: t.router({
-    open: procedure.input(input["typora.open"]).mutation(async ({ ctx, input }) => {
-      await ctx.core.vault.openInTypora(input.path);
+  /** 图床的密钥（C-3、X-5）：界面只拿到填没填，存、清除马上生效 */
+  secrets: t.router({
+    status: procedure.query(({ ctx }) => ctx.core.secrets.status()),
+    set: procedure.input(input["secrets.set"]).mutation(async ({ ctx, input }) => {
+      await ctx.core.secrets.set(input.value);
+      return null;
+    }),
+    clear: procedure.mutation(async ({ ctx }) => {
+      await ctx.core.secrets.clear();
       return null;
     }),
   }),
@@ -180,8 +195,8 @@ export const appRouter = t.router({
     start: procedure.input(input["jobs.start"]).mutation(({ ctx, input }) => ctx.core.jobs.start(input.kind)),
     /** 打开一个已经在跑的任务时先取全量（docs/architecture.md 4.3 节） */
     get: procedure.input(input["jobs.get"]).query(({ ctx, input }) => ctx.core.jobs.get(input.id)),
-    /** J-6 最近的任务 */
-    list: procedure.query(({ ctx }) => ctx.core.jobs.list()),
+    /** J-5 每种任务最近的一次 */
+    last: procedure.query(({ ctx }) => ctx.core.jobs.last()),
     /** J-4 取消 */
     cancel: procedure.input(input["jobs.cancel"]).mutation(({ ctx, input }) => {
       ctx.core.jobs.cancel(input.id);
@@ -208,11 +223,7 @@ export const appRouter = t.router({
   search: t.router({
     /** S-1 全文搜索：按文章合并，带命中的小节、上下文、高亮位置 */
     fulltext: procedure.input(input["search.fulltext"]).query(({ ctx, input }) => ctx.core.search.fulltext(input.q, input.limit)),
-    /** S-2 快速打开：没输入时是最近打开的 */
-    quickOpen: procedure.input(input["search.quickOpen"]).query(({ ctx, input }) => ctx.core.search.quickOpen(input.q)),
     status: procedure.query(({ ctx }) => ctx.core.search.status()),
-    /** S-7 打开「语义」开关的搜索：字面、语义合在一起，标出命中方式 */
-    semantic: procedure.input(input["search.semantic"]).query(({ ctx, input }) => ctx.core.search.semantic(input.q, input.limit)),
     /** S-1：建索引的进度 */
     onProgress: procedure.subscription(async function* ({ ctx, signal }) {
       for await (const [event] of on(ctx.core.events, "index.progress", { signal })) {
@@ -220,41 +231,25 @@ export const appRouter = t.router({
       }
     }),
   }),
-  /** A-1、X-5：密钥只进不出，界面只知道填没填（ai.status） */
-  secrets: t.router({
-    set: procedure.input(input["secrets.set"]).mutation(({ ctx, input }) => ctx.core.secrets.set(input.name, input.value)),
-    clear: procedure.input(input["secrets.clear"]).mutation(({ ctx, input }) => ctx.core.secrets.clear(input.name)),
-    test: procedure.input(input["secrets.test"]).mutation(({ ctx, input }) =>
-      ctx.core.secrets.test(input.name, {
-        ...(input.model ? { model: input.model } : {}),
-        ...(input.embedModel ? { embedModel: input.embedModel } : {}),
-        ...(input.embedBaseUrl ? { embedBaseUrl: input.embedBaseUrl } : {}),
-      }),
-    ),
-  }),
-  /** 应用内的 AI（A-2～A-11，docs/architecture.md 第 7 节） */
+  /** 应用内的 AI（A-1～A-11，docs/architecture.md 第 7 节） */
   ai: t.router({
-    status: procedure.query(({ ctx }) => ctx.core.ai.status()),
+    /** A-1：选的工具、三个工具找没找到；refresh 时重新找一遍 */
+    status: procedure.input(input["ai.status"]).query(({ ctx, input }) => ctx.core.ai.status(input.refresh ?? false)),
+    /** A-1：发一句最短的话测试工具（会用掉一点额度） */
+    test: procedure.input(input["ai.test"]).mutation(({ ctx, input }) => ctx.core.ai.test(input.tool)),
     ask: procedure.input(input["ai.ask"]).mutation(({ ctx, input }) =>
       ctx.core.ai.ask({
         question: input.question,
         scope: input.scope,
+        mode: input.mode,
         ...(input.conversationId ? { conversationId: input.conversationId } : {}),
         ...(input.docPath !== undefined ? { docPath: input.docPath } : {}),
         ...(input.docText !== undefined ? { docText: input.docText } : {}),
+        ...(input.quote ? { quote: input.quote } : {}),
       }),
     ),
-    assist: procedure.input(input["ai.assist"]).mutation(({ ctx, input }) =>
-      ctx.core.ai.assist({
-        action: input.action,
-        docPath: input.docPath,
-        selection: input.selection,
-        before: input.before,
-        after: input.after,
-        ...(input.instruction ? { instruction: input.instruction } : {}),
-        ...(input.docText !== undefined ? { docText: input.docText } : {}),
-      }),
-    ),
+    /** A-4：划词的翻译 */
+    translate: procedure.input(input["ai.translate"]).mutation(({ ctx, input }) => ctx.core.ai.translate(input.text)),
     stop: procedure.input(input["ai.stop"]).mutation(({ ctx, input }) => ctx.core.ai.stop(input.streamId)),
     organize: procedure.input(input["ai.organize"]).mutation(({ ctx, input }) => ctx.core.ai.organize(input.docPath)),
     conversations: procedure.query(({ ctx }) => ctx.core.ai.conversations()),
@@ -268,27 +263,12 @@ export const appRouter = t.router({
         ...(input.section !== undefined ? { section: input.section } : {}),
       }),
     ),
-    /** 流的事件（A-2、A-4）：新增的文字、完成、出错，按流 ID 对上 */
+    /** 流的事件（A-2）：新增的文字、完成、出错，按流 ID 对上 */
     onEvent: procedure.subscription(async function* ({ ctx, signal }) {
       for await (const [event] of on(ctx.core.events, "ai.event", { signal })) {
         yield event as AiStreamEvent;
       }
     }),
-  }),
-  meta: t.router({
-    /** S-3 标签和各自的文章数 */
-    tags: procedure.query(({ ctx }) => ctx.core.meta.tags()),
-    byTag: procedure.input(input["meta.byTag"]).query(({ ctx, input }) => ctx.core.meta.byTag(input.tag)),
-    /** S-4 链到这篇的、这篇链出去的 */
-    links: procedure.input(input["meta.links"]).query(({ ctx, input }) => ctx.core.meta.links(input.path)),
-  }),
-  capture: t.router({
-    /** S-6 快速记录：存进收集箱，返回新文章的路径 */
-    save: procedure
-      .input(input["capture.save"])
-      .mutation(({ ctx, input }) =>
-        ctx.core.capture.save({ body: input.body, ...(input.title !== undefined ? { title: input.title } : {}) }),
-      ),
   }),
   publish: t.router({
     /** P-5：删掉私有检查找到的、以前留下的文件（界面接着重新发布） */

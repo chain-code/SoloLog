@@ -43,7 +43,7 @@ describe("MCP 模式不写数据目录（M-1，M5 核查）", () => {
     await core.state.get();
     const doc = await core.vault.readDoc("a/b.md");
     await core.vault.updateDoc("a/b.md", { body: "改过\n" }, doc.version);
-    await expect(core.settings.save({ vaultName: "x" })).rejects.toThrow("外部工具不能改应用的设置");
+    await expect(core.settings.save({ vaultName: "x" })).rejects.toThrow("MCP 服务不能改应用的设置");
     await core.close();
     expect(await filesIn(dataDir)).toEqual(["settings.json"]);
     expect(await fs.readFile(path.join(dataDir, "settings.json"), "utf8")).toBe(settingsText);

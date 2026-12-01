@@ -1,6 +1,6 @@
 import { parentPort, type Worker, workerData } from "node:worker_threads";
 import { errorMessage } from "../contract/errors.ts";
-import type { DocLinks, DocRef, IndexStatus, SearchHit, TagCount } from "../contract/search.ts";
+import type { IndexStatus, SearchHit } from "../contract/search.ts";
 import { type IndexBatch, type IndexedChunk, type SearchIndex, type SearchOptions, SearchService } from "./service.ts";
 
 type Method = Exclude<keyof SearchIndex, "close">;
@@ -151,30 +151,6 @@ export class WorkerIndex implements SearchIndex {
 
   retrieve(query: string, limit?: number): Promise<Array<IndexedChunk & { score: number }>> {
     return this.#call("retrieve", query, limit);
-  }
-
-  chunks(ids: string[]): Promise<IndexedChunk[]> {
-    return this.#call("chunks", ids);
-  }
-
-  quickOpen(query: string, limit?: number): Promise<DocRef[]> {
-    return this.#call("quickOpen", query, limit);
-  }
-
-  refs(paths: string[]): Promise<DocRef[]> {
-    return this.#call("refs", paths);
-  }
-
-  tags(options?: { excludePrivate?: boolean }): Promise<TagCount[]> {
-    return this.#call("tags", options);
-  }
-
-  byTag(tag: string): Promise<DocRef[]> {
-    return this.#call("byTag", tag);
-  }
-
-  links(docPath: string): Promise<DocLinks> {
-    return this.#call("links", docPath);
   }
 
   async status(): Promise<IndexStatus> {

@@ -36,3 +36,21 @@ export async function makeVault(files: Record<string, string | Uint8Array> = {})
   await fs.mkdir(path.join(root, "docs"), { recursive: true });
   return root;
 }
+
+const FAKE_AI_CLI = path.join(import.meta.dirname, "fixtures", "fake-ai-cli.mjs");
+
+/**
+ * 假的 AI 工具（docs/architecture.md 12.1 节）：临时目录里放一个可执行文件（Windows 上是 .cmd），转给 fake-ai-cli.mjs。
+ * 测试把三个工具的命令都指到它（AiDeps.toolPath）；它怎么回由环境变量 FAKE_AI_SCRIPT 指的文件定
+ */
+export async function fakeAiTool(): Promise<string> {
+  const bin = await tempDir("ai-bin");
+  if (process.platform === "win32") {
+    const shim = path.join(bin, "fake-ai.cmd");
+    await fs.writeFile(shim, `@"${process.execPath}" "${FAKE_AI_CLI}" %*\r\n`);
+    return shim;
+  }
+  const shim = path.join(bin, "fake-ai");
+  await fs.writeFile(shim, `#!/bin/sh\nexec "${process.execPath}" "${FAKE_AI_CLI}" "$@"\n`, { mode: 0o755 });
+  return shim;
+}

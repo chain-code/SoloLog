@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { analyzeDoc, chunkDoc, MAX_CHUNK_CHARS, resolveDocLink } from "../../src/index/chunk.ts";
-import { queryWords, retrievalWords, tokenize, tokenizeQuery } from "../../src/index/tokenize.ts";
+import { chunkDoc, MAX_CHUNK_CHARS } from "../../src/index/chunk.ts";
+import { queryWords, retrievalWords, tokenize } from "../../src/index/tokenize.ts";
 
 const doc = (body: string) => chunkDoc({ path: "a/b.md", title: "文章", body, private: false });
 
@@ -76,6 +76,7 @@ describe("S-1 切词（docs/architecture.md 6.2 节）", () => {
   });
 
   it("S-1 查询只在词内组合，不跨词：文章里分开写的词也能搜到；单个字的词并到相邻的词里", () => {
+    const tokenizeQuery = (text: string) => [...new Set(queryWords(text).flatMap((word) => word.terms))];
     expect(tokenizeQuery("向量数据库")).toEqual(["向量", "数据", "据库"]);
     expect(tokenizeQuery("第一篇")).toEqual(["第一", "一篇"]);
     expect(tokenizeQuery("区块链")).toEqual(["区块", "块链"]);
@@ -126,21 +127,5 @@ describe("S-1 片段（docs/architecture.md 6.1 节）", () => {
   it("S-1 只有 front matter 的文章（目录页）也有一个空片段：按文章标题能搜到", () => {
     expect(doc("")).toEqual([expect.objectContaining({ id: "a/b.md#0", docTitle: "文章", heading: "", text: "" })]);
     expect(doc("\n\n")).toHaveLength(1);
-  });
-
-  it("S-4 标题里的链接也算；文件名里的 # 编码成 %23 的也认得", () => {
-    const { links } = analyzeDoc({ path: "a/b.md", title: "文章", body: "## 参见 [另一篇](other.md)\n\n[C#](C%23.md)\n", private: false });
-    expect(links.sort()).toEqual(["a/C#.md", "a/other.md"]);
-    expect(resolveDocLink("a/b.md", "%E4%B8%AD%E6%96%87.md")).toBe("a/中文.md");
-  });
-
-  it("A-8 片段的哈希随送去生成向量的三样变：文章标题、小节标题、文字；路径、私有标记不算", () => {
-    const [first] = doc("## 甲\n\n内容\n");
-    const [moved] = chunkDoc({ path: "x/y.md", title: "文章", body: "## 甲\n\n内容\n", private: true });
-    const [retitled] = chunkDoc({ path: "a/b.md", title: "别的标题", body: "## 甲\n\n内容\n", private: false });
-    const [changed] = doc("## 甲\n\n内容改了\n");
-    expect(first?.hash).toBe(moved?.hash);
-    expect(first?.hash).not.toBe(retitled?.hash);
-    expect(first?.hash).not.toBe(changed?.hash);
   });
 });

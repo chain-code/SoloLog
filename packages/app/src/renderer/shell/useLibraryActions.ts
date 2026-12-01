@@ -20,9 +20,9 @@ function baseName(path: string): string {
 }
 
 /**
- * 文库的结构操作（L-7～L-12）：只在编辑模式下有（通用规则 10）。
- * 动到当前文章（或它所在的目录）时受通用规则 3 约束，做完后仍然打开着它（删除时回首页）。
- * 确认只是问一下；操作成功了才丢掉未保存的修改（docs.reset()），失败时修改还在。
+ * 文库的结构操作（L-7～L-12）：随时可用（通用规则 10）。
+ * 动到当前文章（或它所在的目录）时受通用规则 3 约束：先存好（docs.flushBeforeLeave()），做完后仍然打开着它（删除时回首页）。
+ * 存不进去时只是问一下；操作成功了才丢掉没存进去的修改（docs.reset()），失败时修改还在。
  */
 export function useLibraryActions(dialogs: LibraryDialogs) {
   const nav = useNavigation();
@@ -67,7 +67,7 @@ export function useLibraryActions(dialogs: LibraryDialogs) {
     return run(async () => {
       const path = node.path ?? "";
       const name = await askName("新的文件名（标题在文章属性里改）：", "重命名文章", baseName(path));
-      if (name === null || (path === current() && !(await docs.confirmDiscard()))) return;
+      if (name === null || (path === current() && !(await docs.flushBeforeLeave()))) return;
       const result = await api.doc.rename.mutate({ path, name });
       if (path === current()) {
         docs.reset();
@@ -83,7 +83,7 @@ export function useLibraryActions(dialogs: LibraryDialogs) {
       const path = node.path ?? "";
       const section = target ? (target.path ?? "") : await dialogs.move.value?.pick(node);
       if (section === null || section === undefined) return;
-      if (path === current() && !(await docs.confirmDiscard())) {
+      if (path === current() && !(await docs.flushBeforeLeave())) {
         await vault.loadTree(true);
         return;
       }
@@ -105,7 +105,7 @@ export function useLibraryActions(dialogs: LibraryDialogs) {
     return run(async () => {
       const path = node.path ?? "";
       if (!(await confirmDanger(`确认删除文章「${node.title}」吗？文件会移到回收站。`, "删除文章"))) return;
-      if (path === current() && !(await docs.confirmDiscard())) return;
+      if (path === current() && !(await docs.flushBeforeLeave())) return;
       await api.doc.trash.mutate({ path });
       if (path === current()) {
         docs.reset();
@@ -139,7 +139,7 @@ export function useLibraryActions(dialogs: LibraryDialogs) {
     return run(async () => {
       const path = node.path ?? "";
       const name = await askName("新的文件夹名（标题在目录属性里改）：", "重命名目录", path.split("/").pop() ?? "");
-      if (name === null || (isInside(path) && !(await docs.confirmDiscard()))) return;
+      if (name === null || (isInside(path) && !(await docs.flushBeforeLeave()))) return;
       const result = await api.section.rename.mutate({ path, name });
       await followSection(path, result.path);
       await done("目录已重命名");
@@ -150,7 +150,7 @@ export function useLibraryActions(dialogs: LibraryDialogs) {
     return run(async () => {
       const path = node.path ?? "";
       const parent = await dialogs.move.value?.pick(node);
-      if (parent === null || parent === undefined || (isInside(path) && !(await docs.confirmDiscard()))) return;
+      if (parent === null || parent === undefined || (isInside(path) && !(await docs.flushBeforeLeave()))) return;
       const result = await api.section.move.mutate({ path, parent });
       await followSection(path, result.path);
       await done("目录移动成功");
@@ -167,7 +167,7 @@ export function useLibraryActions(dialogs: LibraryDialogs) {
           ? `确认删除目录「${node.title}」吗？`
           : `目录「${node.title}」里有 ${stats.articles} 篇文章、${stats.sections} 个子目录，确认整个移到回收站吗？`;
       if (!(await confirmDanger(message, "删除目录"))) return;
-      if (isInside(path) && !(await docs.confirmDiscard())) return;
+      if (isInside(path) && !(await docs.flushBeforeLeave())) return;
       await api.section.trash.mutate({ path });
       if (isInside(path)) {
         docs.reset();

@@ -1,13 +1,29 @@
 <script setup lang="ts">
 import { type AutocompleteInstance, ElAutocomplete, ElDialog } from "element-plus";
-import { nextTick, ref } from "vue";
+import {
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  CloudUpload,
+  Command as CommandIcon,
+  FilePlus,
+  PanelLeft,
+  PanelRight,
+  Rocket,
+  RotateCw,
+  Search,
+  Settings,
+  Sparkles,
+} from "lucide-vue-next";
+import { type Component, nextTick, ref } from "vue";
 import { useUiStore } from "../stores/ui.ts";
 import { matchesKeyword } from "../stores/treeUtils.ts";
-import { availability, keyLabel, listCommands, runCommand } from "./commands.ts";
+import { availability, keysOf, listCommands, runCommand } from "./commands.ts";
 
 /**
- * 命令面板（S-5，Ctrl+Shift+P）：列出全部登记的操作，输入文字过滤，回车执行；当前不可用的是灰的并写明原因。
- * 执行的和顶栏按钮、菜单、快捷键是同一个命令（shell/commands.ts）。下拉和键盘操作交给 ElAutocomplete。
+ * 命令面板（S-5，Ctrl+Shift+P、工具栏按钮）：列出全部登记的操作，输入文字过滤，回车执行；当前不可用的排在后面，是灰的并写明原因。
+ * 执行的和工具栏按钮、菜单、快捷键是同一个命令（shell/commands.ts）。下拉和键盘操作交给 ElAutocomplete，
+ * 列表不浮出来，接在输入框下面，合成一个面板（docs/architecture.md 1.7 节）。
  */
 const ui = useUiStore();
 const visible = ref(false);
@@ -16,28 +32,52 @@ const input = ref<AutocompleteInstance | null>(null);
 /** 下拉列表是按哪个字过滤出来的 */
 const listed = ref<string | null>(null);
 
+const ICONS: Record<string, Component> = {
+  "doc.create": FilePlus,
+  "doc.save": Check,
+  "search.focus": Search,
+  "job.upload": CloudUpload,
+  "job.publish": Rocket,
+  "app.reload": RotateCw,
+  "app.settings": Settings,
+  "ai.assistant": Sparkles,
+  "ai.organize": Sparkles,
+  "view.sidebar": PanelLeft,
+  "view.inspector": PanelRight,
+  "nav.back": ChevronLeft,
+  "nav.forward": ChevronRight,
+};
+
 interface Item {
   value: string;
   id: string;
   keys: string;
   reason: string | null;
+  /** 不可用的里面的第一个：上面写「现在不可用」 */
+  firstUnavailable: boolean;
 }
 
 /** 按文字过滤出来的命令：可用的在前，再按名字排 */
 function itemsFor(text: string): Item[] {
   const keyword = text.trim();
-  return listCommands()
+  const items = listCommands()
     .filter((command) => command.id !== "command.palette" && matchesKeyword([command.title, command.id], keyword))
     .map((command) => {
       const state = availability(command.id);
       return {
         value: command.title,
         id: command.id,
-        keys: (command.keys ?? []).map((key) => keyLabel(key)).join(" / "),
+        keys: keysOf(command.id),
         reason: state === true ? null : state,
+        firstUnavailable: false,
       };
     })
     .sort((a, b) => Number(a.reason !== null) - Number(b.reason !== null) || a.value.localeCompare(b.value, "zh"));
+  const first = items.find((item) => item.reason !== null);
+  if (first) {
+    first.firstUnavailable = true;
+  }
+  return items;
 }
 
 function fetch(text: string, callback: (items: Item[]) => void): void {
@@ -46,7 +86,7 @@ function fetch(text: string, callback: (items: Item[]) => void): void {
 }
 
 /**
- * 回车一律自己处理（和快速打开一样）：列表是按框里现在的字过滤出来的、有高亮的一条就执行它；
+ * 回车一律自己处理：列表是按框里现在的字过滤出来的、有高亮的一条就执行它；
  * 刚打完字、列表和高亮还没跟上时，按现在的字过滤，执行第一个。
  */
 function onEnter(event: KeyboardEvent): void {
@@ -75,10 +115,10 @@ function choose(item: Record<string, unknown>): void {
   void nextTick(() => runCommand(chosen.id));
 }
 
-/** 打开命令面板；initial 是先填进去的字（「更多」菜单的「AI 写作…」用它只列出写作的几个动作） */
-async function show(initial = ""): Promise<void> {
+/** 打开命令面板 */
+async function show(): Promise<void> {
   listed.value = null;
-  query.value = initial;
+  query.value = "";
   visible.value = true;
   await nextTick();
   input.value?.focus();
@@ -91,7 +131,8 @@ defineExpose({ show });
   <ElDialog
     v-model="visible"
     class="command-palette"
-    width="560px"
+    modal-class="command-palette-overlay"
+    width="620px"
     top="12vh"
     :show-close="false"
     append-to-body
@@ -106,21 +147,35 @@ defineExpose({ show });
         ref="input"
         v-model="query"
         class="palette-input"
+        popper-class="palette-list"
+        :teleported="false"
         :fetch-suggestions="fetch"
         :debounce="0"
         trigger-on-focus
         highlight-first-item
-        fit-input-width
         placeholder="输入要做的操作"
         aria-label="命令面板"
         @select="choose"
       >
+        <template #prefix>
+          <CommandIcon class="palette-icon" />
+        </template>
         <template #default="{ item }">
+          <div
+            v-if="(item as Item).firstUnavailable"
+            class="section-title"
+          >
+            现在不可用
+          </div>
           <div
             class="item"
             :class="{ disabled: (item as Item).reason }"
             :title="(item as Item).reason ?? undefined"
           >
+            <component
+              :is="ICONS[(item as Item).id] ?? CommandIcon"
+              class="item-icon"
+            />
             <span class="item-title">{{ (item as Item).value }}</span>
             <span
               v-if="(item as Item).reason"
@@ -142,28 +197,46 @@ defineExpose({ show });
   width: 100%;
 }
 
+.palette-icon {
+  width: 18px;
+  height: 18px;
+  color: var(--text-secondary);
+}
+
+.section-title {
+  margin: 8px 10px 4px;
+  color: var(--text-secondary);
+  font-size: var(--font-size-tiny);
+  font-weight: 600;
+  line-height: 1.4;
+}
+
 .item {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   min-width: 0;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: var(--radius);
 }
 
-.item.disabled {
-  opacity: 0.5;
+.item-icon {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  color: var(--text-secondary);
 }
 
 .item-title {
   overflow: hidden;
-  color: var(--text);
+  flex: none;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .item-reason {
   overflow: hidden;
-  color: var(--text-tertiary);
-  font-size: var(--font-size-tiny);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -172,17 +245,96 @@ defineExpose({ show });
   flex: none;
   margin-left: auto;
   color: var(--text-secondary);
-  font-family: var(--font-ui);
-  font-size: var(--font-size-tiny);
+  font: inherit;
+  font-size: var(--font-size-small);
+}
+
+.item.disabled,
+.item.disabled .item-icon {
+  color: var(--text-tertiary);
+}
+
+.item.disabled .item-reason {
+  color: var(--text-secondary);
+  font-size: var(--font-size-small);
 }
 </style>
 
+<!-- 对话框挂在 body 下，输入框、列表是 ElAutocomplete 里面的，scoped 样式够不着 -->
 <style>
+/* 不压暗背景（docs/architecture.md 1.7 节） */
+.el-overlay.command-palette-overlay {
+  background-color: transparent;
+}
+
+.el-dialog.command-palette {
+  overflow: hidden;
+  border-radius: var(--radius-panel);
+  background: color-mix(in srgb, var(--popover-bg) 92%, transparent);
+  backdrop-filter: blur(40px) saturate(180%);
+}
+
 .command-palette .el-dialog__header {
   display: none;
 }
 
 .command-palette .el-dialog__body {
-  padding: 12px;
+  padding: 0;
+}
+
+.command-palette .palette-input .el-input__wrapper,
+.command-palette .palette-input .el-input__wrapper.is-focus {
+  height: 52px;
+  padding: 0 16px;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  font-size: var(--font-size-large);
+}
+
+.command-palette .palette-input .el-input__inner {
+  height: 52px;
+  padding-left: 4px;
+}
+
+/* 列表接在输入框下面，不按 Popper 算的位置浮出来 */
+.command-palette .palette-list.el-popper {
+  position: static !important;
+  width: 100%;
+  border-top: 1px solid var(--separator);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  transform: none !important;
+}
+
+.palette-list .el-autocomplete-suggestion__wrap {
+  max-height: 372px;
+  padding: 6px;
+}
+
+.palette-list .el-autocomplete-suggestion li {
+  padding: 0;
+  line-height: 1.4;
+}
+
+.palette-list .el-autocomplete-suggestion li:hover,
+.palette-list .el-autocomplete-suggestion li.highlighted {
+  background: transparent;
+}
+
+.palette-list li:hover .item:not(.disabled) {
+  background: var(--hover);
+}
+
+.palette-list li.highlighted .item {
+  background: var(--fill);
+}
+
+.palette-list li.highlighted .item:not(.disabled),
+.palette-list li.highlighted .item:not(.disabled) .item-icon,
+.palette-list li.highlighted .item:not(.disabled) .item-keys {
+  background: var(--accent);
+  color: var(--text-on-accent);
 }
 </style>

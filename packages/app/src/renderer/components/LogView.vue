@@ -59,15 +59,15 @@ watch(
 
 <style scoped>
 .log-view {
-  height: 240px;
+  height: 220px;
   overflow-y: auto;
   padding: 8px 10px;
-  border: 1px solid var(--separator);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-group);
   background: var(--control-bg);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  box-shadow: 0 0 0 1px var(--separator) inset;
+  font-family: var(--font-mono);
   font-size: var(--font-size-tiny);
-  line-height: 1.6;
+  line-height: 1.65;
 }
 
 .empty {
@@ -82,6 +82,7 @@ watch(
   margin: 0;
   white-space: pre-wrap;
   word-break: break-all;
+  user-select: text;
 }
 
 .time {
@@ -91,11 +92,10 @@ watch(
 
 .text {
   min-width: 0;
-  color: var(--text);
 }
 
 .level-command .text {
-  color: var(--accent);
+  color: var(--accent-text);
   font-weight: 600;
 }
 
@@ -103,19 +103,17 @@ watch(
   color: var(--text-secondary);
 }
 
-.level-stderr .text {
-  color: var(--warning);
-}
-
+.level-stderr .text,
 .level-warn .text {
-  color: var(--warning);
+  color: var(--warning-text);
 }
 
 .level-success .text {
-  color: var(--success);
+  color: var(--success-text);
+  font-weight: 600;
 }
 
 .level-error .text {
-  color: var(--danger);
+  color: var(--danger-text);
 }
 </style>

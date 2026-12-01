@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ElAnchor, ElAnchorLink, ElEmpty } from "element-plus";
+import { ElAnchor, ElAnchorLink } from "element-plus";
 import { CONTENT_SCROLLER } from "../../shell/layout.ts";
 import { anchorHref, useOutlineStore } from "../../stores/outline.ts";
 
@@ -28,6 +28,7 @@ function onClick(event: MouseEvent, href?: string): void {
       :container="CONTENT_SCROLLER"
       :offset="12"
       :bound="24"
+      :marker="false"
       select-scroll-top
       @click="onClick"
     >
@@ -39,32 +40,54 @@ function onClick(event: MouseEvent, href?: string): void {
         :title="item.text"
       />
     </ElAnchor>
-    <ElEmpty
+    <p
       v-else
-      description="当前文章没有标题"
-      :image-size="48"
-    />
+      class="empty"
+    >
+      当前文章没有标题
+    </p>
   </div>
 </template>
 
 <style scoped>
+.empty {
+  margin: 24px 0;
+  color: var(--text-secondary);
+  font-size: var(--font-size-small);
+  text-align: center;
+}
+
+/* 每一项一行，放不下省略；当前的是蓝字浅蓝底 */
 .outline-anchor {
   --el-anchor-font-size: var(--font-size-small);
   --el-anchor-color: var(--text-secondary);
-  --el-anchor-active-color: var(--accent);
+  --el-anchor-active-color: var(--accent-text);
+  --el-anchor-padding-indent: 0;
   background: transparent;
 }
 
-.outline-anchor :deep(.el-anchor__link) {
-  line-height: 1.4;
-  white-space: normal;
+.outline-anchor :deep(.el-anchor__list .el-anchor__item a) {
+  display: block;
+  padding: 3px 8px;
+  border-radius: var(--radius);
 }
 
-.lv-3 {
-  padding-left: 12px;
+.outline-anchor :deep(.el-anchor__link:hover) {
+  background: var(--hover);
+  color: var(--text);
 }
 
-.lv-4 {
-  padding-left: 24px;
+.outline-anchor :deep(.el-anchor__link.is-active) {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.lv-3 :deep(a.el-anchor__link) {
+  padding-left: 22px;
+}
+
+.lv-4 :deep(a.el-anchor__link) {
+  padding-left: 36px;
 }
 </style>

@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
 import { launch, makeDataDir, makeFixtureVault, removeDir } from "./launch.ts";
-import { articleTitle, moreMenu, treeItem } from "./ui.ts";
+import { articleTitle, openSettings, treeItem } from "./ui.ts";
 
 const cleanup: string[] = [];
 
@@ -28,12 +28,12 @@ test("浏览：目录树、正文渲染、大纲、导航、特殊目录、私�
   cleanup.push(vault, dataDir);
   const { app, window, errors } = await launch(dataDir);
   try {
-    // R-6 首页：工具栏标题是「首页」；右边栏只有「AI 助手」一个页签（没有大纲、链接，U-1）
+    // R-6 首页：工具栏标题是「首页」；右边栏只有「AI 助手」一个页签（没有大纲，U-1）
     const reader = window.locator(".reader");
     await expect(reader).toContainText("测试首页的正文");
     await expect(window.locator(".toolbar .title")).toHaveText("首页");
     await expect(window.locator(".doc-footer")).toContainText("_index.md");
-    await expect(window.locator(".inspector-dock .inspector-header .el-segmented__item")).toHaveText(["AI 助手"]);
+    await expect(window.locator(".inspector-dock").getByRole("tab")).toHaveText(["AI 助手"]);
 
     // L-1、L-3、L-13 目录树：bookFlatSection 默认展开，私有文章带锁
     await expect(treeItem(window, "图片与图表")).toBeVisible();
@@ -85,10 +85,11 @@ test("浏览：目录树、正文渲染、大纲、导航、特殊目录、私�
       })
       .toBe("100");
 
-    // L-5、R-7 特殊目录：直接打开目录页，没有大纲、进度条和页脚；右边栏只有「AI 助手」（U-1）
+    // L-5、R-7 特殊目录：直接打开目录页，没有大纲、进度条和页脚；右边栏是目录属性和「AI 助手」（U-1）
     await treeItem(window, "关于").click();
     await expect(reader).toContainText("联系方式");
-    await expect(window.locator(".inspector-dock .inspector-header .el-segmented__item")).toHaveText(["AI 助手"]);
+    await expect(window.locator(".inspector-dock").getByRole("tab")).toHaveText(["属性", "AI 助手"]);
+    await expect(window.locator(".inspector-dock .properties")).toContainText("默认展开");
     await expect(window.locator(".doc-footer")).toHaveCount(0);
     await expect(window.locator(".reading-progress")).toHaveCount(0);
 
@@ -115,16 +116,71 @@ test("浏览：目录树、正文渲染、大纲、导航、特殊目录、私�
   }
 });
 
+test("U-1 外观是 macOS 的风格：只有浅色，系统是深色也不变；颜色、控件用的是我们的变量，盖过 Element Plus 和 Marko 带来的", async () => {
+  const vault = makeFixtureVault();
+  const dataDir = makeDataDir(vault);
+  cleanup.push(vault, dataDir);
+  const { app, window, errors } = await launch(dataDir);
+  const style = (selector: string, property: string) =>
+    window
+      .locator(selector)
+      .first()
+      .evaluate((element, name) => getComputedStyle(element).getPropertyValue(name), property);
+  const WHITE = "rgb(255, 255, 255)";
+  const ACCENT = "rgb(0, 122, 255)";
+  try {
+    // 系统是深色：Playwright 默认替页面定成浅色，这里改成深色
+    await window.emulateMedia({ colorScheme: "dark" });
+    expect(await window.evaluate(() => matchMedia("(prefers-color-scheme: dark)").matches)).toBe(true);
+    await treeItem(window, "另一篇文章").click();
+    await expect(articleTitle(window)).toHaveText("另一篇文章");
+    expect(await style("html", "color-scheme")).toBe("light");
+    expect(await style("body", "font-size")).toBe("13px");
+    expect(await style(".reader #write", "background-color")).toBe(WHITE);
+    // 三栏的底色：左边栏浅灰（macOS 上是毛玻璃），正文白，右边栏很浅的灰
+    if (process.platform !== "darwin") {
+      expect(await style(".sidebar-dock", "background-color")).toBe("rgb(244, 244, 246)");
+    }
+    expect(await style(".main", "background-color")).toBe(WHITE);
+    expect(await style(".inspector-dock", "background-color")).toBe("rgb(250, 250, 251)");
+    // 页签是分段控件：浅灰的槽，选中的是白底的一块，没有下划线
+    expect(await style(".sidebar-dock .el-tabs__item.is-active", "background-color")).toBe(WHITE);
+    expect(await style(".sidebar-dock .el-tabs__active-bar", "display")).toBe("none");
+    // 目录树：第一层的目录加粗；当前文章刚点过（焦点在树里）是蓝底白字，焦点离开了是浅灰底
+    expect(await style(".sidebar-dock .el-tree-node.is-top > .el-tree-node__content", "font-weight")).toBe("600");
+    const active = ".sidebar-dock .el-tree-node.is-active > .el-tree-node__content";
+    expect(await style(active, "background-color")).toBe(ACCENT);
+    expect(await style(active, "color")).toBe(WHITE);
+    await window.locator(".reader .ProseMirror").click();
+    expect(await style(active, "background-color")).toBe("rgba(0, 0, 0, 0.11)");
+    // 正文的链接色是 Marko 的，不被外壳的样式盖掉（R-1）
+    await treeItem(window, "图片与图表").click();
+    await expect(articleTitle(window)).toHaveText("图片与图表");
+    expect(await style(".reader a.md-link", "color")).not.toBe(await style(".reader .ProseMirror p", "color"));
+    // 实心蓝的主按钮、对话框 12px 圆角、0.18 的黑的遮罩
+    const dialog = await openSettings(window);
+    const save = dialog.getByRole("button", { name: "保存" });
+    await expect(save).toBeVisible();
+    await expect(save).toHaveCSS("background-color", ACCENT);
+    await expect(save).toHaveCSS("color", WHITE);
+    await expect(save).toHaveCSS("border-top-left-radius", "6px");
+    await expect(dialog.locator(".settings")).toBeVisible();
+    await expect(window.locator(".el-dialog.settings-dialog")).toHaveCSS("border-top-left-radius", "12px");
+    await expect(window.locator(".el-overlay").filter({ has: save })).toHaveCSS("background-color", "rgba(0, 0, 0, 0.18)");
+    expect(errors).toEqual([]);
+  } finally {
+    await app.close();
+  }
+});
+
 test("C-7 设置：知识库名称不能为空，改了显示在左边栏", async () => {
   const vault = makeFixtureVault();
   const dataDir = makeDataDir(vault);
   cleanup.push(vault, dataDir);
   const { app, window } = await launch(dataDir);
   try {
-    await moreMenu(window, "设置…");
-    const dialog = window.getByRole("dialog", { name: "设置" });
-    await expect(dialog).toBeVisible();
-    const name = dialog.getByLabel("知识库名称（左边栏顶部显示）");
+    const dialog = await openSettings(window);
+    const name = dialog.getByLabel("知识库名称");
     await name.fill("  ");
     await dialog.getByRole("button", { name: "保存" }).click();
     await expect(dialog).toContainText("知识库名称不能为空");
@@ -133,64 +189,6 @@ test("C-7 设置：知识库名称不能为空，改了显示在左边栏", asyn
     await expect(dialog).toBeHidden();
     await expect(window.locator(".vault-name")).toHaveText("我的笔记");
     await expect(window.locator(".message-bar")).toContainText("设置已保存");
-  } finally {
-    await app.close();
-  }
-});
-
-test("R-5 正文里的链接：按住 Ctrl（macOS ⌘）点击打开；本文锚点平滑滚过去并记下，别的文章带锚点打开到那个标题", async () => {
-  const vault = makeFixtureVault();
-  // 本文锚点：开头的链接指向末尾的标题，中间撑开足够的高度
-  const filler = Array.from({ length: 60 }, (_, index) => `第 ${index + 1} 段占位的文字。`).join("\n\n");
-  writeFileSync(
-    path.join(vault, "docs", "示例 demo", "anchors.md"),
-    `---\ntitle: 锚点\nweight: 9\n---\n\n[跳到末节](#末节) · [没有的标题](#没有这个标题)\n\n${filler}\n\n## 末节\n\n最后一段。\n`,
-  );
-  const dataDir = makeDataDir(vault);
-  cleanup.push(vault, dataDir);
-  const { app, window } = await launch(dataDir);
-  const anchor = () => window.evaluate(() => new URLSearchParams(location.hash.split("?")[1] ?? "").get("anchor"));
-  const modifier = process.platform === "darwin" ? "Meta" : "Control";
-  try {
-    await treeItem(window, "图片与图表").click();
-    const link = window.locator(".reader a.md-link", { hasText: /^另一篇$/ });
-    // 不按 Ctrl：不打开，也不改掉地址
-    const before = await window.evaluate(() => location.hash);
-    await link.click();
-    await expect(articleTitle(window)).toHaveText("图片与图表");
-    expect(await window.evaluate(() => location.hash)).toBe(before);
-    await link.click({ modifiers: [modifier] });
-    await expect(articleTitle(window)).toHaveText("另一篇文章");
-
-    // 别的文章的小节（other.md#另一篇的小节）：打开那篇，地址里带着锚点（R-9 载入后定位到那个标题）
-    await window.goBack();
-    await expect(articleTitle(window)).toHaveText("图片与图表");
-    await window.locator(".reader a.md-link", { hasText: /^另一篇的小节$/ }).click({ modifiers: [modifier] });
-    await expect(articleTitle(window)).toHaveText("另一篇文章");
-    await expect.poll(anchor).toBe("另一篇的小节");
-
-    // 本文锚点：滚到末节，地址里记下
-    await treeItem(window, "锚点").click();
-    await expect(articleTitle(window)).toHaveText("锚点");
-    const scroller = window.locator(".content-scroll");
-    expect(await scroller.evaluate((element) => element.scrollTop)).toBe(0);
-    await window.locator(".reader a.md-link", { hasText: /^跳到末节$/ }).click({ modifiers: [modifier] });
-    await expect.poll(anchor).toBe("末节");
-    await expect(window.locator(".reader h2", { hasText: "末节" })).toBeInViewport();
-    expect(await scroller.evaluate((element) => element.scrollTop)).toBeGreaterThan(500);
-
-    // 文中没有的标题：提示，地址里不记
-    await scroller.evaluate((element) => element.scrollTo(0, 0));
-    await window.locator(".reader a.md-link", { hasText: /^没有的标题$/ }).click({ modifiers: [modifier] });
-    await expect(window.locator(".message-bar")).toContainText("文中没有这个标题");
-    expect(await anchor()).toBe("末节");
-
-    // 编辑模式下照样 Ctrl+单击就滚过去（Marko 自己会把光标移过去，这里先拦下）
-    await window.locator(".mode-switch").getByText("编辑", { exact: true }).click();
-    await expect(scroller).toHaveJSProperty("scrollTop", 0);
-    await window.locator(".reader a.md-link", { hasText: /^跳到末节$/ }).click({ modifiers: [modifier] });
-    await expect(window.locator(".reader h2", { hasText: "末节" })).toBeInViewport();
-    expect(await scroller.evaluate((element) => element.scrollTop)).toBeGreaterThan(500);
   } finally {
     await app.close();
   }
@@ -248,6 +246,25 @@ test("R-3 点大纲后正文滚到那个标题，滚动时高亮跟着走", asyn
       .toBe(true);
     await scroller.evaluate((element) => element.scrollTo(0, 0));
     await expect(toc.locator(".el-anchor__link.is-active")).toHaveText("第 1 节");
+  } finally {
+    await app.close();
+  }
+});
+
+test("U-6 焦点在正文里时 Alt+← 照样后退（正文一直可以改，不算输入框）", async () => {
+  test.skip(process.platform === "darwin", "macOS 上是 Command+[");
+  const vault = makeFixtureVault();
+  const dataDir = makeDataDir(vault);
+  cleanup.push(vault, dataDir);
+  const { app, window } = await launch(dataDir);
+  try {
+    await treeItem(window, "另一篇文章").click();
+    await expect(articleTitle(window)).toHaveText("另一篇文章");
+    await treeItem(window, "图片与图表").click();
+    await expect(articleTitle(window)).toHaveText("图片与图表");
+    await window.locator(".reader .ProseMirror p").first().click();
+    await window.keyboard.press("Alt+ArrowLeft");
+    await expect(articleTitle(window)).toHaveText("另一篇文章");
   } finally {
     await app.close();
   }

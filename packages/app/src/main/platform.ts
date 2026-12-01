@@ -1,3 +1,4 @@
+import type { EventEmitter } from "node:events";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { type MenuItem, resolveDataDir, type SecretCipher } from "@sololog/core";
@@ -8,6 +9,7 @@ import type { Platform } from "./router.ts";
 export interface PlatformOptions {
   dataDir: string;
   isDev: boolean;
+  events: EventEmitter;
   getWindow(): BrowserWindow | null;
 }
 
@@ -17,6 +19,7 @@ export interface PlatformOptions {
  */
 export function createPlatform(options: PlatformOptions): Platform {
   return {
+    events: options.events,
     appInfo: () => ({
       version: app.getVersion(),
       platform: process.platform,
@@ -70,8 +73,8 @@ export function trashItem(file: string): Promise<void> {
 }
 
 /**
- * 系统的加密（X-5，docs/architecture.md 7.6 节）：Electron 的 safeStorage（Windows 是 DPAPI，macOS 是钥匙串），
- * 交给 core 存、读密钥。只在主进程里用，要在应用 ready 之后调（core 用到时才调）。
+ * 系统的加密（X-5，docs/architecture.md 3.7 节）：Electron 的 safeStorage（Windows 是 DPAPI，macOS 是钥匙串），
+ * 交给 core 存、读图床的密钥。只在主进程里用，要在应用 ready 之后调（core 用到时才调）。
  */
 export const secretCipher: SecretCipher = {
   available: () => safeStorage.isEncryptionAvailable(),

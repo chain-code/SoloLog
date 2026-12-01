@@ -1,73 +1,57 @@
-import http from "node:http";
-import type { AddressInfo } from "node:net";
-import { sseText } from "../../core/test/fixtures/fake-ai.ts";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
-/** 假服务收到的一次请求 */
-export interface FakeAiRequest {
-  method: string;
-  path: string;
-  body: unknown;
+const FAKE_AI_CLI = path.resolve(import.meta.dirname, "../../core/test/fixtures/fake-ai-cli.mjs");
+
+/** 假工具被拉起的一次（fake-ai-cli.mjs 记下的） */
+export interface FakeAiCall {
+  tool: "claude" | "codex" | "dsh";
+  search: boolean;
+  args: string[];
+  prompt: string;
 }
 
-/** 怎么回：SSE 事件（Anthropic 的流式回答）、JSON（Models 接口、Voyage）；delayMs 是事件之间停多久 */
-export type FakeAiReply =
-  | { events: ReadonlyArray<Record<string, unknown> & { type: string }>; delayMs?: number }
-  | { json: unknown; status?: number };
-
-export interface FakeAiServer {
-  /** 例如 http://127.0.0.1:12345（应用按 SOLOLOG_ANTHROPIC_BASE_URL 连它；Voyage 的地址是它加 /v1） */
-  url: string;
-  requests: FakeAiRequest[];
-  close(): Promise<void>;
+export interface FakeAiTool {
+  /** 临时目录（测试结束时删掉） */
+  dir: string;
+  /** 启动应用时加上的环境变量：三个工具都指到假工具（SOLOLOG_AI_TOOL_PATH，只有没打包时认），它的脚本和记录 */
+  env: Record<string, string>;
+  /** 假工具接下来怎么回（fake-ai-cli.mjs 开头写的 replies 的格式） */
+  script(...replies: Array<Record<string, unknown>>): void;
+  /** 到现在为止被拉起了哪几次 */
+  calls(): FakeAiCall[];
 }
 
 /**
- * 端到端测试用的本地假 AI 服务（docs/architecture.md 12.1 节）：在测试进程里监听本机的随机端口，按 handler 回 SSE 或 JSON。
- * 应用本身不监听端口（X-3），连它的是应用主进程里的两个 SDK。
+ * 端到端测试用的假 AI 工具（docs/architecture.md 12.1 节）：临时目录里一个可执行文件（Windows 上是 .cmd）转给 core 的
+ * fake-ai-cli.mjs，按参数假装是 claude、codex 或 dsh。不调真工具。
  */
-export async function startFakeAi(handler: (request: FakeAiRequest) => FakeAiReply): Promise<FakeAiServer> {
-  const requests: FakeAiRequest[] = [];
-  const server = http.createServer((req, res) => {
-    const chunks: Buffer[] = [];
-    req.on("data", (chunk: Buffer) => chunks.push(chunk));
-    req.on("end", () => {
-      const text = Buffer.concat(chunks).toString("utf8");
-      const request: FakeAiRequest = {
-        method: req.method ?? "GET",
-        path: (req.url ?? "/").split("?")[0] ?? "/",
-        body: text ? (JSON.parse(text) as unknown) : null,
-      };
-      requests.push(request);
-      const reply = handler(request);
-      if ("json" in reply) {
-        res.writeHead(reply.status ?? 200, { "content-type": "application/json", "request-id": "req_fake" });
-        res.end(JSON.stringify(reply.json));
-        return;
-      }
-      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", "request-id": "req_fake" });
-      void (async () => {
-        for (const event of reply.events) {
-          if (res.destroyed) {
-            return;
-          }
-          if (reply.delayMs) {
-            await new Promise((resolve) => setTimeout(resolve, reply.delayMs));
-          }
-          res.write(sseText([event]));
-        }
-        res.end();
-      })();
-    });
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const { port } = server.address() as AddressInfo;
+export function makeFakeAiTool(): FakeAiTool {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "sololog-e2e-ai-"));
+  const scriptFile = path.join(dir, "script.json");
+  const logFile = path.join(dir, "calls.jsonl");
+  let shim: string;
+  if (process.platform === "win32") {
+    shim = path.join(dir, "fake-ai.cmd");
+    writeFileSync(shim, `@"${process.execPath}" "${FAKE_AI_CLI}" %*\r\n`);
+  } else {
+    shim = path.join(dir, "fake-ai");
+    writeFileSync(shim, `#!/bin/sh\nexec "${process.execPath}" "${FAKE_AI_CLI}" "$@"\n`, { mode: 0o755 });
+  }
   return {
-    url: `http://127.0.0.1:${port}`,
-    requests,
-    close: () =>
-      new Promise((resolve) => {
-        server.closeAllConnections();
-        server.close(() => resolve());
-      }),
+    dir,
+    env: { SOLOLOG_AI_TOOL_PATH: shim, FAKE_AI_SCRIPT: scriptFile, FAKE_AI_LOG: logFile },
+    script: (...replies) => writeFileSync(scriptFile, JSON.stringify({ replies })),
+    calls: () => {
+      try {
+        return readFileSync(logFile, "utf8")
+          .split("\n")
+          .filter(Boolean)
+          .map((line) => JSON.parse(line) as FakeAiCall);
+      } catch {
+        return [];
+      }
+    },
   };
 }

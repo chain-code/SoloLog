@@ -22,7 +22,7 @@ import {
   withNewFrontMatter,
 } from "./frontMatterEdit.ts";
 import { ensureDirInside, isInsideRoot, isMarkdownPath, normalizeRelPath, resolveExistingFile } from "./paths.ts";
-import { formatDate, renderTemplate } from "./template.ts";
+import { renderTemplate } from "./template.ts";
 import type { VaultWatcher } from "./watcher.ts";
 
 /** 首页（R-6）的标题 */
@@ -65,7 +65,14 @@ type FileHead = Omit<SplitFile, "body">;
  */
 const lastHeads = new Map<string, FileHead>();
 
+/**
+ * 在应用里移走、删掉的文章原来的位置：晚到的自动保存（移动、删除还没回来时到点的）不在那里重新创建——
+ * 移走的会多出一份，用的还是默认的 front matter，私有的就成了公开的。之后那里又有了文章（读到、写下）就去掉
+ */
+const gone = new Set<string>();
+
 function rememberHead(file: string, split: SplitFile): void {
+  gone.delete(pathKey(file));
   if (split.inner === null) {
     lastHeads.delete(pathKey(file));
     return;
@@ -76,6 +83,8 @@ function rememberHead(file: string, split: SplitFile): void {
 function moveHead(from: string, to: string): void {
   const head = lastHeads.get(pathKey(from));
   lastHeads.delete(pathKey(from));
+  gone.add(pathKey(from));
+  gone.delete(pathKey(to));
   if (head) {
     lastHeads.set(pathKey(to), head);
   }
@@ -265,6 +274,9 @@ export async function saveDoc(
     if (current && versionOf(current) !== version) {
       throw conflict(current);
     }
+    if (!current && gone.has(pathKey(location.file))) {
+      throw new AppError("not_found", "这篇文章已经移走或删除了，没有保存");
+    }
     let file: SplitFile;
     if (current) {
       requireUtf8(current);
@@ -285,16 +297,12 @@ export async function saveDoc(
   });
 }
 
-/** 属性的改动 → front matter 的字段（E-7～E-9）；null 表示删掉 */
+/** 属性的改动 → front matter 的字段（E-7、E-8、L-12）；null 表示删掉 */
 export function propsToFields(patch: DocPropsPatch): Record<string, FieldValue> {
   const fields: Record<string, FieldValue> = {};
   if (patch.title !== undefined) fields.title = patch.title ?? undefined;
   if (patch.weight !== undefined) fields.weight = patch.weight ?? undefined;
-  if (patch.date !== undefined) fields.date = patch.date ?? undefined;
-  if (patch.description !== undefined) fields.description = patch.description || undefined;
   if (patch.private !== undefined) fields.draft = patch.private ? true : undefined;
-  // 同一个标签写两次没有意义（M5 核查：外部工具传了重复的）
-  if (patch.tags !== undefined) fields.tags = [...new Set(patch.tags)];
   if (patch.flat !== undefined) fields.bookFlatSection = patch.flat ? true : undefined;
   if (patch.collapse !== undefined) fields.bookCollapseSection = patch.collapse ? true : undefined;
   return fields;
@@ -376,7 +384,7 @@ export async function updateDoc(
   });
 }
 
-/** 改文章属性（E-7～E-9）；首页没有属性面板（E-12） */
+/** 改文章属性（E-7、E-8）；首页没有属性面板（E-12） */
 export async function setDocProps(
   context: VaultContext,
   docPath: string,
@@ -444,16 +452,13 @@ export interface NewDocContent {
   /** 标题原样写进 front matter；不给就是模板里的（整理后的文件名） */
   title?: string;
   body?: string;
-  tags?: string[];
   /** true：私有（draft: true）；false：公开（模板里有 draft 也去掉）；不给：按模板 */
   private?: boolean;
-  /** 写进 date（AI 存为文章，A-6）；不给就是模板里的 */
-  date?: Date;
 }
 
 /**
  * 新建文章（L-7）：文件名按通用规则 5 整理，内容是文章模板，标题默认是整理后的文件名。
- * 要一起写的标题、标签、私有、正文在内存里拼好再一次写入（改 front matter 做不了时什么都不写）。
+ * 要一起写的标题、私有、正文在内存里拼好再一次写入（改 front matter 做不了时什么都不写）。
  * 根层（docs/ 本身）不能新建；同名文件已存在时报 conflict（details.path 是已有的那篇）。返回新文章的路径和版本号。
  */
 export async function createDoc(
@@ -478,8 +483,6 @@ export async function createDoc(
     let split = splitFile(`${renderTemplate(context.settings.articleTemplate, content.title ?? stripMarkdownExtension(fileName))}\n`);
     const fields: Record<string, FieldValue> = {};
     if (content.title !== undefined) fields.title = content.title;
-    if (content.date !== undefined) fields.date = formatDate(content.date);
-    if (content.tags !== undefined && content.tags.length > 0) fields.tags = [...new Set(content.tags)];
     if (content.private !== undefined) fields.draft = content.private ? true : undefined;
     if (Object.keys(fields).length > 0) {
       if (split.inner === null) {
@@ -644,10 +647,6 @@ export async function trashDoc(context: VaultContext, docPath: string): Promise<
       context.watcher?.forget(location.file);
       throw error;
     }
+    gone.add(pathKey(location.file));
   });
-}
-
-/** 文章的绝对路径（Typora 打开、图片插入用） */
-export async function docFile(vaultRoot: string, docPath: string): Promise<{ file: string; kind: DocKind; relative: string }> {
-  return locateDoc(vaultRoot, docPath);
 }

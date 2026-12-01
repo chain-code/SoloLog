@@ -3,7 +3,6 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { articleFileName, cleanName } from "../../src/contract/names.ts";
 import { defaultSettings, type Settings } from "../../src/contract/settings.ts";
-import { lastUrl, insertImage } from "../../src/vault/assets.ts";
 import {
   createDoc,
   moveDoc,
@@ -118,17 +117,24 @@ describe("E-3 保存", () => {
   });
 });
 
-describe("E-7～E-9 文章属性", () => {
+describe("E-7、E-8 文章属性", () => {
   it("E-7 只改 front matter 里的那个字段，正文不动；E-8 私有写 draft: true，关掉删去", async () => {
     const { context, read } = await setup({ "docs/a/b.md": '---\ntitle: "B"\n# bookToc: true\n---\n正文\n' });
     let doc = await readDoc(context.vaultRoot, "a/b.md");
-    let { version } = await setDocProps(context, "a/b.md", { title: "新的", private: true, tags: ["Go"] }, doc.version);
-    expect(await read("a/b.md")).toBe('---\ntitle: "新的"\n# bookToc: true\ndraft: true\ntags:\n  - Go\n---\n正文\n');
-    ({ version } = await setDocProps(context, "a/b.md", { private: false, tags: [] }, version));
+    let { version } = await setDocProps(context, "a/b.md", { title: "新的", private: true }, doc.version);
+    expect(await read("a/b.md")).toBe('---\ntitle: "新的"\n# bookToc: true\ndraft: true\n---\n正文\n');
+    ({ version } = await setDocProps(context, "a/b.md", { private: false }, version));
     expect(await read("a/b.md")).toBe('---\ntitle: "新的"\n# bookToc: true\n---\n正文\n');
     doc = await readDoc(context.vaultRoot, "a/b.md");
     expect(doc.version).toBe(version);
     await expect(setDocProps(context, "a/b.md", { weight: 2 }, "旧版本")).rejects.toMatchObject({ code: "conflict" });
+  });
+
+  it("E-7、X-2 文件里已有的 date、description、tags 原样留着：改属性不动它们", async () => {
+    const original = "---\ntitle: B\ndate: 2026-01-01\ndescription: 摘要\ntags: [Go, 并发]\n---\n正文\n";
+    const { context, read } = await setup({ "docs/a/b.md": original });
+    await setDocProps(context, "a/b.md", { title: "新的", weight: 3 }, (await readDoc(context.vaultRoot, "a/b.md")).version);
+    expect(await read("a/b.md")).toBe(original.replace("title: B", "title: 新的").replace("---\n正文", "weight: 3\n---\n正文"));
   });
 
   it("E-12 首页没有属性", async () => {
@@ -138,7 +144,7 @@ describe("E-7～E-9 文章属性", () => {
   });
 });
 
-describe("M5 核查：目录页的大小写、一次写完、标签去重", () => {
+describe("M5 核查：目录页的大小写、一次写完", () => {
   const supportsCase = process.platform === "win32" || process.platform === "darwin";
 
   it.runIf(supportsCase)("H1 路径写成 _INDEX.md、_Index.MD 打开的仍是目录页（文件系统不分大小写）；路径换成真实的写法", async () => {
@@ -156,10 +162,9 @@ describe("M5 核查：目录页的大小写、一次写完、标签去重", () =
       "docs/a/inline.md": "---\n{title: 一行}\n---\n\n原来的正文\n",
     });
     const ok = await readDoc(vaultRoot, "a/ok.md");
-    const saved = await updateDoc(context, "a/ok.md", { body: "新的正文\n", patch: { title: "新标题", tags: ["x"] } }, ok.version);
+    const saved = await updateDoc(context, "a/ok.md", { body: "新的正文\n", patch: { title: "新标题" } }, ok.version);
     const after = await readDoc(vaultRoot, "a/ok.md");
     expect(after).toMatchObject({ title: "新标题", body: "新的正文\n", version: saved.version });
-    expect(after.props.tags).toEqual(["x"]);
     await expect(updateDoc(context, "a/ok.md", { body: "再改" }, ok.version)).rejects.toMatchObject({ code: "conflict", details: { version: saved.version } });
     const inline = await readDoc(vaultRoot, "a/inline.md");
     const before = await read("a/inline.md");
@@ -170,11 +175,6 @@ describe("M5 核查：目录页的大小写、一次写完、标签去重", () =
     expect(await read("a/inline.md")).toBe("---\n{title: 一行}\n---\n只改正文\n");
   });
 
-  it("L9 重复的标签只写一次", async () => {
-    const { context, vaultRoot, read } = await setup({ "docs/a/b.md": "---\ntitle: B\n---\n" });
-    await setDocProps(context, "a/b.md", { tags: ["Go", "Go", "并发"] }, (await readDoc(vaultRoot, "a/b.md")).version);
-    expect((await read("a/b.md")).match(/Go/g)).toHaveLength(1);
-  });
 });
 
 describe("L-7～L-10 文章的新建、重命名、移动、删除", () => {
@@ -195,20 +195,19 @@ describe("L-7～L-10 文章的新建、重命名、移动、删除", () => {
     await expect(renameDoc(context, "a/x.md", "Index")).rejects.toThrow(/index 不能当文章名/);
   });
 
-  it("M-3 新建时标题、标签、私有、正文一次写好；private 为 false 时模板里的 draft 也去掉；改不了 front matter 时什么都不写（M5 核查）", async () => {
+  it("M-3 新建时标题、私有、正文一次写好；private 为 false 时模板里的 draft 也去掉；改不了 front matter 时什么都不写（M5 核查）", async () => {
     const { context, read, vaultRoot } = await setup({ "docs/a/_index.md": "---\ntitle: A\n---\n" });
     const withDraft = { ...context, settings: { ...context.settings, articleTemplate: '---\ntitle: "{{title}}"\ndraft: true\n---\n' } };
-    const created = await createDoc(withDraft, "a", "新的 想法/一", { title: "新的 想法/一", body: "正文\n", tags: ["想法", "想法"], private: false });
+    const created = await createDoc(withDraft, "a", "新的 想法/一", { title: "新的 想法/一", body: "正文\n", private: false });
     expect(created.path).toBe("a/新的-想法-一.md");
     const raw = await read(created.path);
     expect(raw).not.toContain("draft");
     expect(raw).toMatch(/title: "?新的 想法\/一"?/);
-    expect(raw.match(/想法$/gm)).toHaveLength(1);
     expect(raw.endsWith("---\n正文\n")).toBe(true);
     expect((await readDoc(vaultRoot, created.path)).version).toBe(created.version);
     // 模板写成一行的 {…}：改字段做不了，文件不建
     const inline = { ...context, settings: { ...context.settings, articleTemplate: "---\n{title: x}\n---\n" } };
-    await expect(createDoc(inline, "a", "半成品", { title: "半成品", tags: ["t"], private: false })).rejects.toThrow();
+    await expect(createDoc(inline, "a", "半成品", { title: "半成品", private: false })).rejects.toThrow();
     await expect(fs.stat(path.join(vaultRoot, "docs", "a", "半成品.md"))).rejects.toThrow();
     // 模板里没有 front matter：补上一段再写字段
     const bare = { ...context, settings: { ...context.settings, articleTemplate: "" } };
@@ -276,38 +275,5 @@ describe("L-11、L-12 目录", () => {
     expect(await read("a/_index.md")).toBe("---\ntitle: A\nspecial: true\nweight: 5\nbookFlatSection: true\n---\n正文\n");
     await setSectionProps(context, "b", { title: "乙", private: true });
     expect(await read("b/_index.md")).toBe('---\ntitle: "乙"\nweight: 1\ndraft: true\n---\n');
-  });
-});
-
-describe("E-10 插入图片", () => {
-  const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
-
-  it("E-10 存入仓库：<文章所在目录>/assets/<文件名>-<时间戳>.<扩展名>，返回相对路径", async () => {
-    const { context, read } = await setup({ "docs/a/b.md": "x" });
-    const { src } = await insertImage(context, "a/b.md", "截图.PNG", PNG, new Date(2026, 0, 2, 3, 4, 5, 6));
-    expect(src).toBe("assets/b-20260102030405006.png");
-    expect((await read("a/assets/b-20260102030405006.png")).length).toBeGreaterThan(0);
-  });
-
-  it("C-3 图片目录填 . 时和文章放在一起；内嵌时是 data: 地址；不支持的类型报错", async () => {
-    const { context } = await setup({ "docs/a/b.md": "x" });
-    context.settings.image = { policy: "repo", dir: ".", uploadCommand: "" };
-    expect((await insertImage(context, "a/b.md", "x.png", PNG, new Date(2026, 0, 1))).src).toBe("b-20260101000000000.png");
-    context.settings.image = { policy: "inline", dir: "assets", uploadCommand: "" };
-    expect((await insertImage(context, "a/b.md", "x.gif", PNG)).src).toBe("data:image/gif;base64,iVBORw==");
-    await expect(insertImage(context, "a/b.md", "x.exe", PNG)).rejects.toMatchObject({ code: "bad_request" });
-  });
-
-  it("C-3 上传命令：取输出里最后一行网址；命令找不到时报 command_not_found", async () => {
-    expect(lastUrl("Uploading...\nhttps://a.example/1.png\nhttps://cdn.example/2.png\n")).toBe("https://cdn.example/2.png");
-    expect(lastUrl("没有网址")).toBeNull();
-    const { context } = await setup({ "docs/a/b.md": "x" });
-    const script = path.join(await tempDir("upload"), "upload.mjs");
-    await fs.writeFile(script, 'console.log("上传中"); console.log("https://img.example/" + process.argv.at(-1).split(/[\\\\/]/).pop());');
-    context.settings.image = { policy: "command", dir: "assets", uploadCommand: `"${process.execPath}" "${script}"` };
-    const { src } = await insertImage(context, "a/b.md", "x.png", PNG);
-    expect(src).toMatch(/^https:\/\/img\.example\/image-\d+\.png$/);
-    context.settings.image.uploadCommand = "sololog-没有这个命令-xyz";
-    await expect(insertImage(context, "a/b.md", "x.png", PNG)).rejects.toMatchObject({ code: "command_not_found" });
   });
 });

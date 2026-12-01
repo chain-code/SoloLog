@@ -1,10 +1,14 @@
 import { cleanName } from "@sololog/core/contract";
 import { ElMessageBox } from "element-plus";
 
-/** 等对话框出现后把焦点放到「取消」上（U-4：危险操作默认焦点在取消） */
+/**
+ * 等对话框出现后把焦点放到「取消」上（U-4：危险操作默认焦点在取消）。
+ * 对话框自己的焦点陷阱稍后会把焦点放到整个框上：等它放进来了再挪到「取消」，不然会被它盖掉
+ */
 function focusCancel(attempt = 0): void {
-  const cancel = document.querySelector<HTMLButtonElement>(".el-message-box__btns .el-button:not(.el-button--danger)");
-  if (cancel) {
+  const box = document.querySelector<HTMLElement>(".el-message-box");
+  const cancel = box?.querySelector<HTMLButtonElement>(".el-message-box__btns .el-button:not(.el-button--danger)");
+  if (cancel && box?.contains(document.activeElement)) {
     cancel.focus();
   } else if (attempt < 20) {
     requestAnimationFrame(() => focusCancel(attempt + 1));
@@ -18,6 +22,8 @@ export async function confirmDanger(message: string, title: string, confirmText 
     confirmButtonText: confirmText,
     cancelButtonText: "取消",
     confirmButtonClass: "el-button--danger",
+    // 窄、居中、按钮竖排（element.css）
+    customClass: "mac-alert",
     autofocus: false,
   });
   focusCancel();

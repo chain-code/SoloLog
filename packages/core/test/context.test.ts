@@ -49,23 +49,21 @@ describe("core 的装配", () => {
     expect((await core.vault.tree()).map((node) => node.title)).toEqual(["丙"]);
   });
 
-  it("R-9 记下上次打开和最近打开，每个仓库各记各的", async () => {
+  it("R-9 记下上次打开的，每个仓库各记各的", async () => {
     const core = await newCore();
     const first = await makeVault();
     const second = await makeVault();
     await core.settings.save({ vaultPath: first });
-    expect(await core.state.get()).toEqual({ lastOpened: null, recent: [] });
+    expect(await core.state.get()).toEqual({ lastOpened: null });
     await core.state.opened("a.md");
     await core.state.opened("b.md");
-    await core.state.opened("a.md");
-    // 首页记成上次打开的（R-9），但不进最近打开（S-2）
+    expect(await core.state.get()).toEqual({ lastOpened: "b.md" });
+    // 首页也记成上次打开的
     await core.state.opened("");
-    expect(await core.state.get()).toMatchObject({ lastOpened: "", recent: ["a.md", "b.md"] });
-    await core.state.opened("a.md");
-    expect(await core.state.get()).toEqual({ lastOpened: "a.md", recent: ["a.md", "b.md"] });
+    expect(await core.state.get()).toEqual({ lastOpened: "" });
 
     await core.settings.save({ vaultPath: second });
-    expect(await core.state.get()).toEqual({ lastOpened: null, recent: [] });
+    expect(await core.state.get()).toEqual({ lastOpened: null });
   });
 
   it("R-2 资源经 core 解析，只认当前仓库", async () => {

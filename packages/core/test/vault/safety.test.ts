@@ -1,8 +1,7 @@
-import { promises as fs } from "node:fs";
+import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { defaultSettings } from "../../src/contract/settings.ts";
-import { insertImage } from "../../src/vault/assets.ts";
 import { localImageRefs } from "../../src/vault/docAssets.ts";
 import {
   createDoc,
@@ -15,7 +14,7 @@ import {
   trashDoc,
   type VaultContext,
 } from "../../src/vault/docs.ts";
-import { setSectionProps, trashSection } from "../../src/vault/sections.ts";
+import { renameSection, setSectionProps, trashSection } from "../../src/vault/sections.ts";
 import type { VaultWatcher } from "../../src/vault/watcher.ts";
 import { cleanupTempDirs, makeVault, tempDir, writeFiles } from "../helpers.ts";
 
@@ -51,7 +50,7 @@ async function linkDir(target: string, link: string): Promise<boolean> {
   }
 }
 
-describe("front matter 改属性：不会写坏文件（E-7～E-9）", () => {
+describe("front matter 改属性：不会写坏文件（E-7、E-8）", () => {
   it("E-8 空的 front matter（--- 紧挨着 ---）打开私有：读回来是私有，正文不变；再保存 draft 还在", async () => {
     const { context, read } = await setup({ "docs/a/b.md": "---\n---\n正文\n" });
     const before = await readDoc(context.vaultRoot, "a/b.md");
@@ -64,13 +63,13 @@ describe("front matter 改属性：不会写坏文件（E-7～E-9）", () => {
     expect(await read("a/b.md")).toBe("---\ndraft: true\n---\n改了正文\n");
   });
 
-  it("E-7 多行的摘要：文件还能解析，读回来就是填的摘要", async () => {
+  it("E-7 多行的文字（标题）：写成一行带转义的双引号字符串，文件还能解析，读回来就是填的", async () => {
     const { context } = await setup({ "docs/a/b.md": '---\r\ntitle: "甲"\r\nweight: 1\r\n---\r\n正文\r\n' });
     const before = await readDoc(context.vaultRoot, "a/b.md");
-    await setDocProps(context, "a/b.md", { description: "第一行摘要\n第二行摘要" }, before.version);
+    await setDocProps(context, "a/b.md", { title: "第一行\n第二行" }, before.version);
     const after = await readDoc(context.vaultRoot, "a/b.md");
     expect(after.frontMatterError).toBeUndefined();
-    expect(after.props.description).toBe("第一行摘要\n第二行摘要");
+    expect(after.props.title).toBe("第一行\n第二行");
     const raw = await fs.readFile(path.join(context.vaultRoot, "docs", "a", "b.md"), "utf8");
     expect(raw.replace(/\r\n/g, "")).not.toMatch(/\n/);
   });
@@ -182,6 +181,36 @@ describe("K-3 文章在外面被删了以后保存", () => {
   });
 });
 
+describe("L-8～L-11 在应用里移走、删掉的文章，晚到的保存不重新创建它", () => {
+  it("L-9 移动：原来的位置不会多出一份（私有的会变成公开的）；新位置照常保存", async () => {
+    const { context, docs } = await setup({ "docs/a/secret.md": "---\ntitle: 秘密\ndraft: true\n---\n正文\n", "docs/b/_index.md": "---\ntitle: B\n---\n" });
+    const opened = await readDoc(context.vaultRoot, "a/secret.md");
+    const moved = await moveDoc(context, "a/secret.md", "b");
+    await expect(saveDoc(context, "a/secret.md", "晚到的\n", opened.version)).rejects.toMatchObject({ code: "not_found" });
+    expect(existsSync(docs("a/secret.md"))).toBe(false);
+    const there = await readDoc(context.vaultRoot, moved.path);
+    await saveDoc(context, moved.path, "新正文\n", there.version);
+    // 移回来以后，原来的位置又能存了；再被外面删掉还是按最近读到的重新创建
+    await moveDoc(context, moved.path, "a");
+    const back = await readDoc(context.vaultRoot, "a/secret.md");
+    await fs.rm(docs("a/secret.md"));
+    expect((await saveDoc(context, "a/secret.md", "还在\n", back.version)).recreated).toBe(true);
+    expect((await readDoc(context.vaultRoot, "a/secret.md")).props.private).toBe(true);
+  });
+
+  it("L-10、L-11 删除文章、目录改名：里面的文章晚到的保存也不重新创建", async () => {
+    const { context, docs } = await setup({ "docs/a/one.md": "---\ntitle: 一\n---\n正文\n", "docs/b/two.md": "---\ntitle: 二\n---\n正文\n" });
+    const one = await readDoc(context.vaultRoot, "a/one.md");
+    await trashDoc(context, "a/one.md");
+    await expect(saveDoc(context, "a/one.md", "晚到的\n", one.version)).rejects.toMatchObject({ code: "not_found" });
+    expect(existsSync(docs("a/one.md"))).toBe(false);
+    const two = await readDoc(context.vaultRoot, "b/two.md");
+    await renameSection(context, "b", "c");
+    await expect(saveDoc(context, "b/two.md", "晚到的\n", two.version)).rejects.toThrow();
+    expect(existsSync(docs("b/two.md"))).toBe(false);
+  });
+});
+
 describe("同一篇文章的保存和改属性不会互相覆盖", () => {
   it("E-3、E-7 同时用同一个版本号保存和改属性：一个成功，另一个报 conflict，没有悄悄丢掉的", async () => {
     for (let round = 0; round < 10; round += 1) {
@@ -204,23 +233,6 @@ describe("同一篇文章的保存和改属性不会互相覆盖", () => {
 });
 
 describe("通用规则 4：链接不能把写入带到外面", () => {
-  it("E-10 图片目录是指到外面的链接时不写", async () => {
-    const outside = await tempDir("outside");
-    const { context, docs } = await setup({ "docs/a/b.md": "x" });
-    if (!(await linkDir(outside, docs("a/assets")))) return;
-    await expect(insertImage(context, "a/b.md", "x.png", PNG)).rejects.toMatchObject({ code: "bad_request" });
-    expect(await fs.readdir(outside)).toEqual([]);
-  });
-
-  it("E-10 图片目录有好几级、其中一级是指到外面的链接：不写，外面也不会多出空目录", async () => {
-    const outside = await tempDir("outside");
-    const { context, docs } = await setup({ "docs/a/b.md": "x" });
-    if (!(await linkDir(outside, docs("a/assets")))) return;
-    context.settings = { ...context.settings, image: { ...context.settings.image, dir: "assets/sub" } };
-    await expect(insertImage(context, "a/b.md", "x.png", PNG)).rejects.toMatchObject({ code: "bad_request" });
-    expect(await fs.readdir(outside)).toEqual([]);
-  });
-
   it("L-9 搬图片时两头的真实位置都要在 docs/ 里：源或目标的图片目录是指到外面的链接时不搬", async () => {
     const outsideFrom = await tempDir("outside-from");
     const outsideTo = await tempDir("outside-to");
@@ -264,36 +276,6 @@ describe("通用规则 4：链接不能把写入带到外面", () => {
 });
 
 describe("别的情况", () => {
-  it("E-10 图片文件名按通用规则 5 整理：文章名里的空格不会让正文里的地址失效", async () => {
-    const { context } = await setup({ "docs/a/agent skills.md": "x" });
-    const { src } = await insertImage(context, "a/agent skills.md", "x.png", PNG, new Date(2026, 0, 2, 3, 4, 5, 6));
-    expect(src).toBe("assets/agent-skills-20260102030405006.png");
-  });
-
-  it("E-10 文章名里有 # % ( ) 时图片文件名里换成 -（正文地址不会断）；图片目录的名字有空格时报错", async () => {
-    const { context } = await setup({ "docs/a/C# 入门 (100%).md": "x" });
-    const { src } = await insertImage(context, "a/C# 入门 (100%).md", "x.png", PNG, new Date(2026, 0, 2, 3, 4, 5, 6));
-    expect(src).toBe("assets/C-入门-100-20260102030405006.png");
-    context.settings = { ...context.settings, image: { ...context.settings.image, dir: "my images" } };
-    await expect(insertImage(context, "a/C# 入门 (100%).md", "x.png", PNG)).rejects.toMatchObject({ code: "bad_request" });
-  });
-
-  it("E-10 同一毫秒插了好几张图：依次加 -2、-3，都能插进去；每张都告诉监听，不会收回别的那张的记号", async () => {
-    const { context, watcher } = await setup({ "docs/a/b.md": "x" });
-    const now = new Date(2026, 0, 2, 3, 4, 5, 6);
-    const results = await Promise.all([1, 2, 3].map(() => insertImage(context, "a/b.md", "x.png", PNG, now)));
-    expect(results.map((result) => result.src).sort()).toEqual([
-      "assets/b-20260102030405006-2.png",
-      "assets/b-20260102030405006-3.png",
-      "assets/b-20260102030405006.png",
-    ]);
-    expect(watcher.noteWrite).toHaveBeenCalledTimes(3);
-    expect(new Set(watcher.noteWrite.mock.calls.map((call) => path.basename(String(call[0]))))).toEqual(
-      new Set(["b-20260102030405006.png", "b-20260102030405006-2.png", "b-20260102030405006-3.png"]),
-    );
-    expect(watcher.forget).not.toHaveBeenCalled();
-  });
-
   it("不是 UTF-8 的文件不改，免得写坏", async () => {
     const utf16 = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("---\ntitle: x\n---\n", "utf16le")]);
     const { context, docs } = await setup({ "docs/a/b.md": utf16 });

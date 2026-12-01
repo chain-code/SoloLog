@@ -1,6 +1,8 @@
+import { EventEmitter } from "node:events";
 import path from "node:path";
 import { createCore, errorMessage, resolveDataDir, WorkerIndex, withExtraPaths } from "@sololog/core";
 import { AiService } from "@sololog/core/ai";
+import { ImageService } from "@sololog/core/images";
 import { app, type BrowserWindow, dialog } from "electron";
 import fixPath from "fix-path";
 import createIndexWorker from "./indexWorker.ts?nodeWorker";
@@ -11,7 +13,7 @@ import { createPlatform, secretCipher, trashItem } from "./platform.ts";
 import { handleAppProtocol, redirectDevVaultRequests, registerAppScheme } from "./protocol.ts";
 import { appRouter } from "./router.ts";
 import { APP_ENTRY, isTrustedUrl } from "./trust.ts";
-import { createMainWindow, restrictPermissions } from "./window.ts";
+import { createMainWindow, forceLightAppearance, restrictPermissions } from "./window.ts";
 
 /** 开发模式（npm run dev）或直接用 electron 运行构建产物（端到端测试）时为真 */
 const isDev = !app.isPackaged;
@@ -20,16 +22,16 @@ const QUIT_DEADLINE_MS = 30_000;
 /** electron-vite dev 设置的界面开发服务器地址；安装版不认它，免得环境变量把窗口指到别处（第 9 节） */
 const devRendererUrl = isDev ? process.env.ELECTRON_RENDERER_URL : undefined;
 /**
- * Anthropic 的地址（docs/architecture.md 7.1、第 9 节）：官方地址。只有开发、端到端测试（没打包）认项目自己的
- * SOLOLOG_ANTHROPIC_BASE_URL，指到测试里起的本地假服务
+ * 测试用的假 AI 工具（docs/architecture.md 7.1、第 9 节）：只有没打包时认 SOLOLOG_AI_TOOL_PATH，三个工具的命令都换成它
+ * （端到端测试指到假脚本）；安装版不认，免得 AI 工具被指到别处
  */
-const anthropicBaseUrl = (isDev && process.env.SOLOLOG_ANTHROPIC_BASE_URL) || "https://api.anthropic.com";
-
-// 不认 Anthropic SDK 自己的这几个环境变量（X-5、X-6），开发模式也一样：用 Claude Code 的人常在用户环境变量里把
-// ANTHROPIC_BASE_URL 设成中转或代理，应用的密钥和知识库内容不能跟着发过去
-for (const name of ["ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS", "ANTHROPIC_LOG"]) {
-  delete process.env[name];
-}
+const aiToolPath = (isDev && process.env.SOLOLOG_AI_TOOL_PATH) || undefined;
+/**
+ * 测试用的图床（docs/architecture.md 3.7、第 9 节）：只有没打包时认 SOLOLOG_OSS_ENDPOINT（请求都发到端到端测试里起的假 OSS 服务）、
+ * SOLOLOG_PICGO_CONFIG（从 PicGo 导入时读的配置文件）；安装版不认，免得图床被指到别处
+ */
+const ossEndpoint = (isDev && process.env.SOLOLOG_OSS_ENDPOINT) || undefined;
+const picgoFile = (isDev && process.env.SOLOLOG_PICGO_CONFIG) || undefined;
 
 // 这几步都要在 app ready 之前做
 registerAppScheme();
@@ -61,10 +63,12 @@ async function start(): Promise<void> {
     platform: { trash: trashItem },
     // 全文索引在 worker 线程里建、搜（docs/architecture.md 6.2 节）
     searchIndex: (onProgress) => new WorkerIndex(() => createIndexWorker({ workerData: { dataDir } }), onProgress),
-    // 密钥用系统的加密（X-5，docs/architecture.md 7.6 节）：只有主进程能解开
+    // 密钥用系统的加密（X-5，docs/architecture.md 3.7 节）：只有主进程能解开
     cipher: secretCipher,
-    // 应用内的 AI（第 7 节）：只有应用注入，MCP 里没有；总是显式给地址
-    ai: (deps) => new AiService({ ...deps, anthropicBaseUrl }),
+    // 应用内的 AI（第 7 节）：只有应用注入，MCP 里没有
+    ai: (deps) => new AiService({ ...deps, ...(aiToolPath ? { toolPath: aiToolPath } : {}) }),
+    // 图床（3.7 节）：同样只有应用注入
+    images: (deps) => new ImageService({ ...deps, ...(ossEndpoint ? { endpoint: ossEndpoint } : {}), ...(picgoFile ? { picgoFile } : {}) }),
   });
   // 退出前取消运行中的任务（结束它们拉起的命令）、停掉文件监听，收尾完了再退。
   // 拦下 will-quit 之后再调 app.quit() 不会再退出，所以收尾后用 app.exit()。收尾最多等 30 秒：写 .git/index 的步骤
@@ -91,8 +95,9 @@ async function start(): Promise<void> {
     redirectDevVaultRequests(devRendererUrl);
   }
   restrictPermissions();
-  installMenu(isDev);
-  const platform = createPlatform({ dataDir, isDev, getWindow: () => mainWindow });
+  forceLightAppearance();
+  const platform = createPlatform({ dataDir, isDev, events: new EventEmitter(), getWindow: () => mainWindow });
+  installMenu(isDev, (id) => platform.events.emit("command", id));
   registerIpc({ router: appRouter, context: { core, platform }, isTrusted, logger });
 
   const openWindow = async () => {

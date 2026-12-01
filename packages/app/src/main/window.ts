@@ -1,4 +1,4 @@
-import { BrowserWindow, type BrowserWindowConstructorOptions, dialog, nativeTheme, session, shell } from "electron";
+import { app, BrowserWindow, type BrowserWindowConstructorOptions, nativeTheme, session, shell } from "electron";
 import windowStateKeeper from "electron-window-state";
 import { isAllowedExternalUrl } from "./externalUrl.ts";
 
@@ -9,40 +9,35 @@ export interface MainWindowOptions {
   preload: string;
 }
 
-/** 通用规则 3 的提示文字 */
-const DISCARD_MESSAGE = "当前有未保存修改，继续将丢失这些修改。是否继续？";
-
 /** D-2：第一次打开的大小、最小大小 */
 export const DEFAULT_SIZE = { width: 1440, height: 920 };
 export const MIN_SIZE = { width: 800, height: 560 };
 /** 工具栏的高度（px），和界面 tokens.css 的 --toolbar-height 一致；窗口按钮按它对齐 */
 export const TOOLBAR_HEIGHT = 52;
 
-/** Windows 的窗口按钮画在工具栏右端，颜色随系统的浅色、深色 */
-function titleBarOverlay(): Electron.TitleBarOverlay {
-  return {
-    color: "#00000000",
-    symbolColor: nativeTheme.shouldUseDarkColors ? "#f5f5f7" : "#1d1d1f",
-    height: TOOLBAR_HEIGHT,
-  };
-}
-
-/** 标题栏和工具栏合一（docs/architecture.md 1.7 节） */
+/** 标题栏和工具栏合一（docs/architecture.md 1.7 节）；只有浅色，颜色固定，不跟随系统（U-1） */
 export function windowChrome(platform: NodeJS.Platform = process.platform): BrowserWindowConstructorOptions {
   if (platform === "darwin") {
+    // 左边栏是系统的毛玻璃：不设 backgroundColor，设了页面就不透明了
     return {
       titleBarStyle: "hiddenInset",
-      trafficLightPosition: { x: 18, y: 18 },
+      trafficLightPosition: { x: 20, y: 18 },
       vibrancy: "sidebar",
-      visualEffectState: "followWindow",
-      backgroundColor: "#00000000",
     };
   }
   return {
     titleBarStyle: "hidden",
-    titleBarOverlay: titleBarOverlay(),
-    backgroundColor: nativeTheme.shouldUseDarkColors ? "#1e1e1e" : "#ffffff",
+    // Windows 的窗口按钮画在工具栏右端
+    titleBarOverlay: { color: "#00000000", symbolColor: "#000000", height: TOOLBAR_HEIGHT },
+    backgroundColor: "#ffffff",
   };
+}
+
+/** 界面只有浅色（U-1）：macOS 的毛玻璃、系统菜单也固定成浅色，不然系统是深色时左边栏是深的、字看不清 */
+export function forceLightAppearance(): void {
+  if (process.platform === "darwin") {
+    nativeTheme.themeSource = "light";
+  }
 }
 
 /** 权限请求只允许剪贴板写入（docs/architecture.md 第 9 节） */
@@ -88,31 +83,26 @@ export async function createMainWindow(options: MainWindowOptions): Promise<Brow
   state.manage(window);
   window.once("ready-to-show", () => window.show());
 
-  // E-4：有未保存的修改时关窗口、退出应用，先问。界面在 beforeunload 里同步地判断有没有未保存的修改、拦下关闭，
-  // 这里接着问；选「放弃修改」就不理会它的拦截，照常关（Electron 文档里的 will-prevent-unload 做法）
-  window.webContents.on("will-prevent-unload", (event) => {
-    const choice = dialog.showMessageBoxSync(window, {
-      type: "warning",
-      message: DISCARD_MESSAGE,
-      buttons: ["取消", "放弃修改"],
-      defaultId: 0,
-      cancelId: 0,
-      noLink: true,
-    });
-    if (choice === 1) {
-      event.preventDefault();
+  // E-4 关窗口、退出应用（docs/architecture.md 第 9 节）：界面在 beforeunload 里拦下还没存好的关闭，存好（或在应用内问过）
+  // 再自己 window.close()。will-prevent-unload 里不调 preventDefault：关闭照样被拦下，也不弹系统对话框。
+  // 退出应用（macOS 的 Command+Q）被拦下时退出就停了：before-quit 里记下要退出，被拦下的窗口关掉以后接着退出。
+  // 没被拦下的退出照常进行，不再多调一次；别的平台关掉最后一个窗口本来就退出（index.ts 的 window-all-closed）
+  let quitting = false;
+  let resumeQuit = false;
+  const markQuitting = () => {
+    quitting = true;
+  };
+  app.on("before-quit", markQuitting);
+  window.webContents.on("will-prevent-unload", () => {
+    resumeQuit = quitting;
+    quitting = false;
+  });
+  window.on("closed", () => {
+    app.off("before-quit", markQuitting);
+    if (resumeQuit && process.platform === "darwin") {
+      app.quit();
     }
   });
-
-  if (process.platform !== "darwin") {
-    const updateOverlay = () => {
-      if (!window.isDestroyed()) {
-        window.setTitleBarOverlay(titleBarOverlay());
-      }
-    };
-    nativeTheme.on("updated", updateOverlay);
-    window.on("closed", () => nativeTheme.off("updated", updateOverlay));
-  }
 
   const contents = window.webContents;
   // 第 9 节：界面是单页的，导航一律阻止（换文章只改地址里 # 后面的部分，不算导航）；外链交给系统浏览器

@@ -5,26 +5,23 @@ import { api } from "../api/index.ts";
 
 /** 每个任务最多留的日志行数，和主进程一样（J-3） */
 const MAX_LOG_LINES = 600;
-/** 最多留的任务数，和主进程一样（J-6）；运行中的不删 */
-const MAX_JOBS = 30;
 
-/** J-5 顶栏的任务状态 */
+/** J-5 工具栏的任务状态 */
 export interface JobIndicator {
   text: string;
-  tone: "idle" | "running" | "error";
+  tone: "running" | "error";
   /** 点它打开哪个任务的面板 */
-  jobId: string | null;
+  jobId: string;
 }
 
 /**
- * 任务（J-1～J-6）：主进程推来的状态（jobs.onState）和日志（jobs.onLog）都收在这里；
- * 任务面板、顶栏的状态、最近的任务都从这里读。
+ * 任务（J-1～J-5）：主进程推来的状态（jobs.onState）和日志（jobs.onLog）都收在这里；
+ * 任务面板、工具栏的状态都从这里读。和主进程一样，每种只留最近一次。
  */
 export const useJobsStore = defineStore("jobs", () => {
   const jobs = ref<Record<string, Job>>({});
   /** 打开着的任务面板：哪一种任务、显示哪一个（null 是还没跑过） */
   const panel = ref<{ kind: JobKind; jobId: string | null } | null>(null);
-  const recentOpen = ref(false);
 
   /** 新的在前 */
   const all = computed(() => Object.values(jobs.value).sort((a, b) => b.startedAt - a.startedAt));
@@ -33,8 +30,8 @@ export const useJobsStore = defineStore("jobs", () => {
     return all.value.find((job) => job.kind === kind) ?? null;
   }
 
-  /** J-5：一个任务在跑显示「上传中」这样；几个一起跑显示「处理中」；最近一次失败（含冲突）显示「异常」 */
-  const indicator = computed<JobIndicator>(() => {
+  /** J-5：一个任务在跑显示「上传中」这样；几个一起跑显示「处理中」；最近一次失败（含冲突）显示「异常」；都不是就不显示 */
+  const indicator = computed<JobIndicator | null>(() => {
     const running = all.value.filter((job) => job.status === "running");
     const [first] = running;
     if (first) {
@@ -44,25 +41,21 @@ export const useJobsStore = defineStore("jobs", () => {
     if (latest && (latest.status === "failed" || latest.status === "conflict")) {
       return { text: "异常", tone: "error", jobId: latest.id };
     }
-    return { text: "空闲", tone: "idle", jobId: null };
+    return null;
   });
 
   function applyState(state: JobState): void {
     const existing = jobs.value[state.id];
     jobs.value[state.id] = { ...state, logs: existing?.logs ?? [] };
     if (!existing) {
-      prune();
+      prune(state);
     }
   }
 
-  /** 超过 30 个时丢掉最早的、不在运行的（正打开着面板的那个留着） */
-  function prune(): void {
-    const list = Object.values(jobs.value).sort((a, b) => a.startedAt - b.startedAt);
-    for (const job of list) {
-      if (Object.keys(jobs.value).length <= MAX_JOBS) {
-        return;
-      }
-      if (job.status !== "running" && job.id !== panel.value?.jobId) {
+  /** 来了一个新任务：同一种里更早的、已经结束的丢掉（J-5 每种只留最近一次） */
+  function prune(latest: JobState): void {
+    for (const job of Object.values(jobs.value)) {
+      if (job.kind === latest.kind && job.id !== latest.id && job.startedAt <= latest.startedAt && job.status !== "running") {
         delete jobs.value[job.id];
       }
     }
@@ -91,15 +84,15 @@ export const useJobsStore = defineStore("jobs", () => {
         jobs.value[id] = full;
       }
     } catch {
-      // 任务已经被清掉了（只留 30 个）
+      // 任务已经被清掉了（每种只留最近一次）
     }
   }
 
-  /** 应用启动时：订阅推送，再取一次最近的任务（重新加载界面后接着显示） */
+  /** 应用启动时：订阅推送，再取一次每种最近的任务（重新加载界面后接着显示） */
   function connect(): () => void {
     const states = api.jobs.onState.subscribe(undefined, { onData: (state) => applyState(state as JobState) });
     const logs = api.jobs.onLog.subscribe(undefined, { onData: (event) => applyLog(event as JobLogEvent) });
-    void api.jobs.list.query().then(
+    void api.jobs.last.query().then(
       (list) => list.forEach((state) => applyState(state)),
       () => undefined,
     );
@@ -139,5 +132,5 @@ export const useJobsStore = defineStore("jobs", () => {
     await api.jobs.cancel.mutate({ id });
   }
 
-  return { jobs, all, panel, recentOpen, indicator, latestOf, connect, refresh, openPanel, openJob, start, cancel };
+  return { jobs, panel, indicator, connect, refresh, openPanel, openJob, start, cancel };
 });

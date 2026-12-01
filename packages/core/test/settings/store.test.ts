@@ -19,13 +19,26 @@ describe("设置文件", () => {
     const dir = await tempDir("settings");
     await fs.writeFile(
       path.join(dir, "settings.json"),
-      JSON.stringify({ vaultPath: "D:/vault", vaultName: 42, image: { policy: "bogus", dir: "img" }, extra: 1 }),
+      JSON.stringify({ vaultPath: "D:/vault", vaultName: 42, imageHost: { bucket: "pics", region: 1, provider: "qiniu" }, extra: 1 }),
     );
     const value = (await SettingsStore.load(dir, silentLogger)).value;
     expect(value.vaultPath).toBe("D:/vault");
     expect(value.vaultName).toBe("Soulmate");
-    expect(value.image).toEqual({ policy: "repo", dir: "img", uploadCommand: "" });
+    expect(value.imageHost).toEqual({ provider: "aliyun-oss", accessKeyId: "", bucket: "pics", region: "oss-cn-hangzhou", path: "", domain: "" });
     expect(value).not.toHaveProperty("extra");
+  });
+
+  it("C-3 以前插图片的设置（image：策略、图片目录、上传命令）读到就丢掉，下次保存时不再写", async () => {
+    const dir = await tempDir("settings");
+    const old = { vaultPath: "D:/vault", image: { policy: "command", dir: "assets", uploadCommand: "picgo upload" } };
+    await fs.writeFile(path.join(dir, "settings.json"), JSON.stringify(old));
+    const store = await SettingsStore.load(dir, silentLogger);
+    expect(store.value).not.toHaveProperty("image");
+    expect(store.value.imageHost).toEqual(defaultSettings().imageHost);
+    await store.update({ vaultName: "我的知识库" });
+    const saved = JSON.parse(await fs.readFile(path.join(dir, "settings.json"), "utf8")) as Record<string, unknown>;
+    expect(saved).not.toHaveProperty("image");
+    expect(saved).toMatchObject({ vaultPath: "D:/vault", vaultName: "我的知识库", imageHost: { provider: "aliyun-oss", region: "oss-cn-hangzhou" } });
   });
 
   it("设置文件坏了：另存一份，这次用默认值", async () => {

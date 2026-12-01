@@ -1,6 +1,8 @@
+import { spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   cleanLine,
@@ -188,6 +190,31 @@ describe("拉起命令（docs/architecture.md 5.2 节）", () => {
       const output = await runStreaming(node, ["bin/hello.mjs"], { cwd: dir });
       expect(output.stdout).toBe("你好");
       await expect(runStreaming("./bin/没有这个程序.exe", [], { cwd: dir })).rejects.toMatchObject({ code: "command_not_found" });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform !== "win32")("P-7、A-1 Windows：不拉起应用当前目录里的同名程序，只认 PATH 里的目录", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "sololog-cwd-"));
+    const onPath = path.join(dir, "在 PATH 里");
+    try {
+      await mkdir(onPath);
+      await writeFile(path.join(dir, "sololog-probe.cmd"), "@echo off\r\n");
+      const module = pathToFileURL(path.resolve(import.meta.dirname, "..", "..", "src", "jobs", "process.ts")).href;
+      const resolve = (extra: string) => {
+        const script = `import { resolveProgram } from ${JSON.stringify(module)}; console.log(String(await resolveProgram("sololog-probe")));`;
+        const env = { ...process.env, PATH: `${process.env.PATH ?? ""};${extra}` };
+        const result = spawnSync(node, ["--input-type=module", "-e", script], { cwd: dir, env, encoding: "utf8" });
+        return result.stdout.trim();
+      };
+      // 从放着同名程序的目录启动：不认；PATH 里写的「.」也不认
+      expect(resolve("")).toBe("null");
+      expect(resolve(".")).toBe("null");
+      // PATH 里的目录（带引号、末尾带斜杠也行）照常找到，不会先找到当前目录那个
+      await writeFile(path.join(onPath, "sololog-probe.cmd"), "@echo off\r\n");
+      expect(resolve(onPath).toLowerCase()).toBe(path.join(onPath, "sololog-probe.cmd").toLowerCase());
+      expect(resolve(`"${onPath}\\"`).toLowerCase()).toBe(path.join(onPath, "sololog-probe.cmd").toLowerCase());
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

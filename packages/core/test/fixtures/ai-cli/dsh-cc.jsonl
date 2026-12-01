@@ -1,0 +1,6 @@
+{"type":"session","sessionId":"session-f0528c37-4c1e-45c8-91d4-ebe1b158bac0","cwd":"C:\\Users\\tianzhiwei\\AppData\\Local\\Temp\\claude\\30d1a3fb1daaeab1\\452894fe-bd31-4e4b-89a3-d62819f71f14\\scratchpad\\cli\\empty"}
+{"type":"status","phase":"turn_start","turn":1}
+{"type":"status","phase":"step_start","turn":1,"step":1}
+{"type":"status","phase":"step_end","turn":1,"step":1}
+{"type":"status","phase":"turn_end","turn":1,"reason":{"kind":"error","error":{"message":"no adapter registered for provider \"claude-code\"","code":"NO_ADAPTER"}}}
+{"type":"final","sessionId":"session-f0528c37-4c1e-45c8-91d4-ebe1b158bac0","reason":{"kind":"error","error":{"message":"no adapter registered for provider \"claude-code\"","code":"NO_ADAPTER"}},"text":""}

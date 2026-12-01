@@ -1,56 +1,83 @@
-import { useLocalStorage } from "@vueuse/core";
+import { useLocalStorage, useTimeoutFn } from "@vueuse/core";
 import { defineStore } from "pinia";
 import { ref } from "vue";
 
 export interface UiMessage {
   tone: "success" | "error";
   text: string;
-  /** 消息后面带的一个操作，比如快速记录后的「打开」（S-6） */
+  /** 消息后面带的一个操作，比如存为文章后的「打开」（A-6）、保存失败的「重试」（E-3） */
   action?: { label: string; run: () => void };
 }
+
+/** 设置窗口的分类（C-*）：内容仓库、写作、图床、AI、MCP 服务 */
+export type SettingsPage = "vault" | "writing" | "image" | "ai" | "mcp";
 
 /** 窄窗口时浮出来的是哪一侧的边栏（U-5） */
 export type Overlay = "sidebar" | "inspector" | null;
 
-/** 右边栏的页签（U-1）：大纲、属性、链接、AI 助手（A-2） */
-export type InspectorTab = "outline" | "properties" | "links" | "assistant";
+/** 右边栏的页签（U-1）：大纲、属性、AI 助手（A-2） */
+export type InspectorTab = "outline" | "properties" | "assistant";
 
-/** 阅读、编辑模式（E-1），默认阅读 */
-export type Mode = "read" | "edit";
+/** 成功的消息停多久（U-3）；失败的一直留着 */
+export const MESSAGE_MS = 4000;
 
-/** 消息提示（U-3）、对话框、左右边栏的开关（U-1、U-5） */
+/** 消息提示（U-3）、对话框、左右边栏的开关和宽窄（U-1、U-5） */
 export const useUiStore = defineStore("ui", () => {
   const message = ref<UiMessage | null>(null);
   const settingsOpen = ref(false);
+  /** 设置窗口打开时在哪一页；还没配图床、AI 出错时「打开设置」直接到那一页（E-10、A-2） */
+  const settingsPage = ref<SettingsPage>("vault");
   /** 正在保存设置：这时不能重新加载（K-5） */
   const settingsSaving = ref(false);
   /** 左、右边栏展开着没有；记在本机，重启后还是这样（U-1） */
   const sidebarVisible = useLocalStorage("sololog.sidebarVisible", true);
   const inspectorVisible = useLocalStorage("sololog.inspectorVisible", true);
+  /** 拖出来的宽度（px）；实际用多宽由外壳按窗口的宽度算（shell/layout.ts） */
+  const sidebarWidth = useLocalStorage("sololog.sidebarWidth", 260);
+  const inspectorWidth = useLocalStorage("sololog.inspectorWidth", 280);
   const overlay = ref<Overlay>(null);
-  const mode = ref<Mode>("read");
-  /** 每次切回阅读模式加一：结构操作的窗口（移动到…、目录属性）看到它变了就关掉（E-1） */
-  const editDialogsEpoch = ref(0);
   /** 右边栏选中的页签；这个页签现在没有（首页没有大纲）时显示第一个 */
   const inspectorTab = ref<InspectorTab>("outline");
 
+  const messageTimer = useTimeoutFn(
+    () => {
+      message.value = null;
+    },
+    MESSAGE_MS,
+    { immediate: false },
+  );
+
+  function show(tone: UiMessage["tone"], text: string, action?: UiMessage["action"]): void {
+    message.value = action ? { tone, text, action } : { tone, text };
+    // 成功的自己收起；换成失败的时，前一条的计时也停掉
+    if (tone === "success") {
+      messageTimer.start();
+    } else {
+      messageTimer.stop();
+    }
+  }
+
+  function openSettings(page: SettingsPage): void {
+    settingsPage.value = page;
+    settingsOpen.value = true;
+  }
+
   return {
-    mode,
     message,
     settingsOpen,
+    settingsPage,
+    openSettings,
     settingsSaving,
     sidebarVisible,
     inspectorVisible,
+    sidebarWidth,
+    inspectorWidth,
     overlay,
-    editDialogsEpoch,
     inspectorTab,
-    success: (text: string, action?: UiMessage["action"]) => {
-      message.value = action ? { tone: "success", text, action } : { tone: "success", text };
-    },
-    error: (text: string) => {
-      message.value = { tone: "error", text };
-    },
+    success: (text: string, action?: UiMessage["action"]) => show("success", text, action),
+    error: (text: string, action?: UiMessage["action"]) => show("error", text, action),
     clearMessage: () => {
+      messageTimer.stop();
       message.value = null;
     },
     closeOverlay: () => {

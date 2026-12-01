@@ -72,9 +72,14 @@ describe("front matter 字段", () => {
     expect(readDocProps({}).private).toBe(false);
   });
 
-  it("属性：标签可以是列表或单个，排序只认整数", () => {
-    expect(readDocProps({ tags: "go" }).tags).toEqual(["go"]);
-    expect(readDocProps({ tags: ["a", " ", 3] }).tags).toEqual(["a", "3"]);
+  it("E-7 属性只有标题、排序、私有（目录页另有默认展开、折叠）；排序只认整数；date、description、tags 不读", () => {
+    expect(readDocProps({ title: "甲", weight: 2, tags: ["go"], date: "2026-01-01", description: "摘要" })).toEqual({
+      title: "甲",
+      weight: 2,
+      private: false,
+      flat: false,
+      collapse: false,
+    });
     expect(readDocProps({ weight: 1.5 }).weight).toBeUndefined();
     expect(readDocProps({ title: "  " }).title).toBeUndefined();
   });

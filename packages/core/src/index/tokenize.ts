@@ -197,11 +197,6 @@ export function queryWords(text: string): QueryWord[] {
   return words;
 }
 
-/** 查询里的全部词（快速打开、判断查询是不是空的用） */
-export function tokenizeQuery(text: string): string[] {
-  return [...new Set(queryWords(text).flatMap((word) => word.terms))];
-}
-
 /**
  * 问答检索的切词（A-2，docs/architecture.md 6.5 节）：问句是一整句话，ICU 切出的单个汉字多半是「的、是、了」这类虚词。
  * 搜索框那样把单字并到相邻的词上（「的共识」要求原文有「的共」）会漏掉相关的片段，所以这里丢掉单个汉字，

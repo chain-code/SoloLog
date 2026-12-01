@@ -34,7 +34,7 @@ describe("E-7、L-12 只改 front matter 里的一个字段", () => {
     expect(editFrontMatterInner(removed, { draft: true }, "\n")).toBe(`${removed}\ndraft: true`);
   });
 
-  it("E-9 标签：块列表按原来的缩进改；没有标签时删掉字段；新加时用块列表", () => {
+  it("E-7 列表的值（比如文件里的 tags）：块列表按原来的缩进改；空列表删掉字段；新加时用块列表", () => {
     expect(editFrontMatterInner(SAMPLE, { tags: ["Go", "调度"] }, "\n")).toBe(SAMPLE.replace("  - 并发", "  - 调度"));
     expect(editFrontMatterInner(SAMPLE, { tags: [] }, "\n")).toBe(SAMPLE.replace("tags:\n  - Go\n  - 并发\n", ""));
     expect(editFrontMatterInner("title: a", { tags: ["x", "y"] }, "\n")).toBe("title: a\ntags:\n  - x\n  - y");
@@ -74,7 +74,7 @@ describe("E-7、L-12 只改 front matter 里的一个字段", () => {
     expect(replaced).toBe('description: "甲\\n乙"\nweight: 1');
   });
 
-  it("E-9 流式列表里的标签按 YAML 的规则加引号（逗号、方括号、花括号）", () => {
+  it("E-7 流式列表里的值按 YAML 的规则加引号（逗号、方括号、花括号）", () => {
     const next = editFrontMatterInner("tags: [a]", { tags: ["a", "Go,Rust", "x[1]", "a{b}", "中文"] }, "\n");
     expect(next).toBe('tags: [a, "Go,Rust", "x[1]", "a{b}", 中文]');
     expect(reparsed(next)).toEqual({ tags: ["a", "Go,Rust", "x[1]", "a{b}", "中文"] });

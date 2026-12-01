@@ -14,7 +14,7 @@ describe("读文章", () => {
     expect(doc.body.trim()).toBe("首页正文");
   });
 
-  it("R-1 正文不含 front matter，带属性和版本号", async () => {
+  it("R-1 正文不含 front matter，带属性和版本号；E-7 文件里的 date、tags 不读", async () => {
     const vault = await makeVault({
       "docs/go/a.md": "---\ntitle: Go 基础\nweight: 2\ndate: 2021-04-07 16:58:12\ntags: [go]\n---\n\n# 第一章\n",
     });
@@ -23,9 +23,9 @@ describe("读文章", () => {
       path: "go/a.md",
       kind: "article",
       title: "Go 基础",
-      props: { title: "Go 基础", weight: 2, date: "2021-04-07 16:58:12", tags: ["go"], private: false },
       body: "\n# 第一章\n",
     });
+    expect(doc.props).toEqual({ title: "Go 基础", weight: 2, private: false, flat: false, collapse: false });
     expect(doc.version).toMatch(/^[0-9a-f]{16}$/);
   });
 

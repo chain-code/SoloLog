@@ -3,17 +3,17 @@ import type { Node as PMNode } from "@tiptap/pm/model";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import { headingDomId } from "../../stores/outline.ts";
+import { COLUMNS_PLUGIN_KEY, columnsPlugin } from "./columnsPlugin.ts";
+import { LINK_PLUGIN_KEY, linkPlugin } from "./linkPlugin.ts";
 
 /**
- * 装在 Marko 2.0 的编辑器（Tiptap）上的插件，补上界面要、Marko 不给的两样（docs/architecture.md 11.4 节）：
+ * 装在 Marko 2.0 的编辑器（Tiptap）上的插件，补上界面要、Marko 不给的（docs/architecture.md 11.4 节）：标题的 id（这里），
+ * 链接的单击（linkPlugin.ts），分列（columnsPlugin.ts）。
  *
- * 1. 标题的 id（R-3 点大纲滚过去、随滚动高亮，R-9 带锚点打开，S-1 搜索结果滚到小节）。Marko 的标题渲染成没有 id 的
- *    <h2> 这样；大纲的 id 由 Marko 按 Typora 的规则算好（outlineChange），第 n 个大纲项就是文档里的第 n 个标题节点
- *    （同 Marko 自己的 jumpToAnchor：按文档顺序数，进引用、列表这些容器，不进文本块）。用节点装饰加属性，不直接改它管的
- *    DOM；id 加前缀（headingDomId），免得和界面里别的元素重名。
- * 2. 本文锚点的链接（`#标题`）：Ctrl（macOS ⌘）+单击时交给界面——平滑滚到标题、地址里记下锚点（R-5）。Marko 自己处理这种
- *    链接（光标移到标题，不交给宿主），所以插件放在最前面（ProseMirror 按插件的顺序问 handleClick），在它之前拦下。
- *    别的链接不管，照常由 Marko 交给 host.openLink。
+ * 标题的 id（R-3 点大纲滚过去、随滚动高亮，R-9 带锚点打开，S-1 搜索结果滚到小节）：Marko 的标题渲染成没有 id 的
+ * <h2> 这样；大纲的 id 由 Marko 按 Typora 的规则算好（outlineChange），第 n 个大纲项就是文档里的第 n 个标题节点
+ * （同 Marko 自己的 jumpToAnchor：按文档顺序数，进引用、列表这些容器，不进文本块）。用节点装饰加属性，不直接改它管的
+ * DOM；id 加前缀（headingDomId），免得和界面里别的元素重名。
  */
 const KEY = new PluginKey<DecorationSet>("sololog-reader");
 
@@ -41,7 +41,8 @@ export function headingDecorations(doc: PMNode, ids: readonly string[]): Decorat
   return DecorationSet.create(doc, list);
 }
 
-export function installReaderPlugin(editor: Editor, options: { openAnchor(href: string): void }): ReaderPlugin {
+/** 都放在最前面：ProseMirror 按插件的顺序问 handleClick，要在 Marko 自己的规则之前 */
+export function installReaderPlugin(editor: Editor, options: { openLink(href: string): void }): ReaderPlugin {
   let ids: readonly string[] = [];
   const plugin = new Plugin<DecorationSet>({
     key: KEY,
@@ -52,22 +53,11 @@ export function installReaderPlugin(editor: Editor, options: { openAnchor(href: 
     },
     props: {
       decorations: (state) => KEY.getState(state),
-      handleClick(_view, _pos, event) {
-        // 同 Marko 打开链接的规则：按住 Ctrl 或 ⌘ 单击
-        if (!(event.ctrlKey || event.metaKey)) {
-          return false;
-        }
-        const target = event.target instanceof Element ? event.target : null;
-        const href = target?.closest("a.md-link[href]")?.getAttribute("href") ?? "";
-        if (!href.startsWith("#")) {
-          return false;
-        }
-        options.openAnchor(href);
-        return true;
-      },
     },
   });
-  editor.registerPlugin(plugin, (added, plugins) => [added, ...plugins]);
+  for (const item of [plugin, columnsPlugin(), linkPlugin({ open: options.openLink })]) {
+    editor.registerPlugin(item, (added, plugins) => [added, ...plugins]);
+  }
   return {
     setHeadingIds(next) {
       if (next.length === ids.length && next.every((id, index) => id === ids[index])) {
@@ -80,7 +70,7 @@ export function installReaderPlugin(editor: Editor, options: { openAnchor(href: 
     },
     dispose() {
       if (!editor.isDestroyed) {
-        editor.unregisterPlugin(KEY);
+        editor.unregisterPlugin([KEY, COLUMNS_PLUGIN_KEY, LINK_PLUGIN_KEY]);
       }
     },
   };

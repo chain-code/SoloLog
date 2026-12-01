@@ -6,7 +6,7 @@ import { computed } from "vue";
 
 /**
  * 差异视图：把 unified diff（git diff 的输出，或 textPatch 生成的补丁）交给 diff2html 画成表格。
- * 保存冲突（E-6）、未上传的改动（P-3）、AI 写作辅助（A-7）都用它。颜色跟随系统的浅色、深色。
+ * 保存冲突（E-6）、未上传的改动（P-3）都用它。只有浅色（U-1）。
  * 给了 labels（两段文字的名字）时不显示 diff2html 的文件头，在上面写明「−」「＋」各是哪一边。
  * 正文是 Markdown，一段就是一行：长行折行显示，不横向滚动。
  */
@@ -20,7 +20,7 @@ const rendered = computed(() =>
     outputFormat: props.layout,
     drawFileList: false,
     matching: "lines",
-    colorScheme: ColorSchemeType.AUTO,
+    colorScheme: ColorSchemeType.LIGHT,
   }),
 );
 </script>
@@ -48,28 +48,32 @@ const rendered = computed(() =>
 }
 
 .diff-labels {
-  display: flex;
-  gap: 16px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
   margin: 0 0 6px;
-  color: var(--text-secondary);
 }
 
 .diff-labels .old {
-  color: var(--danger);
+  color: var(--danger-text);
 }
 
 .diff-labels .new {
-  color: var(--success);
+  color: var(--success-text);
+}
+
+.has-labels :deep(.d2h-file-header) {
+  display: none;
 }
 
 .diff-view :deep(.d2h-file-wrapper) {
   margin-bottom: 0;
   border-color: var(--separator);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-group);
 }
 
-.has-labels :deep(.d2h-file-header) {
-  display: none;
+/* 内容都折行，用不着横向滚动条（diff2html 并排时总是留着） */
+.diff-view :deep(.d2h-file-side-diff) {
+  overflow-x: auto;
 }
 
 /* 前缀（+ -）和内容排在一行；只有内容保留空白、折行（diff2html 的模板里标签之间有换行和缩进，不能整行 pre-wrap） */

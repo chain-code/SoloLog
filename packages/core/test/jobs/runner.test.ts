@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { AppError } from "../../src/contract/errors.ts";
 import type { JobLogEvent, JobState } from "../../src/contract/jobs.ts";
-import { type JobContext, type JobOutcome, JobRunner, MAX_JOBS, MAX_LOG_LINES, repoResource } from "../../src/jobs/runner.ts";
+import { type JobContext, type JobOutcome, JobRunner, MAX_LOG_LINES, repoResource } from "../../src/jobs/runner.ts";
 
 function setup() {
   const states: JobState[] = [];
@@ -36,7 +36,7 @@ const spec = (run: (context: JobContext) => Promise<JobOutcome>, resources = ["r
   run,
 });
 
-describe("任务运行器（J-1～J-6，docs/architecture.md 5.1 节）", () => {
+describe("任务运行器（J-1～J-5，docs/architecture.md 5.1 节）", () => {
   it("J-1 阶段、结果、消息依次推给界面；成功时记一行成功日志", async () => {
     const { runner, states } = setup();
     const started = runner.start(
@@ -89,7 +89,7 @@ describe("任务运行器（J-1～J-6，docs/architecture.md 5.1 节）", () => 
     const first = runner.start(spec(async () => (await gate.promise, { status: "success", message: "ok" }), ["repo:a", "repo:b"]));
     let busy: unknown;
     try {
-      runner.start({ ...spec(async () => ({ status: "success", message: "ok" }), ["repo:b"]), kind: "backup" });
+      runner.start({ ...spec(async () => ({ status: "success", message: "ok" }), ["repo:b"]), kind: "publish" });
     } catch (error) {
       busy = error;
     }
@@ -200,20 +200,22 @@ describe("任务运行器（J-1～J-6，docs/architecture.md 5.1 节）", () => 
     expect(job.logs[0]?.text).toBe("行 52");
   });
 
-  it("J-6 只留最近 30 个任务，运行中的不删；新的在前", async () => {
+  it("J-5 每种只留最近一次：同一种里更早的、已经结束的删掉，运行中的不删", async () => {
     const { runner } = setup();
     const gate = deferred();
     const running = runner.start(spec(async () => (await gate.promise, { status: "success", message: "ok" }), ["repo:long"]));
-    for (let index = 0; index < MAX_JOBS + 5; index += 1) {
-      const started = runner.start(spec(async () => ({ status: "success", message: `第 ${index} 个` }), [`repo:${index}`]));
-      await finished(runner, started.id);
-    }
-    const list = runner.list();
-    expect(list).toHaveLength(MAX_JOBS);
-    expect(list.some((job) => job.id === running.id)).toBe(true);
-    expect(list[0]?.startedAt).toBeGreaterThanOrEqual(list.at(-1)?.startedAt ?? 0);
+    const first = runner.start(spec(async () => ({ status: "failed", message: "第一次" }), ["repo:x"]));
+    await finished(runner, first.id);
+    const publish = runner.start({ ...spec(async () => ({ status: "success", message: "发布" }), ["repo:p"]), kind: "publish" });
+    await finished(runner, publish.id);
+    expect(runner.last().map((job) => job.id).sort()).toEqual([first.id, publish.id].sort());
+    const second = runner.start(spec(async () => ({ status: "success", message: "第二次" }), ["repo:x"]));
+    await finished(runner, second.id);
+    expect(runner.last().map((job) => job.id).sort()).toEqual([second.id, publish.id].sort());
+    expect(() => runner.get(first.id)).toThrow(expect.objectContaining({ code: "not_found" }));
+    // 更早开始、还在跑的那个上传留着，跑完照样能取到
     gate.resolve();
-    await finished(runner, running.id);
+    expect((await finished(runner, running.id)).status).toBe("success");
   });
 
   it("没有的任务报 not_found", () => {

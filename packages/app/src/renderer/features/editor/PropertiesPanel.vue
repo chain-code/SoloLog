@@ -1,18 +1,8 @@
 <script setup lang="ts">
 import type { DocProps, DocPropsPatch } from "@sololog/core/contract";
-import {
-  ElAlert,
-  ElButton,
-  ElDatePicker,
-  ElForm,
-  ElFormItem,
-  ElInput,
-  ElInputNumber,
-  ElOption,
-  ElSelect,
-  ElSwitch,
-} from "element-plus";
-import { computed, onMounted, reactive, ref, watch } from "vue";
+import { ElAlert, ElButton, ElForm, ElFormItem, ElInput, ElInputNumber, ElSwitch } from "element-plus";
+import { Sparkles } from "lucide-vue-next";
+import { computed, reactive, ref, watch } from "vue";
 import { api, messageOf } from "../../api/index.ts";
 import { useDocStore } from "../../stores/doc.ts";
 import { useUiStore } from "../../stores/ui.ts";
@@ -20,7 +10,7 @@ import { useVaultStore } from "../../stores/vault.ts";
 import { availability, runCommand } from "../../shell/commands.ts";
 
 /**
- * 文章属性（E-7～E-9）：改一项就立即写文件，只改 front matter 里这一个字段，正文的未保存修改不受影响。
+ * 文章属性（E-7、E-8）：标题、排序、私有。改一项就立即写文件，只改 front matter 里这一个字段，正文的未保存修改不受影响。
  * 目录页显示目录属性（L-12）：标题、排序、默认展开、默认折叠、私有。首页没有属性（E-12）。
  */
 const docs = useDocStore();
@@ -30,14 +20,10 @@ const ui = useUiStore();
 const isSection = computed(() => docs.doc?.kind === "section");
 const broken = computed(() => docs.doc?.frontMatterError);
 const busy = ref(false);
-const knownTags = ref<string[]>([]);
 
 const form = reactive({
   title: "",
   weight: undefined as number | undefined,
-  date: "",
-  description: "",
-  tags: [] as string[],
   private: false,
   flat: false,
   collapse: false,
@@ -47,23 +33,13 @@ function fill(): void {
   const props = docs.doc?.props;
   form.title = props?.title ?? "";
   form.weight = props?.weight;
-  form.date = props?.date ?? "";
-  form.description = props?.description ?? "";
-  form.tags = [...(props?.tags ?? [])];
   form.private = props?.private ?? false;
   form.flat = props?.flat ?? false;
   form.collapse = props?.collapse ?? false;
 }
 
-watch(() => [docs.doc?.path, docs.doc?.version], fill, { immediate: true });
-
-onMounted(async () => {
-  try {
-    knownTags.value = await api.vault.tags.query();
-  } catch {
-    knownTags.value = [];
-  }
-});
+// 换了文章、属性变了（改了属性、外部改动重新载入）才重新填；正文自动保存只换版本号，不动正在填的输入框（E-7：两边互不覆盖）
+watch([() => docs.doc?.path, () => docs.doc?.props], fill, { immediate: true });
 
 /** 目录页的路径 a/b/_index.md → 目录 a/b */
 function sectionOf(path: string): string {
@@ -125,23 +101,7 @@ function onWeight(value: number | undefined | null): void {
   void update({ weight }, { weight: weight ?? undefined });
 }
 
-function onDate(value: string | null): void {
-  void update({ date: value || null }, { date: value || undefined });
-}
-
-function onDescription(): void {
-  const description = form.description.trim();
-  if (description !== (docs.doc?.props.description ?? "")) {
-    void update({ description: description || null }, { description: description || undefined });
-  }
-}
-
-function onTags(value: string[]): void {
-  const tags = [...new Set(value.map((tag) => tag.trim()).filter(Boolean))];
-  void update({ tags }, { tags });
-}
-
-/** A-5：「AI 建议…」能不能用、不能用的原因（A-9：私有文章而设置里不让 AI 读时不能用），和命令面板里的一样 */
+/** A-5：「AI 建议…」能不能用、不能用的原因，和命令面板里的一样 */
 const organizeState = computed(() => availability("ai.organize"));
 </script>
 
@@ -155,131 +115,112 @@ const organizeState = computed(() => availability("ai.organize"));
       show-icon
     />
     <ElForm
-      label-position="top"
+      label-position="left"
       :disabled="Boolean(broken) || busy"
-      size="small"
       @submit.prevent
     >
-      <ElFormItem label="标题">
-        <ElInput
-          v-model="form.title"
-          :placeholder="docs.doc?.title"
-          @change="onTitle"
-        />
-      </ElFormItem>
-      <ElFormItem label="排序（weight，小的在前）">
-        <ElInputNumber
-          v-model="form.weight"
-          :step="1"
-          controls-position="right"
-          @change="onWeight"
-        />
-      </ElFormItem>
-      <template v-if="!isSection">
-        <ElFormItem label="日期">
-          <ElDatePicker
-            v-model="form.date"
-            type="datetime"
-            value-format="YYYY-MM-DD HH:mm:ss"
-            format="YYYY-MM-DD HH:mm:ss"
-            placeholder="没有日期"
-            @change="onDate"
-          />
-        </ElFormItem>
-        <ElFormItem label="摘要">
+      <div class="form-title">
+        {{ isSection ? "目录" : "文章" }}
+      </div>
+      <div class="form-group">
+        <ElFormItem label="标题">
           <ElInput
-            v-model="form.description"
-            type="textarea"
-            :autosize="{ minRows: 2, maxRows: 6 }"
-            @change="onDescription"
+            v-model="form.title"
+            :placeholder="docs.doc?.title"
+            @change="onTitle"
           />
         </ElFormItem>
-        <ElFormItem label="标签">
-          <ElSelect
-            v-model="form.tags"
-            multiple
-            filterable
-            allow-create
-            default-first-option
-            :reserve-keyword="false"
-            placeholder="输入后回车添加"
-            @change="onTags"
-          >
-            <ElOption
-              v-for="tag in knownTags"
-              :key="tag"
-              :label="tag"
-              :value="tag"
+        <ElFormItem>
+          <template #label>
+            排序<small>weight，小的在前</small>
+          </template>
+          <ElInputNumber
+            v-model="form.weight"
+            :step="1"
+            controls-position="right"
+            @change="onWeight"
+          />
+        </ElFormItem>
+        <template v-if="isSection">
+          <ElFormItem>
+            <template #label>
+              默认展开<small>bookFlatSection</small>
+            </template>
+            <ElSwitch
+              v-model="form.flat"
+              @change="(value) => update({ flat: Boolean(value) }, { flat: Boolean(value) })"
             />
-          </ElSelect>
-        </ElFormItem>
-      </template>
-      <template v-else>
-        <ElFormItem label="默认展开（bookFlatSection）">
+          </ElFormItem>
+          <ElFormItem>
+            <template #label>
+              默认折叠<small>bookCollapseSection</small>
+            </template>
+            <ElSwitch
+              v-model="form.collapse"
+              @change="(value) => update({ collapse: Boolean(value) }, { collapse: Boolean(value) })"
+            />
+          </ElFormItem>
+        </template>
+      </div>
+      <div class="form-title">
+        发布
+      </div>
+      <div class="form-group">
+        <ElFormItem>
+          <template #label>
+            私有<small>{{ isSection ? "目录页不发布；目录里的文章要各自设为私有" : "不发布到博客" }}</small>
+          </template>
           <ElSwitch
-            v-model="form.flat"
-            @change="(value) => update({ flat: Boolean(value) }, { flat: Boolean(value) })"
+            v-model="form.private"
+            @change="(value) => update({ private: Boolean(value) }, { private: Boolean(value) })"
           />
         </ElFormItem>
-        <ElFormItem label="默认折叠（bookCollapseSection）">
-          <ElSwitch
-            v-model="form.collapse"
-            @change="(value) => update({ collapse: Boolean(value) }, { collapse: Boolean(value) })"
-          />
-        </ElFormItem>
-      </template>
-      <ElFormItem :label="isSection ? '私有（目录页不发布；目录里的文章要各自设为私有）' : '私有（不发布到博客）'">
-        <ElSwitch
-          v-model="form.private"
-          @change="(value) => update({ private: Boolean(value) }, { private: Boolean(value) })"
-        />
-      </ElFormItem>
+      </div>
     </ElForm>
-    <!-- A-5：AI 建议标题、标签、摘要和目录 -->
+    <!-- A-5：AI 建议标题和目录 -->
     <div
       v-if="!isSection"
       class="ai-suggest"
     >
       <ElButton
-        size="small"
         :disabled="Boolean(broken) || busy || organizeState !== true"
         :title="organizeState === true ? undefined : organizeState"
         @click="runCommand('ai.organize')"
       >
+        <Sparkles class="icon" />
         AI 建议…
       </ElButton>
-      <span class="hint">建议标题、标签、摘要和目录，逐项勾选后应用</span>
+      <span class="hint">建议标题和目录，逐项勾选后应用</span>
     </div>
   </div>
 </template>
 
 <style scoped>
-.properties {
-  padding: 4px 8px 16px;
+.properties > .el-alert {
+  margin-bottom: 12px;
+}
+
+/* 右边栏窄：输入框不占满 */
+.properties :deep(.el-input:not(.el-input-number .el-input)) {
+  max-width: 180px;
 }
 
 .ai-suggest {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
-  padding-top: 8px;
-  border-top: 1px solid var(--separator);
+  gap: 5px;
+  margin-top: 14px;
+}
+
+.ai-suggest .icon {
+  width: 14px;
+  height: 14px;
+  margin-right: 5px;
 }
 
 .ai-suggest .hint {
-  color: var(--text-tertiary);
-  font-size: var(--font-size-tiny);
-}
-
-.properties :deep(.el-form-item__label) {
   color: var(--text-secondary);
   font-size: var(--font-size-tiny);
-}
-
-.properties :deep(.el-input-number),
-.properties :deep(.el-date-editor),
-.properties :deep(.el-select) {
-  width: 100%;
+  text-align: center;
 }
 </style>

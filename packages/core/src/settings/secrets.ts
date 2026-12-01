@@ -1,6 +1,5 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import { SECRET_NAMES, type SecretName } from "../contract/ai.ts";
 import { AppError } from "../contract/errors.ts";
 import type { Logger } from "../logger.ts";
 import { silentLogger } from "../logger.ts";
@@ -19,16 +18,19 @@ export interface SecretCipher {
 
 const FILE_NAME = "secrets.json";
 
+/** 现在只有一个密钥：图床的 AccessKey Secret（X-5、C-3）；这是它在 secrets.json 里的名字 */
+export const IMAGE_HOST_SECRET = "imageHost.accessKeySecret";
+
 /**
- * 密钥（A-1、X-5，docs/architecture.md 7.6 节）：加密后转 base64 存在 <数据目录>/secrets.json。
- * 界面只拿到「填没填」；明文只在主进程里解出来交给 AI 的请求，不进日志。
+ * 密钥（X-5，docs/architecture.md 3.7 节）：加密后转 base64 存在 <数据目录>/secrets.json，按名字存取。
+ * 界面只拿到「填没填」；明文只在主进程里解出来，不进日志。
  */
 export class SecretStore {
   readonly #file: string;
   readonly #cipher: SecretCipher | undefined;
   readonly #logger: Logger;
   /** 解不开、已经记过日志的密文（状态常被查：同一个值只记一次） */
-  readonly #warned = new Map<SecretName, string>();
+  readonly #warned = new Map<string, string>();
   /** 写入排队：同时改两个密钥时后一次在前一次写完之后再读、再写 */
   #queue: Promise<unknown> = Promise.resolve();
 
@@ -64,14 +66,8 @@ export class SecretStore {
     return next;
   }
 
-  /** 各密钥能不能用：没填、解不开（换了电脑、钥匙串变了）都算没填，界面提示重新填（docs/architecture.md 7.6 节） */
-  async status(): Promise<Record<SecretName, boolean>> {
-    const entries = await Promise.all(SECRET_NAMES.map(async (name) => [name, (await this.get(name)) !== null] as const));
-    return Object.fromEntries(entries) as Record<SecretName, boolean>;
-  }
-
-  /** 解出明文；没填、解不开（换了电脑、钥匙串变了）时是 null */
-  async get(name: SecretName): Promise<string | null> {
+  /** 解出明文；没填、解不开（换了电脑、钥匙串变了）时是 null，界面提示重新填 */
+  async get(name: string): Promise<string | null> {
     const encoded = (await this.#read())[name];
     if (!encoded || !this.#cipher?.available()) {
       return null;
@@ -87,7 +83,7 @@ export class SecretStore {
     }
   }
 
-  async set(name: SecretName, value: string): Promise<void> {
+  async set(name: string, value: string): Promise<void> {
     const plain = value.trim();
     if (!plain) {
       throw new AppError("bad_request", "密钥不能为空");
@@ -103,7 +99,18 @@ export class SecretStore {
     });
   }
 
-  async clear(name: SecretName): Promise<void> {
+  /** 清掉不认识的：以前的版本存过的 AI、向量服务的密钥，现在没有地方用、界面上也清不掉 */
+  async prune(known: readonly string[]): Promise<void> {
+    await this.#serialize(async () => {
+      const stored = await this.#read();
+      const kept = Object.fromEntries(Object.entries(stored).filter(([name]) => known.includes(name)));
+      if (Object.keys(kept).length < Object.keys(stored).length) {
+        await writeFileAtomic(this.#file, `${JSON.stringify(kept, null, 2)}\n`);
+      }
+    });
+  }
+
+  async clear(name: string): Promise<void> {
     await this.#serialize(async () => {
       const stored = await this.#read();
       if (!(name in stored)) {

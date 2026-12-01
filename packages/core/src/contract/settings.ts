@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { AI_TOOLS } from "./ai.ts";
 import type { VaultStatus } from "./vault.ts";
 
 /** 新建文章的模板（C-2），和旧版的一样。 */
@@ -16,25 +17,24 @@ export const DEFAULT_ARTICLE_TEMPLATE = [
   "",
 ].join("\n");
 
-const imageSchema = z.object({
-  policy: z.enum(["repo", "command", "inline"]).catch("repo"),
-  dir: z.string().catch("assets"),
-  uploadCommand: z.string().catch(""),
+/** 图床的服务商（C-3）：现在只有阿里云 OSS */
+export const IMAGE_PROVIDERS = ["aliyun-oss"] as const;
+/** 地域的默认值（C-3） */
+export const DEFAULT_OSS_REGION = "oss-cn-hangzhou";
+
+/** 图床（C-3，docs/architecture.md 2.4 节）；AccessKey Secret 不在这里，在 secrets.json（X-5） */
+const imageHostSchema = z.object({
+  provider: z.enum(IMAGE_PROVIDERS).catch("aliyun-oss"),
+  accessKeyId: z.string().catch(""),
+  bucket: z.string().catch(""),
+  region: z.string().catch(DEFAULT_OSS_REGION),
+  path: z.string().catch(""),
+  domain: z.string().catch(""),
 });
 
-/** AI 的默认设置（A-1）：对话模型、向量模型；接口地址默认是 MongoDB Atlas 的（Atlas 建的密钥），Voyage 控制台建的用 https://api.voyageai.com/v1 */
-export const DEFAULT_AI_SETTINGS = {
-  model: "claude-opus-5-5",
-  embedModel: "voyage-4-large",
-  embedBaseUrl: "https://ai.mongodb.com/v1",
-  excludePrivate: false,
-} as const;
-
+/** AI（A-1）：用哪个命令行工具；以前的 model 这类项读到就丢掉 */
 const aiSchema = z.object({
-  model: z.string().catch(DEFAULT_AI_SETTINGS.model),
-  embedModel: z.string().catch(DEFAULT_AI_SETTINGS.embedModel),
-  embedBaseUrl: z.string().catch(DEFAULT_AI_SETTINGS.embedBaseUrl),
-  excludePrivate: z.boolean().catch(DEFAULT_AI_SETTINGS.excludePrivate),
+  tool: z.enum(AI_TOOLS).catch("claude"),
 });
 
 /**
@@ -46,10 +46,9 @@ export const settingsSchema = z.object({
   vaultPath: z.string().catch(""),
   deployRepoPath: z.string().catch(""),
   hugoProjectPath: z.string().catch(""),
-  backupRootPath: z.string().catch(""),
   buildCommand: z.string().catch("hugo"),
   articleTemplate: z.string().catch(DEFAULT_ARTICLE_TEMPLATE),
-  image: imageSchema.catch(() => imageSchema.parse({})),
+  imageHost: imageHostSchema.catch(() => imageHostSchema.parse({})),
   inboxDir: z.string().catch("收集箱"),
   vaultName: z.string().catch("Soulmate"),
   ai: aiSchema.catch(() => aiSchema.parse({})),
@@ -57,6 +56,20 @@ export const settingsSchema = z.object({
 });
 
 export type Settings = z.output<typeof settingsSchema>;
+/** 图床的设置（C-3）：设置窗口的表单、「测试」「从 PicGo 导入」都用这个样子，不含密钥 */
+export type ImageHost = Settings["imageHost"];
+
+/** 图床的「测试」（C-3）：能用，或者失败的原因 */
+export interface ImageTestResult {
+  ok: boolean;
+  message: string;
+}
+
+/** 图床的密钥（C-3、X-5）：界面只知道填没填；这台电脑上不能存时给出原因 */
+export interface SecretStatus {
+  filled: boolean;
+  unavailable: string | null;
+}
 
 export function defaultSettings(): Settings {
   return settingsSchema.parse({});

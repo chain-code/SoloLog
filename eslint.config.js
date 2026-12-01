@@ -14,6 +14,7 @@ export default [
       "**/out/**",
       "**/dist/**",
       "**/release/**",
+      "安装包/**",
       "**/test-results/**",
       "**/playwright-report/**",
     ],

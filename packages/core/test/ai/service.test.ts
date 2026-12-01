@@ -1,35 +1,31 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import type { AiStreamEvent, AiStreamResult } from "../../src/contract/ai.ts";
-import { defaultSettings, type Settings } from "../../src/contract/settings.ts";
 import { AiService } from "../../src/ai/service.ts";
+import type { AiStreamEvent, AiStreamResult, AiTool } from "../../src/contract/ai.ts";
+import { defaultSettings, type Settings } from "../../src/contract/settings.ts";
 import { SearchService } from "../../src/index/service.ts";
-import { VectorStore } from "../../src/index/vectors.ts";
 import { silentLogger } from "../../src/logger.ts";
-import { type SecretCipher, SecretStore } from "../../src/settings/secrets.ts";
-import { vaultId } from "../../src/settings/state.ts";
 import { createDoc, readDoc, type VaultContext } from "../../src/vault/docs.ts";
 import { buildTree } from "../../src/vault/tree.ts";
-import {
-  claudeEvents,
-  claudeJson,
-  type FakeRequest,
-  fakeFetch,
-  fakeVector,
-  jsonResponse,
-  type ScriptedAnswer,
-  sseResponse,
-  voyageResponse,
-} from "../fixtures/fake-ai.ts";
-import { cleanupTempDirs, makeVault, tempDir } from "../helpers.ts";
-import { runJob } from "../jobRun.ts";
+import { cleanupTempDirs, fakeAiTool, makeVault, tempDir } from "../helpers.ts";
 
-/** 每个测试建的服务：先关掉（等后台补向量写完），再删临时目录 */
+/**
+ * 应用内的 AI（docs/architecture.md 第 7 节）：AI 工具是假的（test/fixtures/fake-ai-cli.mjs，按参数假装是三个工具之一），
+ * 它记下每次拉起的参数和提示词（FAKE_AI_LOG），怎么回由 FAKE_AI_SCRIPT 指的文件定。不调真工具。
+ */
 const services: AiService[] = [];
+const saved = { script: process.env.FAKE_AI_SCRIPT, log: process.env.FAKE_AI_LOG };
 
 afterEach(async () => {
   await Promise.all(services.splice(0).map((service) => service.close()));
+  for (const [key, value] of [
+    ["FAKE_AI_SCRIPT", saved.script],
+    ["FAKE_AI_LOG", saved.log],
+  ] as const) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
   await cleanupTempDirs();
 });
 
@@ -41,50 +37,36 @@ const FILES: Record<string, string> = {
   "docs/go/goroutine.md": "---\ntitle: Go 并发\ntags: [Go]\n---\n\ngoroutine 由调度器调度。\n",
 };
 
-const fakeCipher: SecretCipher = {
-  available: () => true,
-  encrypt: (plain) => new TextEncoder().encode(`enc:${plain}`),
-  decrypt: (bytes) => new TextDecoder().decode(bytes).slice(4),
-};
+interface Call {
+  tool: AiTool;
+  search: boolean;
+  args: string[];
+  prompt: string;
+}
 
-type Handler = (request: FakeRequest) => Response | Promise<Response>;
+type Reply = Record<string, unknown>;
 
-async function setup(
-  options: {
-    files?: Record<string, string>;
-    ai?: Partial<Settings["ai"]>;
-    voyage?: boolean;
-    handler?: Handler;
-    /** 换掉索引的状态（测索引还没建好时提问） */
-    indexStatus?: { ready: boolean; done: number; total: number };
-  } = {},
-) {
-  const vault = await makeVault(options.files ?? FILES);
+async function setup(options: { tool?: AiTool; toolPath?: string; indexStatus?: { ready: boolean; done: number; total: number } } = {}) {
+  const vault = await makeVault(FILES);
   const dataDir = await tempDir("data");
-  const settings: Settings = { ...defaultSettings(), vaultPath: vault, ai: { ...defaultSettings().ai, ...options.ai } };
+  const dir = await tempDir("fake-ai");
+  const scriptFile = path.join(dir, "script.json");
+  const logFile = path.join(dir, "calls.jsonl");
+  process.env.FAKE_AI_SCRIPT = scriptFile;
+  process.env.FAKE_AI_LOG = logFile;
+  const settings: Settings = { ...defaultSettings(), vaultPath: vault, ai: { tool: options.tool ?? "claude" } };
   const index = new SearchService({ dataDir, writeCache: false });
   await index.open(vault);
-  const secrets = new SecretStore(dataDir, fakeCipher);
-  await secrets.set("anthropic", "sk-test");
-  if (options.voyage) {
-    await secrets.set("voyage", "pa-test");
-  }
   const events: AiStreamEvent[] = [];
-  let handler: Handler = options.handler ?? (() => sseResponse(claudeEvents({ texts: ["没有设置回答"] })));
-  const fake = fakeFetch((request) => handler(request));
   const context: VaultContext = { vaultRoot: vault, settings, watcher: null, platform: {} };
   const service = new AiService({
     dataDir,
     logger: silentLogger,
     settings: () => settings,
-    secrets,
     vaultRoot: () => fs.realpath(vault),
     index: options.indexStatus
       ? {
           retrieve: (query: string, limit?: number) => index.retrieve(query, limit),
-          chunks: (ids: string[]) => index.chunks(ids),
-          search: (query: string, limit?: number) => index.search(query, limit),
-          tags: (tagOptions?: { excludePrivate?: boolean }) => index.tags(tagOptions),
           status: async () => ({ ready: false, done: 0, total: 0, ...options.indexStatus }),
         }
       : index,
@@ -93,13 +75,12 @@ async function setup(
     tree: (root) => buildTree(path.join(root, "docs"), { logger: silentLogger }),
     createNote: (root, section, name, content) => createDoc({ ...context, vaultRoot: root }, section ?? "收集箱", name, content),
     emit: (event) => events.push(event),
-    fetch: fake.fetch,
-    embedDelayMs: 50,
+    toolPath: options.toolPath ?? (await fakeAiTool()),
   });
   services.push(service);
   /** 等某个流的结束事件（done 或 error） */
   const finished = async (streamId: string): Promise<AiStreamEvent> => {
-    for (let tries = 0; tries < 400; tries += 1) {
+    for (let tries = 0; tries < 1000; tries += 1) {
       const end = events.find((event) => event.streamId === streamId && event.type !== "delta");
       if (end) {
         return end;
@@ -108,10 +89,15 @@ async function setup(
     }
     throw new Error("流一直没结束");
   };
-  const setHandler = (next: Handler) => {
-    handler = next;
-  };
-  return { service, events, fake, finished, setHandler, settings, vault, dataDir, index };
+  /** 假工具接下来怎么回 */
+  const reply = (...replies: Reply[]) => fs.writeFile(scriptFile, JSON.stringify({ replies }));
+  /** 假工具被拉起了哪几次 */
+  const calls = async (): Promise<Call[]> =>
+    (await fs.readFile(logFile, "utf8").catch(() => ""))
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as Call);
+  return { service, events, finished, reply, calls, settings, vault, dataDir };
 }
 
 function askResult(event: AiStreamEvent): Extract<AiStreamResult, { kind: "ask" }> {
@@ -121,179 +107,163 @@ function askResult(event: AiStreamEvent): Extract<AiStreamResult, { kind: "ask" 
   return event.result;
 }
 
-/** 请求里的 document 块的标题 */
-function documentTitles(request: FakeRequest | undefined): string[] {
-  const body = request?.body as { messages: Array<{ content: Array<{ type: string; title?: string }> | string }> } | undefined;
-  const last = body?.messages.at(-1)?.content;
-  return Array.isArray(last) ? last.filter((block) => block.type === "document").map((block) => block.title ?? "") : [];
-}
+const deltas = (events: AiStreamEvent[], streamId: string) =>
+  events
+    .filter((event) => event.streamId === streamId && event.type === "delta")
+    .map((event) => (event.type === "delta" ? event.text : ""))
+    .join("");
 
 describe("问答（A-2、A-3，docs/architecture.md 7.2 节）", () => {
-  it("A-2 整个知识库：检索到的片段作为开了引用的 document，问题在最后；流式推文字；完成时这一轮带出处、用量；对话存下来", async () => {
-    const answer: ScriptedAnswer = {
-      thinking: true,
-      texts: ["PBFT ", { text: "能容忍三分之一的恶意节点。", citations: [{ document_index: 0, cited_text: "PBFT 能容忍三分之一的恶意节点" }] }],
-    };
-    const { service, events, fake, finished, dataDir } = await setup({ handler: () => sseResponse(claudeEvents(answer)) });
-    const { streamId, conversationId } = await service.ask({ question: "拜占庭容错的共识算法是怎么回事？", scope: "vault" });
+  it("A-2 整个知识库：检索到的片段编号放进提示词，问题在最后；流式推文字；完成时这一轮带出处、用量、工具；对话存下来", async () => {
+    const { service, events, finished, reply, calls, dataDir } = await setup();
+    await reply({ text: "PBFT 能容忍三分之一的恶意节点[1]。比特币用工作量证明[2]。", pieces: 4 });
+    const { streamId, conversationId } = await service.ask({ question: "拜占庭容错的共识算法是怎么回事？", scope: "vault", mode: "ask" });
     const turn = askResult(await finished(streamId)).turn;
-    expect(events.filter((event) => event.type === "delta").map((event) => (event.type === "delta" ? event.text : "")).join("")).toBe(
-      "PBFT 能容忍三分之一的恶意节点。",
-    );
-    const body = fake.requests[0]?.body as Record<string, unknown> & { messages: Array<{ role: string; content: Array<Record<string, unknown>> }> };
-    expect(body).toMatchObject({
-      model: "claude-opus-5-5",
-      max_tokens: 64_000,
-      output_config: { effort: "medium" },
-      cache_control: { type: "ephemeral" },
-      fallbacks: "default",
-    });
-    expect(body).not.toHaveProperty("thinking");
-    expect(fake.requests[0]?.headers.get("anthropic-beta")).toContain("server-side-fallback-2026-07-01");
-    expect(String(body.system)).toContain("个人知识库");
-    const content = body.messages[0]?.content ?? [];
-    expect(content[0]).toMatchObject({ type: "document", title: "共识算法 › 拜占庭容错", citations: { enabled: true }, source: { type: "text", media_type: "text/plain" } });
-    expect(content.at(-1)).toEqual({ type: "text", text: "拜占庭容错的共识算法是怎么回事？" });
-    expect(turn).toMatchObject({ question: "拜占庭容错的共识算法是怎么回事？", scope: "vault", stopped: false, model: "claude-opus-5-5" });
-    expect(turn.contextCount).toBeGreaterThan(0);
-    expect(turn.answer).toEqual([
-      { text: "PBFT ", cites: [] },
-      { text: "能容忍三分之一的恶意节点。", cites: [1] },
-    ]);
-    expect(turn.sources).toEqual([
-      { n: 1, path: "chain/consensus.md", title: "共识算法", heading: "拜占庭容错", headingNo: 1, private: false, quotes: ["PBFT 能容忍三分之一的恶意节点"] },
-    ]);
-    expect(turn.usage).toEqual({ input: 1200, cacheRead: 800, cacheWrite: 0, output: 300 });
+    expect(deltas(events, streamId)).toBe("PBFT 能容忍三分之一的恶意节点[1]。比特币用工作量证明[2]。");
+    const [call] = await calls();
+    expect(call?.tool).toBe("claude");
+    expect(call?.search).toBe(false);
+    expect(call?.prompt).toContain("个人知识库");
+    expect(call?.prompt.trimEnd().endsWith("<问题>\n拜占庭容错的共识算法是怎么回事？\n</问题>")).toBe(true);
+    expect(turn).toMatchObject({ question: "拜占庭容错的共识算法是怎么回事？", scope: "vault", mode: "ask", stopped: false, tool: "claude", model: "claude-opus-5-5" });
+    expect(turn.contextCount).toBeGreaterThan(1);
+    expect(turn.answer.map((part) => part.cites)).toEqual([[1], [2], []]);
+    // 出处按第一次被引用的顺序编号，对得上提示词里的片段
+    expect(turn.sources.map((source) => source.n)).toEqual([1, 2]);
+    for (const [index, source] of turn.sources.entries()) {
+      expect(call?.prompt).toContain(`[${index + 1}] ${source.title}`);
+      expect(call?.prompt).toContain(source.quote);
+    }
+    expect(turn.webSources).toEqual([]);
+    expect(turn.usage).toEqual({ input: 125, output: 30 });
     expect((await service.conversations()).map((item) => item.id)).toEqual([conversationId]);
-    expect((await fs.readdir(path.join(dataDir, "vaults"), { recursive: true })).some((name) => String(name).endsWith(`${conversationId}.json`))).toBe(true);
+    const files = await fs.readdir(path.join(dataDir, "vaults"), { recursive: true });
+    const file = files.map(String).find((name) => name.endsWith(`${conversationId}.json`)) ?? "";
+    expect(JSON.parse(await fs.readFile(path.join(dataDir, "vaults", file), "utf8"))).toMatchObject({ version: 2, id: conversationId, turns: [{ id: turn.id }] });
   });
 
-  it("A-2 追问：前面的消息原样带回（含思考块的签名），只往后追加；document_index 跨全部消息数，出处对得上", async () => {
-    const { service, fake, finished, setHandler } = await setup({ handler: () => sseResponse(claudeEvents({ thinking: true, texts: ["第一轮的回答。"] })) });
-    const first = await service.ask({ question: "拜占庭容错是什么", scope: "vault" });
-    const firstTurn = askResult(await finished(first.streamId)).turn;
-    const firstDocs = firstTurn.contextCount;
-    setHandler(() =>
-      sseResponse(claudeEvents({ texts: [{ text: "goroutine 由调度器调度。", citations: [{ document_index: firstDocs, cited_text: "goroutine 由调度器调度" }] }] })),
-    );
-    const second = await service.ask({ conversationId: first.conversationId, question: "goroutine 怎么调度", scope: "vault" });
+  it("A-2 追问：前面的问答（不带引用标记）放进提示词，每一轮按新问题重新检索；不用工具的会话续接", async () => {
+    const { service, finished, reply, calls } = await setup();
+    await reply({ text: "第一轮的回答[1]。" });
+    const first = await service.ask({ question: "拜占庭容错是什么", scope: "vault", mode: "ask" });
+    await finished(first.streamId);
+    await reply({ text: "goroutine 由调度器调度[1]。" });
+    const second = await service.ask({ conversationId: first.conversationId, question: "goroutine 怎么调度", scope: "vault", mode: "ask" });
     const secondTurn = askResult(await finished(second.streamId)).turn;
-    const body = fake.requests[1]?.body as { messages: Array<{ role: string; content: Array<Record<string, unknown>> }> };
-    expect(body.messages.map((message) => message.role)).toEqual(["user", "assistant", "user"]);
-    expect(body.messages[1]?.content[0]).toMatchObject({ type: "thinking", signature: "sig-fake" });
-    expect(body.messages[0]).toEqual((fake.requests[0]?.body as { messages: unknown[] }).messages[0]);
+    const prompt = (await calls())[1]?.prompt ?? "";
+    expect(prompt).toContain("<之前的对话>\n用户：拜占庭容错是什么\n助手：第一轮的回答。\n</之前的对话>");
+    expect(prompt).toContain("Go 并发");
     expect(secondTurn.sources[0]).toMatchObject({ n: 1, path: "go/goroutine.md", title: "Go 并发" });
+    expect((await calls())[1]?.args).not.toContain("--resume");
     const view = await service.conversation(first.conversationId ?? "");
     expect(view.turns.map((turn) => turn.question)).toEqual(["拜占庭容错是什么", "goroutine 怎么调度"]);
     expect(view.title).toBe("拜占庭容错是什么");
   });
 
-  it("A-2 检索不到片段时照常问，说明一句；A-9 不读私有时私有片段不交给模型", async () => {
-    const { service, fake, finished } = await setup({ ai: { excludePrivate: true }, handler: () => sseResponse(claudeEvents({ texts: ["好"] })) });
-    const nothing = await service.ask({ question: "量子力学的薛定谔方程", scope: "vault" });
+  it("A-2 检索不到片段时照常问，说明一句；私有文章的片段照样交给 AI", async () => {
+    const { service, finished, reply, calls } = await setup();
+    await reply({ text: "好" });
+    const nothing = await service.ask({ question: "量子力学的薛定谔方程", scope: "vault", mode: "ask" });
     expect(askResult(await finished(nothing.streamId)).turn.contextCount).toBe(0);
-    const body = fake.requests[0]?.body as { messages: Array<{ content: Array<{ type: string; text?: string }> }> };
-    expect(body.messages[0]?.content.map((block) => block.text)).toEqual(["（这次没有在知识库里检索到相关片段。）", "量子力学的薛定谔方程"]);
-    const consensus = await service.ask({ question: "共识算法", scope: "vault" });
+    expect((await calls())[0]?.prompt).toContain("（这次没有在知识库里检索到相关片段。）");
+    const consensus = await service.ask({ question: "共识算法", scope: "vault", mode: "ask" });
     await finished(consensus.streamId);
-    expect(documentTitles(fake.requests[1])).not.toContain("私房笔记");
-    expect(documentTitles(fake.requests[1]).length).toBeGreaterThan(0);
+    expect((await calls())[1]?.prompt).toContain("私房笔记");
   });
 
-  it("A-2 当前文章：整篇交给模型；同一篇、内容没变时不再重复给；私有且不读私有时拒绝", async () => {
-    const { service, fake, finished, settings } = await setup({ handler: () => sseResponse(claudeEvents({ texts: ["好"] })) });
-    const first = await service.ask({ question: "总结一下", scope: "doc", docPath: "chain/consensus.md" });
-    await finished(first.streamId);
-    expect(documentTitles(fake.requests[0])).toEqual(["共识算法"]);
-    const again = await service.ask({ conversationId: first.conversationId, question: "再说说 PoW", scope: "doc", docPath: "chain/consensus.md" });
-    await finished(again.streamId);
-    expect(documentTitles(fake.requests[1])).toEqual([]);
-    const last = (fake.requests[1]?.body as { messages: Array<{ content: Array<{ text?: string }> }> }).messages.at(-1);
-    expect(last?.content[0]?.text).toContain("和前面给过的一样");
-    // 编辑器里有没保存的修改：按界面给的正文问（内容变了，重新给一次）
-    const edited = await service.ask({ question: "看看改过的", scope: "doc", docPath: "chain/consensus.md", docText: "还没保存的正文：PBFT 换成了 HotStuff。" });
+  it("A-2 当前文章：整篇交给 AI，编号 [1]，不检索；编辑器里还没保存的正文也算；私有的照样能问", async () => {
+    const { service, finished, reply, calls } = await setup();
+    await reply({ text: "总结在这里[1]。" });
+    const first = await service.ask({ question: "总结一下", scope: "doc", mode: "ask", docPath: "chain/consensus.md" });
+    const turn = askResult(await finished(first.streamId)).turn;
+    const whole = (await calls())[0]?.prompt ?? "";
+    expect(whole).toContain("[1] 共识算法\n");
+    expect(whole).toContain("## 工作量证明\n\n比特币用工作量证明达成共识。");
+    expect(turn).toMatchObject({ scope: "doc", docPath: "chain/consensus.md", contextCount: 1 });
+    expect(turn.sources).toMatchObject([{ n: 1, path: "chain/consensus.md", heading: "", headingNo: 0 }]);
+    const edited = await service.ask({ question: "看看改过的", scope: "doc", mode: "ask", docPath: "chain/consensus.md", docText: "还没保存的正文：PBFT 换成了 HotStuff。" });
     await finished(edited.streamId);
-    const blocks = (fake.requests.at(-1)?.body as { messages: Array<{ content: Array<{ type: string; source?: { data?: string } }> }> }).messages.at(-1)?.content ?? [];
-    expect(blocks.find((block) => block.type === "document")?.source?.data).toBe("还没保存的正文：PBFT 换成了 HotStuff。");
-    settings.ai.excludePrivate = true;
-    await expect(service.ask({ question: "看看", scope: "doc", docPath: "chain/secret.md" })).rejects.toThrow("不读取私有文章");
-    await expect(service.ask({ question: "看看", scope: "doc" })).rejects.toThrow("没有打开文章");
+    expect((await calls())[1]?.prompt).toContain("[1] 共识算法\n还没保存的正文：PBFT 换成了 HotStuff。");
+    const secret = await service.ask({ question: "看看", scope: "doc", mode: "ask", docPath: "chain/secret.md" });
+    expect(askResult(await finished(secret.streamId)).turn.sources[0]?.private).toBe(true);
+    await expect(service.ask({ question: "看看", scope: "doc", mode: "ask" })).rejects.toThrow("没有打开文章");
   });
 
-  it("A-2 全文索引还没建好时提问：等一会，等不到就说明（不当作「没有检索到」、不调模型）；先回流 ID，检索期间也能停", async () => {
-    const { service, finished, fake } = await setup({ indexStatus: { ready: false, done: 3, total: 10 } });
-    const started = await service.ask({ question: "共识算法", scope: "vault" });
+  it("A-2 全文索引还没建好时提问：等一会，等不到就说明（不当作「没有检索到」、不拉起工具）；先回流 ID，检索期间也能停", async () => {
+    const { service, finished, calls } = await setup({ indexStatus: { ready: false, done: 3, total: 10 } });
+    const started = await service.ask({ question: "共识算法", scope: "vault", mode: "ask" });
     expect(await finished(started.streamId)).toMatchObject({ type: "error", code: "busy", message: "全文索引还在建立（已处理 3/10），建好了再问" });
-    expect(fake.requests).toEqual([]);
-    // 停止：检索（这里是等索引）期间也停得下来
-    const stopped = await service.ask({ question: "共识算法", scope: "vault" });
+    const stopped = await service.ask({ question: "共识算法", scope: "vault", mode: "ask" });
     service.stop(stopped.streamId);
     expect(await finished(stopped.streamId)).toMatchObject({ type: "error", code: "cancelled" });
-    expect(fake.requests).toEqual([]);
+    expect(await calls()).toEqual([]);
   });
 
-  it("A-2 被安全策略拒绝：报原因，这一轮不记；对话还能接着问（第一轮出错的新对话也留着）", async () => {
-    const { service, finished, setHandler } = await setup({
-      handler: () => sseResponse(claudeEvents({ texts: [], stopReason: "refusal", stopDetails: { category: "cyber", explanation: "涉及恶意软件" } })),
-    });
-    const refused = await service.ask({ question: "写个病毒", scope: "vault" });
-    expect(await finished(refused.streamId)).toMatchObject({ type: "error", code: "ai_refused", message: "模型拒绝回答：涉及恶意软件" });
+  it("A-2 出错（没登录、额度用完）：报工具说的原因，这一轮不记；对话还能接着问（第一轮出错的新对话也留着）", async () => {
+    const { service, finished, reply } = await setup();
+    await reply({ error: "Not logged in · Please run /login" });
+    const failed = await service.ask({ question: "共识算法", scope: "vault", mode: "ask" });
+    expect(await finished(failed.streamId)).toMatchObject({ type: "error", code: "ai_error", message: "Claude Code 出错：Not logged in · Please run /login" });
     expect(await service.conversations()).toEqual([]);
-    setHandler(() => sseResponse(claudeEvents({ texts: ["换个问题就好"] })));
-    const retry = await service.ask({ conversationId: refused.conversationId, question: "共识算法", scope: "vault" });
-    expect(askResult(await finished(retry.streamId)).conversationId).toBe(refused.conversationId);
-    expect((await service.conversation(refused.conversationId ?? "")).turns).toHaveLength(1);
+    await reply({ text: "好了" });
+    const retry = await service.ask({ conversationId: failed.conversationId, question: "共识算法", scope: "vault", mode: "ask" });
+    expect(askResult(await finished(retry.streamId)).conversationId).toBe(failed.conversationId);
+    expect((await service.conversation(failed.conversationId ?? "")).turns).toHaveLength(1);
   });
 
-  it("A-2 停止：已经生成的文字保留（思考块不留）；一个字还没生成就停止的不记；同一个对话正在答时不能再问", async () => {
-    const { service, events, fake, finished, setHandler } = await setup({
-      handler: () => sseResponse(claudeEvents({ thinking: true, texts: ["第一句。", "第二句。", "第三句。"], pieces: 1 }), 40),
-    });
-    const running = await service.ask({ question: "共识算法", scope: "vault" });
-    await expect(service.ask({ conversationId: running.conversationId, question: "再问", scope: "vault" })).rejects.toMatchObject({ code: "busy" });
-    for (let tries = 0; tries < 200 && !events.some((event) => event.type === "delta"); tries += 1) {
+  it("A-2 停止：已经生成的文字保留（记进对话）；一个字还没生成就停止的不记；同一个对话正在答时不能再问", async () => {
+    const { service, events, finished, reply } = await setup();
+    await reply({ text: "第一句。第二句。第三句。", pieces: 3, delayMs: 300 });
+    const running = await service.ask({ question: "共识算法", scope: "vault", mode: "ask" });
+    await expect(service.ask({ conversationId: running.conversationId, question: "再问", scope: "vault", mode: "ask" })).rejects.toMatchObject({ code: "busy" });
+    for (let tries = 0; tries < 500 && !deltas(events, running.streamId); tries += 1) {
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
     service.stop(running.streamId);
     const turn = askResult(await finished(running.streamId)).turn;
     expect(turn.stopped).toBe(true);
-    expect(turn.answer.map((part) => part.text).join("")).toMatch(/^第一句。/);
-    setHandler(() => sseResponse(claudeEvents({ texts: ["下一轮"] })));
-    const next = await service.ask({ conversationId: running.conversationId, question: "接着问", scope: "vault" });
-    await finished(next.streamId);
-    const assistant = (fake.requests[1]?.body as { messages: Array<{ role: string; content: Array<{ type: string }> }> }).messages[1];
-    expect(assistant?.content.map((block) => block.type)).toEqual(["text"]);
-    setHandler(() => sseResponse(claudeEvents({ thinking: true, texts: ["很慢的回答"] }), 200));
-    const early = await service.ask({ question: "共识算法", scope: "vault" });
+    expect(turn.answer.map((part) => part.text).join("")).toBe(deltas(events, running.streamId));
+    expect((await service.conversation(running.conversationId ?? "")).turns).toHaveLength(1);
+    await reply({ text: "很慢的回答", silentMs: 3000 });
+    const early = await service.ask({ question: "共识算法", scope: "vault", mode: "ask" });
+    await new Promise((resolve) => setTimeout(resolve, 200));
     service.stop(early.streamId);
     expect(await finished(early.streamId)).toMatchObject({ type: "error", code: "cancelled" });
+    expect(await service.conversations()).toHaveLength(1);
   });
 
-  it("A-2 中途换了模型：存下的助手消息去掉回退块之前的思考块，回退块留在原位；用量旁边是回答的模型", async () => {
-    const { service, fake, finished, setHandler } = await setup({
-      handler: () =>
-        sseResponse(claudeEvents({ thinking: true, texts: ["前一半，", "后一半。"], fallbackBefore: { index: 1, from: "claude-opus-5-5", to: "claude-opus-5" }, model: "claude-opus-5" })),
+  it("A-2 Codex 不逐字给：没有 delta，整段到了一起交出；没有模型名", async () => {
+    const { service, events, finished, reply } = await setup({ tool: "codex" });
+    await reply({ text: "整段的回答[1]。" });
+    const { streamId } = await service.ask({ question: "共识算法", scope: "vault", mode: "ask" });
+    const turn = askResult(await finished(streamId)).turn;
+    expect(deltas(events, streamId)).toBe("");
+    expect(turn).toMatchObject({ tool: "codex", usage: { input: 1000, output: 20 } });
+    expect(turn).not.toHaveProperty("model");
+    expect(turn.sources).toHaveLength(1);
+  });
+
+  it("A-1 设置里选的工具没找到：报 command_not_found，说是哪个工具", async () => {
+    const { service } = await setup({ tool: "dsh", toolPath: path.join(await tempDir("none"), "没有.cmd") });
+    await expect(service.ask({ question: "x", scope: "vault", mode: "ask" })).rejects.toMatchObject({
+      code: "command_not_found",
+      message: expect.stringContaining("没找到 DeepSeek Harness 的命令 dsh"),
     });
-    const first = await service.ask({ question: "共识算法", scope: "vault" });
-    expect(askResult(await finished(first.streamId)).turn.model).toBe("claude-opus-5");
-    setHandler(() => sseResponse(claudeEvents({ texts: ["好"] })));
-    const second = await service.ask({ conversationId: first.conversationId, question: "继续", scope: "vault" });
-    await finished(second.streamId);
-    const assistant = (fake.requests[1]?.body as { messages: Array<{ content: Array<{ type: string }> }> }).messages[1];
-    expect(assistant?.content.map((block) => block.type)).toEqual(["text", "fallback", "text"]);
+    expect((await service.status()).tools.every((tool) => tool.path === null)).toBe(true);
   });
 
   it("A-6 存为文章：私有，问题作二级标题，引用标记、出处的相对链接；A-11 删除对话", async () => {
-    const answer: ScriptedAnswer = { texts: [{ text: "PBFT 能容忍三分之一。", citations: [{ document_index: 0, cited_text: "PBFT 能容忍三分之一的恶意节点" }] }] };
-    const { service, finished, vault } = await setup({ handler: () => sseResponse(claudeEvents(answer)) });
-    const { streamId, conversationId = "" } = await service.ask({ question: "拜占庭容错", scope: "vault" });
+    const { service, finished, reply, vault } = await setup();
+    await reply({ text: "PBFT 能容忍三分之一[1]。" });
+    const { streamId, conversationId = "" } = await service.ask({ question: "拜占庭容错", scope: "vault", mode: "ask" });
     await finished(streamId);
     const saved = await service.saveAsDoc({ conversationId, title: "关于 PBFT", section: "go" });
     expect(saved.path).toBe("go/关于-PBFT.md");
     const raw = await fs.readFile(path.join(vault, "docs", "go", "关于-PBFT.md"), "utf8");
     expect(raw).toContain("draft: true");
+    expect(raw).not.toMatch(/^date:/m);
     expect(raw).toContain("## 拜占庭容错");
-    expect(raw).toContain("PBFT 能容忍三分之一。[1]");
+    expect(raw).toContain("PBFT 能容忍三分之一[1]。");
     expect(raw).toContain("1. [共识算法 › 拜占庭容错](../chain/consensus.md)");
     await service.deleteConversation(conversationId);
     expect(await service.conversations()).toEqual([]);
@@ -301,296 +271,117 @@ describe("问答（A-2、A-3，docs/architecture.md 7.2 节）", () => {
     await expect(service.conversation("../../etc")).rejects.toMatchObject({ code: "bad_request" });
   });
 
-  it("A-1 没填密钥时说明去哪儿填", async () => {
-    const { service, dataDir } = await setup();
-    await new SecretStore(dataDir, fakeCipher).clear("anthropic");
-    await expect(service.ask({ question: "x", scope: "vault" })).rejects.toMatchObject({ code: "not_configured", message: expect.stringContaining("设置的「AI」页") });
+  it("A-2 流的事件在 ask 返回之后才推：界面先拿到流 ID 再收事件", async () => {
+    const { service, events, finished, reply } = await setup();
+    await reply({ error: "boom" });
+    const started = await service.ask({ question: "共识算法", scope: "vault", mode: "ask" });
+    expect(events.filter((event) => event.streamId === started.streamId)).toEqual([]);
+    expect(await finished(started.streamId)).toMatchObject({ type: "error", code: "ai_error" });
   });
 });
 
-describe("写作辅助、整理建议（A-4、A-5，docs/architecture.md 7.3 节）", () => {
-  it("A-4 结构化输出 { text }；交给模型的有动作、标题、选中的文字、前后文（各 1500 字）；不显示中间过程", async () => {
-    const { service, events, fake, finished } = await setup({ handler: () => sseResponse(claudeJson({ text: "润色后的文字" })) });
-    const { streamId } = await service.assist({ action: "polish", docPath: "chain/consensus.md", selection: "原来的文字", before: `${"前".repeat(2000)}紧挨着`, after: `紧跟着${"后".repeat(2000)}` });
-    expect(await finished(streamId)).toMatchObject({ type: "done", result: { kind: "assist", text: "润色后的文字", model: "claude-opus-5-5" } });
-    expect(events.some((event) => event.type === "delta")).toBe(false);
-    const body = fake.requests[0]?.body as { max_tokens: number; output_config: unknown; messages: Array<{ content: string }> };
-    expect(body.max_tokens).toBe(32_000);
-    expect(body.output_config).toMatchObject({ effort: "medium", format: { type: "json_schema", schema: { required: ["text"] } } });
-    const prompt = body.messages[0]?.content ?? "";
-    expect(prompt).toContain("动作：润色");
-    expect(prompt).toContain("文章标题：共识算法");
-    expect(prompt).toContain("<选中的文字>\n原来的文字\n</选中的文字>");
-    expect(prompt).toContain("前".repeat(1491) + "紧挨着");
-    expect(prompt).not.toContain("前".repeat(1500));
-    expect(prompt).toContain("紧跟着");
+describe("划词菜单（A-4，docs/architecture.md 7.3 节）", () => {
+  const quote = { text: "拜占庭容错", before: "前面是一段介绍。", after: "后面接着讲 PBFT。", title: "共识算法" };
+
+  it("A-4 问 AI：选中的文字、文章标题、前后文和问题交给 AI，再加上用「选中的文字加问题」检索到的片段；接着当前对话", async () => {
+    const { service, finished, reply, calls } = await setup();
+    await reply({ text: "它是一种容错能力[1]。" });
+    const first = await service.ask({ question: "goroutine 怎么调度", scope: "vault", mode: "ask" });
+    await finished(first.streamId);
+    const started = await service.ask({ conversationId: first.conversationId, question: "这是什么意思", scope: "doc", mode: "ask", quote });
+    const turn = askResult(await finished(started.streamId)).turn;
+    const prompt = (await calls())[1]?.prompt ?? "";
+    expect(prompt).toContain("用户在文章《共识算法》里选中了这段文字：\n<选中的文字>\n拜占庭容错\n</选中的文字>");
+    expect(prompt).toContain("<前文>\n前面是一段介绍。\n</前文>");
+    expect(prompt).toContain("<问题>\n这是什么意思\n</问题>");
+    expect(prompt).toContain("[1] 共识算法 › 拜占庭容错");
+    expect(turn).toMatchObject({ question: "这是什么意思", quote: { text: "拜占庭容错", title: "共识算法" }, mode: "ask", scope: "vault" });
+    expect((await service.conversation(first.conversationId ?? "")).turns).toHaveLength(2);
   });
 
-  it("A-4 续写、总结全文不用选中；别的动作要选中；按我的要求改要写要求；A-9 私有时拒绝", async () => {
-    const { service, fake, finished, settings } = await setup({ handler: () => sseResponse(claudeJson({ text: "接着写的" })) });
-    const next = await service.assist({ action: "continue", docPath: "chain/consensus.md", selection: "", before: "前文", after: "后文" });
-    await finished(next.streamId);
-    expect((fake.requests[0]?.body as { messages: Array<{ content: string }> }).messages[0]?.content).toContain("<光标在这里/>");
-    const summary = await service.assist({ action: "summarizeDoc", docPath: "chain/consensus.md", selection: "", before: "", after: "" });
-    await finished(summary.streamId);
-    expect((fake.requests[1]?.body as { messages: Array<{ content: string }> }).messages[0]?.content).toContain("<全文>");
-    await expect(service.assist({ action: "shorten", docPath: "chain/consensus.md", selection: " ", before: "", after: "" })).rejects.toThrow("要先选中");
-    await expect(service.assist({ action: "custom", docPath: "chain/consensus.md", selection: "x", before: "", after: "" })).rejects.toThrow("要写一句要求");
-    settings.ai.excludePrivate = true;
-    await expect(service.assist({ action: "polish", docPath: "chain/secret.md", selection: "x", before: "", after: "" })).rejects.toThrow("不读取私有文章");
+  it("A-4 AI 搜索：只有这一项让工具联网搜索；没有问题，用选中的文字检索；网上的出处取回答里的网址", async () => {
+    for (const tool of ["claude", "codex", "dsh"] as const) {
+      const { service, finished, reply, calls } = await setup({ tool });
+      await reply({ text: "知识库里提到了[1]。见 [维基百科](https://example.com/wiki/BFT)。" });
+      const started = await service.ask({ question: "", scope: "vault", mode: "search", quote });
+      const result = askResult(await finished(started.streamId));
+      const [call] = await calls();
+      expect(call?.search, tool).toBe(true);
+      expect(call?.prompt).toContain("再上网搜索");
+      expect(call?.prompt).not.toContain("<问题>");
+      expect(result.turn).toMatchObject({ question: "", mode: "search", quote: { text: "拜占庭容错" }, webSources: [{ url: "https://example.com/wiki/BFT", title: "维基百科" }] });
+      expect(result.turn.sources[0]).toMatchObject({ path: "chain/consensus.md", heading: "拜占庭容错" });
+      expect((await service.conversation(result.conversationId)).title).toBe("AI 搜索：拜占庭容错");
+      await expect(service.ask({ question: "", scope: "vault", mode: "search" })).rejects.toMatchObject({ code: "bad_request" });
+    }
   });
 
-  it("A-5 整理建议：交给模型已有的标签、目录列表；目录不是已有的就不给；标签去重", async () => {
-    const { service, fake, setHandler } = await setup({
-      handler: () => sseResponse(claudeJson({ title: "共识算法入门", tags: ["区块链", "共识", "共识"], description: "讲 PBFT 和 PoW。", section: "Chain/" })),
+  it("A-4 翻译：汉字占一半以上译成英文，否则译成中文；流式推过去，完成时带译文、用量、工具", async () => {
+    const { service, events, finished, reply, calls } = await setup();
+    await reply({ text: "Byzantine fault tolerance" });
+    const started = await service.translate("拜占庭容错");
+    expect(await finished(started.streamId)).toMatchObject({
+      type: "done",
+      result: { kind: "translate", text: "Byzantine fault tolerance", usage: { input: 125, output: 30 }, tool: "claude", model: "claude-opus-5-5" },
     });
-    const suggestion = await service.organize("chain/consensus.md");
-    expect(suggestion).toMatchObject({
+    expect(deltas(events, started.streamId)).toBe("Byzantine fault tolerance");
+    const english = await service.translate("Byzantine fault tolerance");
+    await finished(english.streamId);
+    const [toEnglish, toChinese] = await calls();
+    expect(toEnglish?.prompt).toContain("译成英文");
+    expect(toChinese?.prompt).toContain("译成中文");
+    expect(toChinese?.search).toBe(false);
+    // 翻译不进对话记录
+    expect(await service.conversations()).toEqual([]);
+  });
+});
+
+describe("整理建议（A-5，docs/architecture.md 7.3 节）", () => {
+  it("A-5 只建议标题、目录；交给 AI 文章和目录列表（私有目录也在）；目录不是已有的就不给；没按格式回答报 ai_error", async () => {
+    const { service, reply, calls } = await setup();
+    await reply({ text: '好的：{"title": "共识算法入门", "section": "Chain/"}' });
+    expect(await service.organize("chain/consensus.md")).toEqual({
       title: { current: "共识算法", suggested: "共识算法入门" },
-      tags: { current: ["区块链"], suggested: ["区块链", "共识"] },
-      description: { current: "", suggested: "讲 PBFT 和 PoW。" },
       section: { current: "chain", suggested: "chain" },
+      usage: { input: 125, output: 30 },
+      tool: "claude",
     });
-    const prompt = (fake.requests[0]?.body as { max_tokens: number; messages: Array<{ content: string }> }).messages[0]?.content ?? "";
-    expect(prompt).toContain("已有的标签（按文章数从多到少）：");
+    const prompt = (await calls())[0]?.prompt ?? "";
     expect(prompt).toContain("- go — Go");
-    expect((fake.requests[0]?.body as { max_tokens: number }).max_tokens).toBe(16_000);
-    setHandler(() => sseResponse(claudeJson({ title: "x", tags: [], description: "", section: "没有这个目录" })));
+    expect(prompt).toContain("- chain — 区块链");
+    expect(prompt).not.toContain("标签");
+    await reply({ text: '{"title": "x", "section": "没有这个目录"}' });
     expect((await service.organize("chain/consensus.md")).section.suggested).toBeNull();
+    await reply({ text: "我觉得挺好的。" });
+    await expect(service.organize("chain/consensus.md")).rejects.toMatchObject({ code: "ai_error", message: "AI 没按格式回答，请重试" });
     await expect(service.organize("chain/_index.md")).rejects.toThrow("只有文章");
   });
 });
 
-describe("密钥、向量、语义搜索（A-1、A-8、S-7）", () => {
-  it("A-1 测试密钥：Anthropic 查模型，向量服务生成一个很短的向量；状态只说填没填", async () => {
-    const { service } = await setup({
-      voyage: true,
-      handler: (request) =>
-        request.url.includes("/v1/models/") ? jsonResponse(200, { id: "claude-opus-5-5", type: "model" }) : voyageResponse(["测试"], () => [0.1, 0.2, 0.3]),
-    });
-    expect(await service.testSecret("anthropic")).toEqual({ ok: true, message: "密钥可以用，模型 claude-opus-5-5 可以调用" });
-    expect(await service.testSecret("voyage")).toEqual({ ok: true, message: "密钥可以用，向量的维数是 3" });
-    expect(await service.status()).toMatchObject({ keys: { anthropic: true, voyage: true }, vectors: null, semanticReady: false });
-    await service.clearSecret("voyage");
-    expect((await service.testSecret("voyage")).ok).toBe(false);
+describe("AI 工具（A-1）", () => {
+  it("A-1 状态：选的工具、三个工具找没找到和版本", async () => {
+    const { service, settings } = await setup({ tool: "codex" });
+    const status = await service.status();
+    expect(status.tool).toBe("codex");
+    expect(status.tools.map((tool) => [tool.tool, tool.version])).toEqual([
+      ["claude", "1.0.0"],
+      ["codex", "1.0.0"],
+      ["dsh", "0.2.2-rc.5"],
+    ]);
+    settings.ai.tool = "dsh";
+    expect((await service.status()).tool).toBe("dsh");
   });
 
-  it("A-1 测试密钥用设置窗口里还没保存的模型、接口地址", async () => {
-    const { service, fake } = await setup({
-      voyage: true,
-      handler: (request) =>
-        request.url.includes("/v1/models/") ? jsonResponse(200, { id: "claude-sonnet-5-5", type: "model" }) : voyageResponse(["测试"], () => [0.1, 0.2]),
-    });
-    expect(await service.testSecret("anthropic", { model: "claude-sonnet-5-5" })).toEqual({ ok: true, message: "密钥可以用，模型 claude-sonnet-5-5 可以调用" });
-    expect(fake.requests.at(-1)?.url).toContain("/v1/models/claude-sonnet-5-5");
-    await service.testSecret("voyage", { embedModel: "voyage-4-lite", embedBaseUrl: "https://api.voyageai.com/v1/" });
-    expect(fake.requests.at(-1)?.url).toBe("https://api.voyageai.com/v1/embeddings");
-    expect((fake.requests.at(-1)?.body as { model: string }).model).toBe("voyage-4-lite");
-  });
-
-  it("S-7 同一个查询的向量只请求一次（开着「语义」开关打字、索引更新后重搜时不重复花额度）", async () => {
-    const queries: string[] = [];
-    const handler: Handler = (request) => {
-      const body = request.body as { input: string[]; input_type?: string };
-      if (body.input_type === "query") {
-        queries.push(...body.input);
-      }
-      return voyageResponse(body.input, (text) => fakeVector(text, 8));
-    };
-    const { service } = await setup({ voyage: true, handler });
-    await runJob("backup", (context) => service.runEmbedJob(context));
-    await service.semantic("调度器", 5);
-    await service.semantic("调度器", 5);
-    await service.semantic("共识", 5);
-    expect(queries).toEqual(["调度器", "共识"]);
-  });
-
-  it("A-8 生成向量：分批、写盘、进度写进结果；再跑只处理变了的；换了模型全部重新生成；S-7 语义搜索标出命中方式", async () => {
-    const inputs: string[][] = [];
-    const handler: Handler = (request) => {
-      const body = request.body as { input: string[] };
-      inputs.push(body.input);
-      return voyageResponse(body.input, (text) => fakeVector(text, 16));
-    };
-    const { service, settings, vault, index } = await setup({ voyage: true, handler });
-    const job = await runJob("backup", (context) => service.runEmbedJob(context));
-    expect(job.status, job.message ?? "").toBe("success");
-    const total = inputs.flat().length;
-    expect(job.result.embed).toEqual({ done: total, total });
-    expect(inputs.flat().some((text) => text.startsWith("共识算法 › 拜占庭容错\n\n"))).toBe(true);
-    expect(await service.status()).toMatchObject({ vectors: { model: "voyage-4-large", count: total }, semanticReady: true });
-    // 什么都没变：不再生成
-    inputs.length = 0;
-    await runJob("backup", (context) => service.runEmbedJob(context));
-    expect(inputs.flat()).toEqual([]);
-    // 改了一篇：只生成它
-    await fs.writeFile(path.join(vault, "docs", "go", "goroutine.md"), "---\ntitle: Go 并发\n---\n\ngoroutine 由调度器按 GMP 模型调度。\n");
-    await runJob("backup", (context) => service.runEmbedJob(context));
-    expect(inputs.flat()).toEqual(["Go 并发\n\ngoroutine 由调度器按 GMP 模型调度。"]);
-    // 语义搜索：字面、语义合并
-    await index.update({ changed: ["go/goroutine.md"], removed: [], bulk: false });
-    const hits = await service.semantic("goroutine", 5);
-    expect(hits.find((hit) => hit.path === "go/goroutine.md")?.match).toBe("both");
-    // 换了模型：状态提示，生成时清空重来
-    settings.ai.embedModel = "voyage-4";
-    expect(await service.status()).toMatchObject({ vectorModelChanged: true, semanticReady: false });
-    inputs.length = 0;
-    const redo = await runJob("backup", (context) => service.runEmbedJob(context));
-    expect(redo.logs.map((line) => line.text).join("\n")).toContain("向量模型换了");
-    expect(inputs.flat()).toHaveLength(total);
-  });
-
-  it("A-8 生成到一半失败：已经生成的批次留着，下次接着做；A-9 不读私有时私有片段不生成", async () => {
-    let calls = 0;
-    const handler: Handler = (request) => {
-      calls += 1;
-      const body = request.body as { input: string[] };
-      // 422：不重试、也不拆批（400 会拆成两半再试，见下一个测试）
-      return calls === 2 ? jsonResponse(422, { detail: "坏了" }) : voyageResponse(body.input);
-    };
-    const files: Record<string, string> = { "docs/a/_index.md": "---\ntitle: A\n---\n" };
-    for (let doc = 0; doc < 120; doc += 1) {
-      files[`docs/a/n${doc}.md`] = `---\ntitle: 第 ${doc} 篇${doc === 0 ? "\ndraft: true" : ""}\n---\n\n正文 ${doc}\n`;
-    }
-    const { service } = await setup({ files, voyage: true, handler, ai: { excludePrivate: true } });
-    const failed = await runJob("backup", (context) => service.runEmbedJob(context));
-    expect(failed.status).toBe("failed");
-    expect(failed.message).toContain("向量服务拒绝了请求");
-    expect((await service.status()).vectors?.count).toBe(100);
-    const finished = await runJob("backup", (context) => service.runEmbedJob(context));
-    expect(finished.status).toBe("success");
-    // 120 篇文章 + 1 个目录页，私有的那篇不算
-    expect((await service.status()).vectors?.count).toBe(120);
-  });
-
-  it("A-8 一批被拒（400：按字数估的 token 数不准，超了上限）时拆成两半再试，直到一段一批", async () => {
-    const sizes: number[] = [];
-    const handler: Handler = (request) => {
-      const body = request.body as { input: string[] };
-      sizes.push(body.input.length);
-      return body.input.length > 3 ? jsonResponse(400, { detail: "too many tokens" }) : voyageResponse(body.input);
-    };
-    const files: Record<string, string> = { "docs/a/_index.md": "---\ntitle: A\n---\n" };
-    for (let doc = 0; doc < 9; doc += 1) {
-      files[`docs/a/n${doc}.md`] = `---\ntitle: 第 ${doc} 篇\n---\n\n正文 ${doc}\n`;
-    }
-    const { service } = await setup({ files, voyage: true, handler });
-    const job = await runJob("backup", (context) => service.runEmbedJob(context));
-    expect(job.status).toBe("success");
-    expect((await service.status()).vectors?.count).toBe(10);
-    // 10 个一批被拒 → 5、5 → 3、2、3、2
-    expect(sizes).toEqual([10, 5, 3, 2, 5, 3, 2]);
-  });
-
-  it("A-8 生成过以后，文章改了在后台补上它的向量", async () => {
-    const inputs: string[][] = [];
-    const handler: Handler = (request) => {
-      const body = request.body as { input: string[] };
-      inputs.push(body.input);
-      return voyageResponse(body.input);
-    };
-    const { service, vault } = await setup({ voyage: true, handler });
-    await runJob("backup", (context) => service.runEmbedJob(context));
-    inputs.length = 0;
-    await fs.writeFile(path.join(vault, "docs", "go", "goroutine.md"), "---\ntitle: Go 并发\n---\n\n改过的内容。\n");
-    service.scheduleEmbedUpdate(["go/goroutine.md"]);
-    for (let tries = 0; tries < 200 && inputs.length === 0; tries += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
-    expect(inputs.flat()).toEqual(["Go 并发\n\n改过的内容。"]);
-  });
-
-  it("A-8 退出时停掉进行中的后台补向量、等它收尾：请求被中止，向量不改（不留半截）", async () => {
-    let embedRequests = 0;
-    let hold = false;
-    const handler: Handler = (request) => {
-      const body = request.body as { input: string[] };
-      embedRequests += 1;
-      // 放开时照常回；hold 时一直不回，等中止
-      return hold ? new Promise<Response>(() => undefined) : voyageResponse(body.input);
-    };
-    const { service, vault, fake, dataDir } = await setup({ voyage: true, handler });
-    await runJob("backup", (context) => service.runEmbedJob(context));
-    const before = (await service.status()).vectors?.count;
-    hold = true;
-    const requestsBefore = embedRequests;
-    await fs.writeFile(path.join(vault, "docs", "go", "goroutine.md"), "---\ntitle: Go 并发\n---\n\n改过的内容。\n\n## 新小节\n\n又一段。\n");
-    service.scheduleEmbedUpdate(["go/goroutine.md"]);
-    for (let tries = 0; tries < 200 && embedRequests === requestsBefore; tries += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
-    expect(embedRequests).toBe(requestsBefore + 1);
-    await service.close();
-    expect(fake.requests.at(-1)?.signal?.aborted).toBe(true);
-    // 关了以后不再安排新的后台补向量
-    service.scheduleEmbedUpdate(["go/goroutine.md"]);
-    await new Promise((resolve) => setTimeout(resolve, 150));
-    expect(embedRequests).toBe(requestsBefore + 1);
-    const reopened = new VectorStore();
-    await reopened.open(path.join(dataDir, "vaults", await vaultId(await fs.realpath(vault)), "vectors"));
-    expect(reopened.info()?.count).toBe(before);
-  });
-
-  it("A-8 后台核对全部：只给原来就有向量的文章补，任务没做完剩下的留给任务；任务开始时停下后台那次", async () => {
-    const inputs: string[][] = [];
-    let calls = 0;
-    let hold = false;
-    const handler: Handler = (request) => {
-      const body = request.body as { input: string[] };
-      calls += 1;
-      inputs.push(body.input);
-      if (hold) {
-        return new Promise<Response>(() => undefined);
-      }
-      return calls === 2 ? jsonResponse(422, { detail: "坏了" }) : voyageResponse(body.input);
-    };
-    const files: Record<string, string> = { "docs/a/_index.md": "---\ntitle: A\n---\n" };
-    for (let doc = 0; doc < 120; doc += 1) {
-      files[`docs/a/n${doc}.md`] = `---\ntitle: 第 ${doc} 篇\n---\n\n正文 ${doc}\n`;
-    }
-    const { service, vault, dataDir, fake } = await setup({ files, voyage: true, handler });
-    expect((await runJob("backup", (context) => service.runEmbedJob(context))).status).toBe("failed");
-    expect((await service.status()).vectors?.count).toBe(100);
-    const index = JSON.parse(
-      await fs.readFile(path.join(dataDir, "vaults", await vaultId(await fs.realpath(vault)), "vectors", "chunks.json"), "utf8"),
-    ) as { entries: Array<{ path: string }> };
-    const embedded = index.entries[5]?.path ?? "";
-    const wait = async (done: () => boolean) => {
-      for (let tries = 0; tries < 300 && !done(); tries += 1) {
-        await new Promise((resolve) => setTimeout(resolve, 20));
-      }
-    };
-
-    // 改了一篇有向量的，再核对全部：只请求这一篇；没生成过的 20 个不在后台补
-    await fs.writeFile(path.join(vault, "docs", embedded), "---\ntitle: 改过\n---\n\n改过的正文\n");
-    inputs.length = 0;
-    const before = calls;
-    service.scheduleEmbedUpdate("all");
-    await wait(() => calls > before);
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    expect(inputs).toEqual([["改过\n\n改过的正文"]]);
-    expect((await service.status()).vectors?.count).toBe(100);
-
-    // 后台在补（请求卡住）时开始任务：后台那次被停下，任务照常把剩下的做完
-    hold = true;
-    await fs.writeFile(path.join(vault, "docs", embedded), "---\ntitle: 又改了\n---\n\n又改了的正文\n");
-    const held = calls;
-    service.scheduleEmbedUpdate([embedded]);
-    await wait(() => calls > held);
-    const heldRequest = fake.requests.at(-1);
-    hold = false;
-    const started = Date.now();
-    const job = await runJob("backup", (context) => service.runEmbedJob(context));
-    expect(job.status).toBe("success");
-    expect(Date.now() - started).toBeLessThan(5_000);
-    expect(heldRequest?.signal?.aborted).toBe(true);
-    expect((await service.status()).vectors?.count).toBe(121);
-  });
-
-  it("A-2 流的事件在 ask 返回之后才推：界面先拿到流 ID 再收事件", async () => {
-    const { service, events, finished } = await setup({ handler: () => jsonResponse(401, { type: "error", error: { type: "authentication_error", message: "invalid x-api-key" } }) });
-    const started = await service.ask({ question: "共识算法", scope: "vault" });
-    expect(events.filter((event) => event.streamId === started.streamId)).toEqual([]);
-    expect(await finished(started.streamId)).toMatchObject({ type: "error", code: "ai_error" });
+  it("A-1 测试：发一句最短的话，显示能用（工具名、版本、模型）或失败的原因", async () => {
+    const { service, reply, calls } = await setup();
+    expect(await service.test("claude")).toEqual({ ok: true, message: "能用：Claude Code 1.0.0，模型 claude-opus-5-5" });
+    expect((await calls())[0]?.prompt).toContain("只回复 OK");
+    expect(await service.test("codex")).toEqual({ ok: true, message: "能用：Codex 1.0.0（模型用它自己设置里的默认值）" });
+    await reply({ error: "no API key", errorCode: "MISSING_CREDENTIAL" });
+    const dsh = await service.test("dsh");
+    expect(dsh.ok).toBe(false);
+    expect(dsh.message).toMatch(/还没有配 DeepSeek 的 API key.*dsh web/);
+    const missing = await setup({ toolPath: path.join(await tempDir("none"), "没有.cmd") });
+    expect(await missing.service.test("claude")).toEqual({ ok: false, message: expect.stringContaining("没找到 Claude Code 的命令 claude") });
   });
 });

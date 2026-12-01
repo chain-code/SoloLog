@@ -104,23 +104,11 @@ export function isTrue(value: unknown): boolean {
   return value === true || (typeof value === "string" && value.trim().toLowerCase() === "true");
 }
 
-function asTextList(value: unknown): string[] {
-  if (Array.isArray(value)) {
-    return value.map(asText).filter((item): item is string => item !== undefined);
-  }
-  const single = asText(value);
-  return single ? [single] : [];
-}
-
 /** 文章属性（docs/architecture.md 2.2 节） */
 export function readDocProps(fields: Record<string, unknown>): DocProps {
-  const date = fields.date instanceof Date ? fields.date.toISOString() : asText(fields.date);
   return {
     title: asText(fields.title),
     weight: asInteger(fields.weight),
-    date,
-    description: asText(fields.description),
-    tags: asTextList(fields.tags),
     private: isTrue(fields.draft),
     flat: fields.bookflatsection === true,
     collapse: fields.bookcollapsesection === true,

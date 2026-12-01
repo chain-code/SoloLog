@@ -86,10 +86,18 @@ module.exports = {
     {
       name: "ai-service-injected",
       comment:
-        "AI 服务（带两个 SDK）由应用注入 createCore：core 里 ai/ 以外的代码只能引它的类型，运行时只经 @sololog/core/ai 引入，MCP 的单文件里就没有它（docs/architecture.md 7.1 节）",
+        "AI 服务（拉起 AI 工具）由应用注入 createCore：core 里 ai/ 以外的代码只能引它的类型（不注入时用的 backend.ts 除外），运行时只经 @sololog/core/ai 引入，MCP 的单文件里就没有它（docs/architecture.md 1.6、7.1 节）",
       severity: "error",
       from: { path: "^packages/(core/src|mcp/src)/", pathNot: "^packages/core/src/ai/" },
-      to: { path: "^packages/core/src/ai/(service|client|embed|index)\\.ts$", dependencyTypesNot: ["type-only"] },
+      to: { path: "^packages/core/src/ai/", pathNot: "^packages/core/src/ai/backend\\.ts$", dependencyTypesNot: ["type-only"] },
+    },
+    {
+      name: "image-service-injected",
+      comment:
+        "图床服务（ali-oss）由应用注入 createCore：core 里 images/ 以外的代码只能引它的类型，运行时只经 @sololog/core/images 引入，MCP 的单文件里就没有它和 ali-oss（docs/architecture.md 1.6、3.7 节）",
+      severity: "error",
+      from: { path: "^packages/(core/src|mcp/src)/", pathNot: "^packages/core/src/images/" },
+      to: { path: ["^packages/core/src/images/", "node_modules/ali-oss/"], dependencyTypesNot: ["type-only"] },
     },
     {
       name: "main-not-renderer",

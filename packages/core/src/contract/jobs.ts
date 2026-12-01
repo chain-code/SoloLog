@@ -1,19 +1,17 @@
 /**
- * 任务（J-1～J-6，docs/architecture.md 5.1 节）：上传、发布、备份、生成向量（A-8）。
+ * 任务（J-1～J-5，docs/architecture.md 5.1 节）：上传、发布。
  * 任务的状态由主进程推给界面（job.state），日志另外推新增的行（job.log）。
  */
-export const JOB_KINDS = ["upload", "publish", "backup", "embed"] as const;
+export const JOB_KINDS = ["upload", "publish"] as const;
 export type JobKind = (typeof JOB_KINDS)[number];
 
 /** 界面上的名字：「上传任务正在执行」「开始上传」 */
-export const JOB_NAMES: Record<JobKind, string> = { upload: "上传", publish: "发布", backup: "备份", embed: "生成向量" };
+export const JOB_NAMES: Record<JobKind, string> = { upload: "上传", publish: "发布" };
 
 /** J-1 的阶段条：每种任务依次经过的阶段 */
 export const JOB_STAGES: Record<JobKind, readonly string[]> = {
   upload: ["add", "commit", "pull", "push"],
   publish: ["build", "check", "add", "commit", "push"],
-  backup: ["prepare", "scan", "copy"],
-  embed: ["scan", "embed"],
 };
 
 export type JobStatus = "running" | "success" | "failed" | "conflict" | "cancelled";
@@ -68,10 +66,6 @@ export interface JobResult {
   conflictNotes?: string[];
   /** 发布：私有检查（P-5） */
   privateCheck?: PrivateCheckResult;
-  /** 备份：这次备份的目录（P-6） */
-  snapshotPath?: string;
-  /** 生成向量：已处理 / 要生成的片段数（A-8） */
-  embed?: { done: number; total: number };
 }
 
 /** 面板里「这次任务用到的路径」（J-1） */

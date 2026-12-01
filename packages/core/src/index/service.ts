@@ -2,7 +2,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import MiniSearch, { type SearchResult } from "minisearch";
 import pLimit from "p-limit";
-import type { DocLinks, DocRef, IndexStatus, SearchHit, SearchSection, TagCount } from "../contract/search.ts";
+import type { IndexStatus, SearchHit, SearchSection } from "../contract/search.ts";
 import { silentLogger, type Logger } from "../logger.ts";
 import { vaultId } from "../settings/state.ts";
 import { writeFileAtomic } from "../util/fsx.ts";
@@ -11,13 +11,12 @@ import { isPlainObject, stripMarkdownExtension } from "../util/text.ts";
 import { asText, isTrue, parseFrontMatterInner } from "../vault/frontMatter.ts";
 import { splitFile } from "../vault/frontMatterEdit.ts";
 import { isInsideRoot } from "../vault/paths.ts";
-import { tagsOf } from "../vault/tree.ts";
 import { isIgnoredPath } from "../vault/watcher.ts";
-import { analyzeDoc, type Chunk } from "./chunk.ts";
-import { type QueryWord, queryWords, retrievalWords, tokenize, tokenizeQuery } from "./tokenize.ts";
+import { type Chunk, chunkDoc } from "./chunk.ts";
+import { type QueryWord, queryWords, retrievalWords, tokenize } from "./tokenize.ts";
 
-/** 缓存的格式；切词、切片段的规则变了就加一，旧缓存作废重建 */
-const CACHE_VERSION = 5;
+/** 缓存的格式；切词、切片段的规则变了就加一，旧缓存作废重建（6：去掉了链接和快速打开的小索引） */
+const CACHE_VERSION = 6;
 const READ_CONCURRENCY = 16;
 /**
  * 有改动以后，这么久没有新的改动、也没人搜索，才写缓存：写的时候整个索引要序列化，worker 卡一阵（295 篇约 0.6 秒，
@@ -43,9 +42,9 @@ export interface SearchOptions {
   dir?: string;
 }
 
-/** 一个片段的原文和位置（问答的检索、语义搜索用：A-2、S-7） */
+/** 一个片段的原文和位置（问答的检索用：A-2） */
 export interface IndexedChunk {
-  /** <文章路径>#<序号>，和 chunk.ts、向量的一样 */
+  /** <文章路径>#<序号>，和 chunk.ts 的一样 */
   id: string;
   path: string;
   docTitle: string;
@@ -56,25 +55,17 @@ export interface IndexedChunk {
 }
 
 /**
- * 搜索、标签、链接（S-1～S-4，docs/architecture.md 6.2、6.3 节）。应用里跑在 worker 线程（worker.ts），
+ * 全文搜索、问答的检索（S-1、A-2，docs/architecture.md 6.2、6.4 节）。应用里跑在 worker 线程（worker.ts），
  * MCP、测试在进程内直接用 SearchService；两者都实现这个接口。
  */
 export interface SearchIndex {
-  /** 打开一个内容仓库：先载入缓存，再按文件的变化补上。建好之前搜索、标签、链接都是空的 */
+  /** 打开一个内容仓库：先载入缓存，再按文件的变化补上。建好之前搜索、检索都是空的 */
   open(vaultRoot: string): Promise<void>;
   update(batch: IndexBatch): Promise<void>;
   /** dir：只要这个目录（相对 docs/，真实的大小写）下的文章，在排序、截断之前筛（外部工具的 search_notes，M-2） */
   search(query: string, limit?: number, options?: SearchOptions): Promise<SearchHit[]>;
-  /** 问答的全文检索（A-2，6.5 节）：按片段排，带原文；问句里的词不要求都命中 */
+  /** 问答的全文检索（A-2，6.4 节）：按片段排，带原文；问句里的词不要求都命中 */
   retrieve(query: string, limit?: number): Promise<Array<IndexedChunk & { score: number }>>;
-  /** 按 ID 取片段（语义搜索按向量找到的，S-7）；已经不在的跳过 */
-  chunks(ids: string[]): Promise<IndexedChunk[]>;
-  quickOpen(query: string, limit?: number): Promise<DocRef[]>;
-  refs(paths: string[]): Promise<DocRef[]>;
-  /** excludePrivate：只数非私有文章的标签（A-9：整理建议交给模型的已有标签） */
-  tags(options?: { excludePrivate?: boolean }): Promise<TagCount[]>;
-  byTag(tag: string): Promise<DocRef[]>;
-  links(docPath: string): Promise<DocLinks>;
   status(): Promise<IndexStatus>;
   close(): Promise<void>;
 }
@@ -83,8 +74,6 @@ interface DocRecord {
   path: string;
   title: string;
   private: boolean;
-  tags: string[];
-  links: string[];
   mtimeMs: number;
   size: number;
   version: string;
@@ -100,19 +89,12 @@ interface ChunkFields {
   text: string;
 }
 
-interface QuickFields {
-  id: string;
-  title: string;
-  where: string;
-}
-
 interface CacheFile {
   version: number;
   vaultRoot: string;
   docs: DocRecord[];
   texts: Array<[string, string]>;
   fulltext: unknown;
-  quick: unknown;
 }
 
 type ChunkResult = SearchResult & { path: string; heading: string; headingNo: number };
@@ -132,31 +114,9 @@ const FULLTEXT_OPTIONS = {
   },
 };
 
-const QUICK_OPTIONS = {
-  idField: "id",
-  fields: ["title", "where"],
-  tokenize: (text: string) => tokenize(text),
-  processTerm: (term: string) => term,
-  searchOptions: {
-    tokenize: (text: string) => tokenizeQuery(text),
-    processTerm: (term: string) => term,
-    boost: { title: 2 },
-    combineWith: "AND" as const,
-    prefix: true,
-    // 英文长词允许打错一两个字母；中文不做模糊
-    fuzzy: (term: string) => (/^[a-z0-9]{5,}$/.test(term) ? 0.2 : false),
-  },
-};
-
-/** 文章路径 → 显示用的「所在目录」：路径里的文件夹名 */
+/** 文章路径 → 所在目录的路径（根层是空串） */
 function folderOf(docPath: string): string {
   return path.posix.dirname(docPath).replace(/^\.$/, "");
-}
-
-/** 快速打开（S-2）按路径匹配的部分：各级文件夹名和文件名（目录页不算文件名） */
-function whereOf(docPath: string): string {
-  const name = path.posix.basename(docPath);
-  return [...folderOf(docPath).split("/"), name === "_index.md" ? "" : stripMarkdownExtension(name)].filter(Boolean).join(" ");
 }
 
 function titleOf(docPath: string, fields: Record<string, unknown>): string {
@@ -242,7 +202,6 @@ export class SearchService implements SearchIndex {
   #docsReal = "";
   #cacheFile = "";
   #fulltext = new MiniSearch<ChunkFields>(FULLTEXT_OPTIONS);
-  #quick = new MiniSearch<QuickFields>(QUICK_OPTIONS);
   #docs = new Map<string, DocRecord>();
   #texts = new Map<string, string>();
   #status: IndexStatus = { ready: false, done: 0, total: 0 };
@@ -274,7 +233,6 @@ export class SearchService implements SearchIndex {
 
   #reset(): void {
     this.#fulltext = new MiniSearch<ChunkFields>(FULLTEXT_OPTIONS);
-    this.#quick = new MiniSearch<QuickFields>(QUICK_OPTIONS);
     this.#docs.clear();
     this.#texts.clear();
     this.#dirty = false;
@@ -355,7 +313,7 @@ export class SearchService implements SearchIndex {
         this.#scheduleSave();
       }
       if (this.#changes !== before) {
-        // 推一次状态：界面的搜索结果、标签、链接跟着重读
+        // 推一次状态：界面的搜索结果跟着重读
         this.#setStatus({ ...this.#status });
       }
     });
@@ -434,7 +392,7 @@ export class SearchService implements SearchIndex {
   }
 
   /**
-   * 问答的全文检索（A-2，docs/architecture.md 6.5 节）：问句是一整句话，切出来的词（「共识」「算法」「怎么」）
+   * 问答的全文检索（A-2，docs/architecture.md 6.4 节）：问句是一整句话，切出来的词（「共识」「算法」「怎么」）
    * 不可能都命中，所以每个词各搜一次，片段按命中的词数、再按得分排，只命中一部分词的也要。切词见 retrievalWords。
    */
   async retrieve(query: string, limit = 20): Promise<Array<IndexedChunk & { score: number }>> {
@@ -463,16 +421,6 @@ export class SearchService implements SearchIndex {
       });
   }
 
-  async chunks(ids: string[]): Promise<IndexedChunk[]> {
-    if (!this.#usable()) {
-      return [];
-    }
-    return ids.flatMap((id) => {
-      const chunk = this.#chunkOf(id);
-      return chunk ? [chunk] : [];
-    });
-  }
-
   #chunkOf(id: string): IndexedChunk | null {
     const fields = this.#fulltext.getStoredFields(id) as Partial<ChunkFields> | undefined;
     const text = this.#texts.get(id);
@@ -489,69 +437,6 @@ export class SearchService implements SearchIndex {
       text,
       private: record.private,
     };
-  }
-
-  async quickOpen(query: string, limit = 20): Promise<DocRef[]> {
-    this.#touch();
-    if (tokenizeQuery(query).length === 0 || !this.#usable()) {
-      return [];
-    }
-    return this.refs(
-      this.#quick
-        .search(query)
-        .slice(0, limit)
-        .map((result) => String(result.id)),
-    );
-  }
-
-  async refs(paths: string[]): Promise<DocRef[]> {
-    if (!this.#usable()) {
-      return [];
-    }
-    return paths.flatMap((docPath) => {
-      const record = this.#docs.get(docPath);
-      return record ? [{ path: record.path, title: record.title, private: record.private }] : [];
-    });
-  }
-
-  async tags(options: { excludePrivate?: boolean } = {}): Promise<TagCount[]> {
-    this.#touch();
-    if (!this.#usable()) {
-      return [];
-    }
-    const counts = new Map<string, number>();
-    for (const record of this.#docs.values()) {
-      if (options.excludePrivate && record.private) {
-        continue;
-      }
-      for (const tag of new Set(record.tags)) {
-        counts.set(tag, (counts.get(tag) ?? 0) + 1);
-      }
-    }
-    return [...counts]
-      .map(([tag, count]) => ({ tag, count }))
-      .sort((a, b) => b.count - a.count || (a.tag < b.tag ? -1 : a.tag > b.tag ? 1 : 0));
-  }
-
-  async byTag(tag: string): Promise<DocRef[]> {
-    this.#touch();
-    if (!this.#usable()) {
-      return [];
-    }
-    return [...this.#docs.values()]
-      .filter((record) => record.tags.includes(tag))
-      .sort((a, b) => a.title.localeCompare(b.title, "zh"))
-      .map((record) => ({ path: record.path, title: record.title, private: record.private }));
-  }
-
-  async links(docPath: string): Promise<DocLinks> {
-    this.#touch();
-    if (!this.#usable()) {
-      return { incoming: [], outgoing: [] };
-    }
-    const record = this.#docs.get(docPath);
-    const incoming = [...this.#docs.values()].filter((item) => item.path !== docPath && item.links.includes(docPath)).map((item) => item.path);
-    return { incoming: await this.refs(incoming.sort()), outgoing: await this.refs(record?.links ?? []) };
   }
 
   async status(): Promise<IndexStatus> {
@@ -684,15 +569,12 @@ export class SearchService implements SearchIndex {
       path: docPath,
       title: titleOf(docPath, fields),
       private: isTrue(fields.draft),
-      tags: tagsOf(fields),
-      links: [],
       mtimeMs: info.mtimeMs,
       size: info.size,
       version,
       chunks: 0,
     };
-    const { chunks, links } = analyzeDoc({ path: docPath, title: record.title, body: split.body, private: record.private });
-    record.links = links;
+    const chunks = chunkDoc({ path: docPath, title: record.title, body: split.body, private: record.private });
     record.chunks = chunks.length;
     this.#add(record, chunks);
   }
@@ -712,7 +594,6 @@ export class SearchService implements SearchIndex {
       })),
     );
     chunks.forEach((chunk) => this.#texts.set(chunk.id, chunk.text));
-    this.#quick.add({ id: record.path, title: record.title, where: whereOf(record.path) });
   }
 
   #remove(docPath: string): void {
@@ -729,9 +610,6 @@ export class SearchService implements SearchIndex {
       }
       this.#texts.delete(id);
     }
-    if (this.#quick.has(docPath)) {
-      this.#quick.discard(docPath);
-    }
     this.#docs.delete(docPath);
   }
 
@@ -747,10 +625,7 @@ export class SearchService implements SearchIndex {
     }
     try {
       const cache = raw as unknown as CacheFile;
-      const fulltext = MiniSearch.loadJS<ChunkFields>(cache.fulltext as Parameters<typeof MiniSearch.loadJS>[0], FULLTEXT_OPTIONS);
-      const quick = MiniSearch.loadJS<QuickFields>(cache.quick as Parameters<typeof MiniSearch.loadJS>[0], QUICK_OPTIONS);
-      this.#fulltext = fulltext;
-      this.#quick = quick;
+      this.#fulltext = MiniSearch.loadJS<ChunkFields>(cache.fulltext as Parameters<typeof MiniSearch.loadJS>[0], FULLTEXT_OPTIONS);
       this.#docs = new Map(cache.docs.map((record) => [record.path, record]));
       this.#texts = new Map(cache.texts);
     } catch (error) {
@@ -774,7 +649,7 @@ export class SearchService implements SearchIndex {
     this.#saveTimer.unref?.();
   }
 
-  /** 有人在用（搜索、看标签、链接）：等着写的缓存再往后推（还是原来要等的那么久） */
+  /** 有人在用（搜索、检索）：等着写的缓存再往后推（还是原来要等的那么久） */
   #touch(): void {
     if (this.#saveTimer) {
       this.#scheduleSave(this.#saveDelay);
@@ -792,7 +667,6 @@ export class SearchService implements SearchIndex {
       docs: [...this.#docs.values()],
       texts: [...this.#texts],
       fulltext: this.#fulltext.toJSON(),
-      quick: this.#quick.toJSON(),
     };
     try {
       await fs.mkdir(path.dirname(this.#cacheFile), { recursive: true });

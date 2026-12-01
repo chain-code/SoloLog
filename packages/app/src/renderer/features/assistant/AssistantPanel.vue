@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import type { AiSource, AiTurn } from "@sololog/core/contract";
-import { ElAlert, ElButton, ElDropdown, ElDropdownItem, ElDropdownMenu, ElInput, ElScrollbar, ElSegmented } from "element-plus";
-import { ChevronDown, LoaderCircle, SquarePen, Trash2 } from "lucide-vue-next";
+import { ElAlert, ElButton, ElDropdown, ElDropdownItem, ElDropdownMenu, ElInput, ElOption, ElScrollbar, ElSelect } from "element-plus";
+import { ArrowUp, ChevronDown, LoaderCircle, Square, SquarePen, Trash2 } from "lucide-vue-next";
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { confirmDanger } from "../../components/confirm.ts";
 import { messageOf } from "../../api/index.ts";
-import { PRIVATE_BLOCKED_REASON, useAssistantStore } from "../../stores/assistant.ts";
+import { useAssistantStore } from "../../stores/assistant.ts";
 import { useDocStore } from "../../stores/doc.ts";
 import { useUiStore } from "../../stores/ui.ts";
 import { useOpenAtSection } from "../../shell/openAtSection.ts";
@@ -15,8 +15,9 @@ import AnswerView from "./AnswerView.vue";
 import SaveAsDocDialog from "./SaveAsDocDialog.vue";
 
 /**
- * 右边栏的「AI 助手」（A-2、A-3、A-6、A-10、A-11）：上面是对话（新建、历史、删除），中间是问答，下面是范围和输入框。
- * Enter 发送，Shift+Enter 换行（输入法组字时的 Enter 不算）；生成中可以停止，已经生成的部分保留。
+ * 右边栏的「AI 助手」（A-2～A-4、A-6、A-10、A-11）：上面是对话（新建、历史、删除），中间是问答（划词的「问 AI」「AI 搜索」
+ * 也在这里新开一轮），下面是输入框，范围、用的是哪个工具、发送都在框里。Enter 发送，Shift+Enter 换行（输入法组字时的 Enter 不算）；
+ * 生成中可以停止，已经生成的部分保留。
  */
 const assistant = useAssistantStore();
 const docs = useDocStore();
@@ -29,11 +30,10 @@ const saveTarget = ref<{ conversationId: string; turnId?: string; title: string 
 
 /** 当前打开的文章（「当前文章」范围用）：目录页也算，首页不算 */
 const docPath = computed(() => (docs.doc && docs.doc.kind !== "home" ? docs.doc.path : null));
-const needsKey = computed(() => assistant.status !== null && !assistant.status.keys.anthropic);
 const title = computed(() => assistant.conversation?.title ?? "新对话");
 const scopeOptions = computed(() => [
-  { label: "整个知识库", value: "vault" },
-  { label: "当前文章", value: "doc", disabled: !docPath.value || assistant.privateDocBlocked },
+  { label: "整个知识库", value: "vault", disabled: false },
+  { label: "当前文章", value: "doc", disabled: !docPath.value },
 ]);
 
 onMounted(() => {
@@ -41,9 +41,9 @@ onMounted(() => {
   void assistant.loadConversations();
 });
 
-// 没有打开文章、这篇是私有的而设置里不让 AI 读（A-9）时「当前文章」不可用，落回整个知识库
-watch([docPath, () => assistant.privateDocBlocked], ([path, blocked]) => {
-  if ((!path || blocked) && assistant.scope === "doc") {
+// 没有打开文章时「当前文章」不可用，落回整个知识库
+watch(docPath, (path) => {
+  if (!path && assistant.scope === "doc") {
     assistant.scope = "vault";
   }
 });
@@ -90,10 +90,15 @@ function openSource(source: AiSource): void {
   void openAtSection(source.path, { heading: source.heading, headingNo: source.headingNo });
 }
 
+/** 存为文章的默认标题：问题；AI 搜索没有问题，取选中的文字（A-6） */
+function titleOf(turn: AiTurn | undefined): string | undefined {
+  return turn ? turn.question || turn.quote?.text : undefined;
+}
+
 function saveTurn(turn: AiTurn): void {
   const id = assistant.conversation?.id;
   if (id) {
-    saveTarget.value = { conversationId: id, turnId: turn.id, title: turn.question };
+    saveTarget.value = { conversationId: id, turnId: turn.id, title: titleOf(turn) ?? "" };
   }
 }
 
@@ -101,7 +106,7 @@ function saveConversation(): void {
   const current = assistant.conversation;
   if (current) {
     // A-6：标题默认取第一个问题（对话的标题是截短了的）
-    saveTarget.value = { conversationId: current.id, title: current.turns[0]?.question ?? current.title };
+    saveTarget.value = { conversationId: current.id, title: titleOf(current.turns[0]) ?? current.title };
   }
 }
 
@@ -197,21 +202,6 @@ const dateFormat = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "nu
       </ElButton>
     </header>
 
-    <ElAlert
-      v-if="needsKey"
-      class="need-key"
-      type="info"
-      :closable="false"
-      title="还没有填 Anthropic 的 API 密钥"
-    >
-      <ElButton
-        size="small"
-        @click="ui.settingsOpen = true"
-      >
-        打开设置
-      </ElButton>
-    </ElAlert>
-
     <ElScrollbar
       ref="scroller"
       class="messages"
@@ -220,14 +210,25 @@ const dateFormat = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "nu
         v-if="assistant.turns.length === 0 && !assistant.pending"
         class="welcome"
       >
-        问知识库里的内容：「整个知识库」先检索相关的片段再回答，回答里标出引用的出处；「当前文章」把正在看的这篇整篇交给模型。
+        问知识库里的内容：「整个知识库」先检索相关的片段再回答，回答里标出引用的出处；「当前文章」把正在看的这篇整篇交给 AI。在正文里选中一段文字，还可以「问 AI」「AI 搜索」。
       </p>
       <article
         v-for="turn in assistant.turns"
         :key="turn.id"
         class="turn"
       >
+        <blockquote
+          v-if="turn.quote"
+          class="quote-ref"
+          :title="turn.quote.title"
+        >
+          {{ turn.quote.text }}
+        </blockquote>
         <div class="question">
+          <span
+            v-if="turn.mode === 'search'"
+            class="mode-tag"
+          >AI 搜索</span>
           {{ turn.question }}
           <span
             v-if="turn.scope === 'doc'"
@@ -244,7 +245,18 @@ const dateFormat = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "nu
         v-if="assistant.pending"
         class="turn"
       >
+        <blockquote
+          v-if="assistant.pending.quote"
+          class="quote-ref"
+          :title="assistant.pending.quote.title"
+        >
+          {{ assistant.pending.quote.text }}
+        </blockquote>
         <div class="question">
+          <span
+            v-if="assistant.pending.mode === 'search'"
+            class="mode-tag"
+          >AI 搜索</span>
           {{ assistant.pending.question }}
         </div>
         <div
@@ -259,9 +271,8 @@ const dateFormat = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "nu
           />
           <div class="failed-actions">
             <ElButton
-              v-if="assistant.pending.error.code === 'not_configured'"
               size="small"
-              @click="ui.settingsOpen = true"
+              @click="ui.openSettings('ai')"
             >
               打开设置
             </ElButton>
@@ -301,18 +312,6 @@ const dateFormat = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "nu
     </ElScrollbar>
 
     <footer class="composer">
-      <ElSegmented
-        v-model="assistant.scope"
-        size="small"
-        :options="scopeOptions"
-        :disabled="assistant.busy"
-      />
-      <p
-        v-if="docPath && assistant.privateDocBlocked"
-        class="scope-note"
-      >
-        「当前文章」不可用：{{ PRIVATE_BLOCKED_REASON }}
-      </p>
       <ElInput
         v-model="draft"
         type="textarea"
@@ -323,21 +322,44 @@ const dateFormat = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "nu
         @keydown="onKeydown"
       />
       <div class="composer-actions">
+        <ElSelect
+          v-model="assistant.scope"
+          class="scope"
+          aria-label="范围"
+          :disabled="assistant.busy"
+          :fit-input-width="false"
+        >
+          <ElOption
+            v-for="option in scopeOptions"
+            :key="option.value"
+            :value="option.value"
+            :label="option.label"
+            :disabled="option.disabled"
+          />
+        </ElSelect>
+        <span
+          class="tool-name"
+          :title="assistant.toolProblem ?? undefined"
+        >{{ assistant.toolName ? `用 ${assistant.toolName} 回答` : "" }}{{ assistant.toolProblem ? "（没找到命令）" : "" }}</span>
         <ElButton
           v-if="assistant.busy"
-          size="small"
+          class="send"
+          title="停止"
+          aria-label="停止"
           @click="assistant.stop()"
         >
-          停止
+          <Square />
         </ElButton>
         <ElButton
           v-else
-          size="small"
+          class="send"
           type="primary"
+          title="发送（Enter）"
+          aria-label="发送"
           :disabled="!draft.trim()"
           @click="send"
         >
-          发送
+          <ArrowUp />
         </ElButton>
       </div>
     </footer>
@@ -354,19 +376,12 @@ const dateFormat = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "nu
   min-height: 0;
 }
 
-.scope-note {
-  margin: 0;
-  color: var(--text-tertiary);
-  font-size: var(--font-size-tiny);
-  line-height: 1.5;
-}
-
 .assistant-head {
   display: flex;
   flex: none;
   align-items: center;
   gap: 2px;
-  padding: 0 4px 6px;
+  padding-bottom: 6px;
 }
 
 /* 下拉的根元素才是这一行里的一项：占满剩下的宽度，标题太长时省略，不把右边的按钮挤出去 */
@@ -375,25 +390,28 @@ const dateFormat = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "nu
   min-width: 0;
 }
 
-.assistant-head .el-button + .el-button {
+.assistant-head .el-button {
+  width: 24px;
+  height: 24px;
   margin-left: 0;
+  padding: 0;
+  color: var(--icon);
 }
 
 .conversation-title {
   display: flex;
-  flex: 1;
   align-items: center;
   gap: 4px;
   min-width: 0;
-  padding: 2px 4px;
+  max-width: 100%;
+  padding: 3px 6px;
   border: 0;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius);
   background: none;
   color: var(--text);
   font: inherit;
-  font-size: var(--font-size-ui);
+  font-size: var(--font-size-small);
   font-weight: 600;
-  cursor: pointer;
 }
 
 .conversation-title span {
@@ -406,11 +424,16 @@ const dateFormat = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "nu
   background: var(--hover);
 }
 
-.chevron,
+.chevron {
+  flex: none;
+  width: 13px;
+  height: 13px;
+}
+
 .icon {
   flex: none;
-  width: 14px;
-  height: 14px;
+  width: 15px;
+  height: 15px;
 }
 
 .history-title {
@@ -422,13 +445,8 @@ const dateFormat = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "nu
 
 .history-time {
   margin-left: 12px;
-  color: var(--text-tertiary);
+  opacity: 0.65;
   font-size: var(--font-size-tiny);
-}
-
-.need-key {
-  flex: none;
-  margin: 0 4px 8px;
 }
 
 .messages {
@@ -444,27 +462,48 @@ const dateFormat = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "nu
 }
 
 .turn {
-  padding: 8px 4px 12px;
+  padding: 4px 0 12px;
 }
 
-.turn + .turn {
-  border-top: 1px solid var(--separator);
-}
-
+/* 问题：右边的蓝色气泡 */
 .question {
-  margin-bottom: 8px;
-  padding: 6px 10px;
-  border-radius: var(--radius);
-  background: var(--accent-soft);
-  font-size: var(--font-size-ui);
+  width: fit-content;
+  max-width: 88%;
+  margin: 0 0 10px auto;
+  padding: 6px 11px;
+  border-radius: var(--radius-panel) var(--radius-panel) var(--radius-small) var(--radius-panel);
+  background: var(--accent);
+  color: var(--text-on-accent);
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
 
 .scope-tag {
   margin-left: 6px;
+  opacity: 0.8;
+  font-size: var(--font-size-tiny);
+}
+
+.mode-tag {
+  margin-right: 6px;
+  opacity: 0.85;
+  font-size: var(--font-size-tiny);
+  font-weight: 600;
+}
+
+/* 划词引用的那段（A-4）：最多显示三行 */
+.quote-ref {
+  display: -webkit-box;
+  overflow: hidden;
+  margin: 0 0 6px 12%;
+  padding-left: 8px;
+  border-left: 3px solid var(--selected);
   color: var(--text-secondary);
   font-size: var(--font-size-tiny);
+  line-height: 1.5;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  white-space: pre-wrap;
 }
 
 .thinking {
@@ -482,20 +521,18 @@ const dateFormat = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "nu
   animation: spin 1s linear infinite;
 }
 
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 .streaming {
-  line-height: 1.65;
-  font-size: var(--font-size-ui);
+  line-height: 1.6;
   overflow-wrap: anywhere;
 }
 
 .streaming :deep(p) {
   margin: 0 0 8px;
+}
+
+.streaming :deep(a) {
+  color: var(--accent-text);
+  text-decoration: none;
 }
 
 .failed-actions {
@@ -504,17 +541,74 @@ const dateFormat = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "nu
   margin-top: 6px;
 }
 
+.failed-actions .el-button {
+  margin-left: 0;
+}
+
+/* 输入框：一个圆角的整体，范围、工具名、发送都在里面 */
 .composer {
-  display: flex;
   flex: none;
-  flex-direction: column;
-  gap: 6px;
-  padding: 8px 4px 0;
-  border-top: 1px solid var(--separator);
+  margin-top: 8px;
+  padding: 6px 8px 8px;
+  border-radius: var(--radius-dialog);
+  background: var(--control-bg);
+  box-shadow: var(--shadow-field);
+}
+
+.composer:focus-within {
+  box-shadow: 0 0 0 1px var(--accent) inset, var(--focus-ring);
+}
+
+.composer :deep(.el-textarea__inner),
+.composer :deep(.el-textarea__inner:focus) {
+  padding: 2px;
+  background: transparent;
+  box-shadow: none;
 }
 
 .composer-actions {
   display: flex;
-  justify-content: flex-end;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.scope {
+  width: 92px;
+  flex: none;
+}
+
+.scope :deep(.el-select__wrapper),
+.scope :deep(.el-select__wrapper.is-focused) {
+  min-height: 22px;
+  padding: 0 6px;
+  background: var(--hover);
+  box-shadow: none;
+  font-size: var(--font-size-small);
+  line-height: 20px;
+}
+
+.tool-name {
+  overflow: hidden;
+  flex: 1;
+  min-width: 0;
+  color: var(--text-secondary);
+  font-size: var(--font-size-tiny);
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.send {
+  width: 24px;
+  height: 24px;
+  flex: none;
+  padding: 0;
+  border-radius: var(--radius-pill);
+}
+
+.send svg {
+  width: 14px;
+  height: 14px;
 }
 </style>

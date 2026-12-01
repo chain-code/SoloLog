@@ -1,16 +1,22 @@
 <script setup lang="ts">
 import { ElButton, ElTooltip } from "element-plus";
 import { computed, type Component } from "vue";
-import { availability, runCommand } from "./commands.ts";
+import { availability, keysOf, runCommand } from "./commands.ts";
 
 /**
- * 工具栏上执行一个登记过的命令的图标按钮（U-2）：
+ * 工具栏上执行一个登记过的命令的图标按钮（U-2；左边栏右上角的开关也是它）：
  * 不可用时是灰的，鼠标移上去显示原因；可用时显示命令名和快捷键。
  */
-const props = defineProps<{ command: string; icon: Component; label: string; hint?: string; active?: boolean }>();
+const props = defineProps<{ command: string; icon: Component; label: string; hint?: string }>();
 
 const state = computed(() => availability(props.command));
-const tip = computed(() => (state.value === true ? (props.hint ?? props.label) : state.value));
+const tip = computed(() => {
+  if (state.value !== true) {
+    return state.value;
+  }
+  const keys = keysOf(props.command);
+  return keys ? `${props.hint ?? props.label}（${keys}）` : (props.hint ?? props.label);
+});
 </script>
 
 <template>
@@ -23,7 +29,6 @@ const tip = computed(() => (state.value === true ? (props.hint ?? props.label) :
     <span class="toolbar-button-wrap">
       <ElButton
         class="toolbar-button"
-        :class="{ active }"
         text
         :aria-label="label"
         :disabled="state !== true"
@@ -44,24 +49,11 @@ const tip = computed(() => (state.value === true ? (props.hint ?? props.label) :
   width: 30px;
   height: 28px;
   padding: 0;
-  border-radius: var(--radius-sm);
-  color: var(--text-secondary);
-  font-size: 17px;
+  color: var(--icon);
 }
 
 .toolbar-button :deep(svg) {
   width: 17px;
   height: 17px;
-}
-
-.toolbar-button:not(.is-disabled):hover,
-.toolbar-button.active {
-  background: var(--hover);
-  color: var(--text);
-}
-
-.toolbar-button.is-disabled {
-  color: var(--text-tertiary);
-  background: transparent;
 }
 </style>

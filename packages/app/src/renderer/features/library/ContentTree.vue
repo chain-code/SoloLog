@@ -1,21 +1,21 @@
 <script setup lang="ts">
 import type { TreeNode } from "@sololog/core/contract";
 import { ElButton, ElTooltip, ElTree, type FilterNodeMethodFunction, type TreeInstance } from "element-plus";
-import { Bookmark, ChevronRight, FileText, Folder, FolderOpen, Lock, Plus, X } from "lucide-vue-next";
+import { ChevronRight, FileText, Folder, Lock, Plus, Star, X } from "lucide-vue-next";
 import { computed, nextTick, ref, watch } from "vue";
 import { collectAncestorKeys, directIndexPath, findNode, matchesKeyword } from "../../stores/treeUtils.ts";
 
 /**
- * 目录树（L-1～L-6、L-13）：ElTree 负责展开收起、过滤、键盘操作；这里只接上 Hugo 目录的规则和 macOS 边栏的样子。
- * 第一层的 bookFlatSection 目录显示成分组标题。
- * 编辑模式（editable）下：目录后面有「＋」新建文章、文章后面有「×」删除、右键菜单、把文章拖到目录上移动（L-7～L-11）。
+ * 目录树（L-1～L-6、L-13）：ElTree 负责展开收起、过滤、键盘操作、每层的缩进；这里接上 Hugo 目录的规则，
+ * 画图标和每一层的参考线（docs/architecture.md 1.7 节）。第一层的目录加粗。
+ * 结构操作随时可用（通用规则 10）：鼠标移到那一行时目录后面出现「＋」新建文章、文章后面出现「×」删除；
+ * 右键菜单、把文章拖到目录上移动（L-7～L-11）。
  */
 const props = defineProps<{
   nodes: TreeNode[];
   activePath: string;
   openKeys: Set<string>;
   keyword: string;
-  editable: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -26,7 +26,13 @@ const emit = defineEmits<{
   trash: [article: TreeNode];
   menu: [node: TreeNode];
   drop: [article: TreeNode, section: TreeNode];
+  dropCancelled: [];
 }>();
+
+/** 每深一层缩进多少（px） */
+const INDENT = 16;
+/** 展开箭头占的宽度的一半（px）：参考线对着上一层的箭头 */
+const GUIDE_OFFSET = 9;
 
 const tree = ref<TreeInstance>();
 /**
@@ -36,7 +42,8 @@ const tree = ref<TreeInstance>();
 const expandedKeys = computed(() => [...props.openKeys]);
 const activeKey = computed(() => findNode(props.nodes, props.activePath)?.key ?? "");
 const ancestorKeys = computed(() => new Set(collectAncestorKeys(props.nodes, props.activePath)));
-const groupKeys = computed(() => new Set(props.nodes.filter((node) => node.type === "section" && node.flat).map((node) => node.key)));
+/** 第一层的目录：加粗 */
+const topKeys = computed(() => new Set(props.nodes.filter((node) => node.type === "section").map((node) => node.key)));
 
 const treeProps = {
   label: "title",
@@ -46,7 +53,7 @@ const treeProps = {
     return {
       "is-active": node.key === activeKey.value,
       "contains-active": ancestorKeys.value.has(node.key),
-      "is-group": groupKeys.value.has(node.key),
+      "is-top": topKeys.value.has(node.key),
     };
   },
 };
@@ -77,6 +84,12 @@ function asNode(data: unknown): TreeNode {
   return data as TreeNode;
 }
 
+/** 目录、特殊目录（L-5）、文章的图标 */
+function iconOf(data: unknown) {
+  const node = asNode(data);
+  return node.type === "article" ? FileText : node.special ? Star : Folder;
+}
+
 function onClick(data: unknown): void {
   const node = asNode(data);
   const indexPath = directIndexPath(node);
@@ -97,21 +110,29 @@ function onCollapse(data: unknown): void {
 
 /** L-9：只拖文章，只能放进目录里 */
 function allowDrag(node: { data: unknown }): boolean {
-  return props.editable && asNode(node.data).type === "article";
+  return asNode(node.data).type === "article";
 }
 
 function allowDrop(_dragging: unknown, drop: { data: unknown }, type: "prev" | "inner" | "next"): boolean {
   return type === "inner" && asNode(drop.data).type === "section";
 }
 
+/**
+ * 这次拖动有没有真的在树上松开：按 Esc 取消、拖到正文区松开时 ElTree 照样报 node-drop（按最后经过的目录），
+ * 它自己的节点也已经挪了，要重读目录树还原
+ */
+const dropped = ref(false);
+
 function onDrop(dragging: { data: unknown }, drop: { data: unknown }): void {
-  emit("drop", asNode(dragging.data), asNode(drop.data));
+  if (dropped.value) {
+    emit("drop", asNode(dragging.data), asNode(drop.data));
+  } else {
+    emit("dropCancelled");
+  }
 }
 
 function onContextMenu(_event: Event, data: unknown): void {
-  if (props.editable) {
-    emit("menu", asNode(data));
-  }
+  emit("menu", asNode(data));
 }
 </script>
 
@@ -122,15 +143,17 @@ function onContextMenu(_event: Event, data: unknown): void {
     :data="nodes"
     node-key="key"
     :props="treeProps"
-    :indent="12"
+    :indent="INDENT"
     :icon="ChevronRight"
     :default-expanded-keys="expandedKeys"
     :auto-expand-parent="false"
     :filter-node-method="filterNode"
     :empty-text="keyword.trim() ? '没有匹配的文章' : '内容仓库里还没有文章'"
-    :draggable="editable"
+    draggable
     :allow-drag="allowDrag"
     :allow-drop="allowDrop"
+    @dragstart.capture="dropped = false"
+    @drop.capture="dropped = true"
     @node-click="onClick"
     @node-expand="onExpand"
     @node-collapse="onCollapse"
@@ -138,29 +161,22 @@ function onContextMenu(_event: Event, data: unknown): void {
     @node-contextmenu="onContextMenu"
   >
     <template #default="{ node, data }">
+      <!-- 参考线：每深一层一条，对着上面那一层的箭头 -->
       <span
-        class="tree-node"
-        :class="asNode(data).type"
-      >
-        <template v-if="!groupKeys.has(asNode(data).key)">
-          <Bookmark
-            v-if="asNode(data).special"
-            class="tree-icon"
-          />
-          <FolderOpen
-            v-else-if="asNode(data).type === 'section' && node.expanded"
-            class="tree-icon"
-          />
-          <Folder
-            v-else-if="asNode(data).type === 'section'"
-            class="tree-icon"
-          />
-          <FileText
-            v-else
-            class="tree-icon"
-          />
-        </template>
-        <span class="tree-label">{{ asNode(data).title }}</span>
+        v-for="depth in node.level - 1"
+        :key="depth"
+        class="tree-guide"
+        :style="{ left: `${(depth - 1) * INDENT + GUIDE_OFFSET}px` }"
+      />
+      <span class="tree-node">
+        <component
+          :is="iconOf(data)"
+          :class="['tree-icon', { section: asNode(data).type === 'section' }]"
+        />
+        <span
+          class="tree-label"
+          :title="asNode(data).title"
+        >{{ asNode(data).title }}</span>
         <ElTooltip
           v-if="asNode(data).private"
           :content="asNode(data).type === 'section' ? '目录页私有。目录里的文章要各自设为私有才不发布，发布前会检查' : '私有，不会发布到博客'"
@@ -169,10 +185,7 @@ function onContextMenu(_event: Event, data: unknown): void {
         >
           <Lock class="tree-lock" />
         </ElTooltip>
-        <span
-          v-if="editable"
-          class="tree-actions"
-        >
+        <span class="tree-actions">
           <ElButton
             v-if="asNode(data).type === 'section'"
             text
@@ -200,121 +213,146 @@ function onContextMenu(_event: Event, data: unknown): void {
 </template>
 
 <style scoped>
-.content-tree {
-  --el-tree-node-content-height: 28px;
-  --el-tree-node-hover-bg-color: var(--hover);
-  --el-tree-expand-icon-color: var(--text-tertiary);
-  background: transparent;
-  color: var(--text);
-  font-size: var(--font-size-ui);
-}
-
+/* 行高 28px、圆角的行；展开箭头在左边，每层缩进 16px（ElTree 的 indent） */
 .content-tree :deep(.el-tree-node__content) {
-  margin: 1px 0;
-  border-radius: var(--radius-sm);
+  position: relative;
+  padding-right: 6px;
 }
 
 .content-tree :deep(.el-tree-node__expand-icon) {
-  padding: 4px;
+  flex: none;
+  width: 18px;
+  padding: 0;
 }
 
 .content-tree :deep(.el-tree-node__expand-icon svg) {
-  width: 12px;
-  height: 12px;
+  width: 13px;
+  height: 13px;
+}
+
+/* 焦点在哪一行：圈只画在这一行上（ElTree 的焦点在连下层一起的那个节点上），点一下不画 */
+.content-tree :deep(.el-tree-node:focus-visible) {
+  outline: none;
 }
 
 .content-tree :deep(.el-tree-node:focus > .el-tree-node__content) {
+  background: transparent;
+}
+
+.content-tree :deep(.el-tree-node:focus-visible > .el-tree-node__content) {
   background: var(--hover);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 55%, transparent) inset;
+}
+
+.tree-guide {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--guide);
 }
 
 .tree-node {
-  display: inline-flex;
+  display: flex;
+  flex: 1;
   align-items: center;
-  gap: 6px;
   min-width: 0;
-  padding-right: 6px;
 }
 
 .tree-icon {
   width: 15px;
   height: 15px;
   flex: none;
+  margin: 0 6px 0 2px;
   color: var(--text-secondary);
 }
 
-.tree-node.section .tree-icon {
-  color: var(--accent);
+.tree-icon.section {
+  color: var(--folder);
 }
 
 .tree-label {
   overflow: hidden;
+  min-width: 0;
+  flex: 1;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .tree-lock {
-  width: 12px;
-  height: 12px;
+  width: 11px;
+  height: 11px;
   flex: none;
+  margin-left: 5px;
   color: var(--text-tertiary);
 }
 
-/* 编辑模式的「＋」「×」：鼠标移到这一行上才显示 */
+/* 「＋」「×」：鼠标移到这一行上才显示（通用规则 10） */
 .tree-actions {
   display: none;
-  margin-left: auto;
+  flex: none;
 }
 
 .tree-actions .el-button {
-  width: 22px;
+  width: 20px;
   height: 20px;
   padding: 0;
+  border-radius: var(--radius-small);
   color: var(--text-secondary);
 }
 
 .tree-actions svg {
-  width: 13px;
-  height: 13px;
+  width: 14px;
+  height: 14px;
 }
 
 .content-tree :deep(.el-tree-node__content:hover .tree-actions) {
   display: inline-flex;
 }
 
-.tree-node {
-  flex: 1;
+/* 第一层的目录加粗，和上面的隔开一点 */
+.content-tree :deep(.el-tree-node.is-top) {
+  margin-top: 4px;
+}
+
+.content-tree :deep(.el-tree-node.is-top:first-child) {
+  margin-top: 0;
+}
+
+.content-tree :deep(.el-tree-node.is-top > .el-tree-node__content) {
+  font-weight: 600;
+}
+
+/* L-1：它的各级上层目录蓝字 */
+.content-tree :deep(.el-tree-node.contains-active > .el-tree-node__content .tree-label) {
+  color: var(--accent-text);
+}
+
+.content-tree :deep(.el-tree-node.contains-active > .el-tree-node__content .tree-icon) {
+  color: var(--accent);
+}
+
+/* L-1：当前文章浅灰底、加粗；焦点在树里时蓝底白字 */
+.content-tree :deep(.el-tree-node.is-active > .el-tree-node__content) {
+  background: var(--selected);
+  font-weight: 600;
+}
+
+.content-tree:focus-within :deep(.el-tree-node.is-active > .el-tree-node__content) {
+  background: var(--accent);
+  color: var(--text-on-accent);
+}
+
+.content-tree:focus-within :deep(.el-tree-node.is-active > .el-tree-node__content .tree-icon),
+.content-tree:focus-within :deep(.el-tree-node.is-active > .el-tree-node__content .tree-lock),
+.content-tree:focus-within :deep(.el-tree-node.is-active > .el-tree-node__content .el-button),
+.content-tree:focus-within :deep(.el-tree-node.is-active > .el-tree-node__content > .el-tree-node__expand-icon) {
+  color: var(--text-on-accent);
 }
 
 /* L-9：拖动时目标目录高亮 */
 .content-tree :deep(.el-tree-node.is-drop-inner > .el-tree-node__content) {
-  background: var(--selected);
-  box-shadow: inset 0 0 0 1px var(--accent);
-}
-
-/* 第一层的 bookFlatSection 目录：macOS 边栏的分组标题 */
-.content-tree :deep(.el-tree-node.is-group > .el-tree-node__content) {
-  margin-top: 10px;
-  color: var(--text-secondary);
-  font-size: var(--font-size-tiny);
-  font-weight: 600;
-}
-
-.content-tree :deep(.el-tree-node.is-group > .el-tree-node__content:hover) {
-  background: transparent;
-}
-
-/* L-1：当前文章高亮，上层目录用「包含当前文章」的颜色 */
-.content-tree :deep(.el-tree-node.contains-active > .el-tree-node__content .tree-label) {
-  color: var(--accent);
-}
-
-.content-tree :deep(.el-tree-node.is-active > .el-tree-node__content) {
-  background: var(--selected);
-}
-
-.content-tree :deep(.el-tree-node.is-active > .el-tree-node__content .tree-label),
-.content-tree :deep(.el-tree-node.is-active > .el-tree-node__content .tree-icon) {
-  color: var(--accent);
-  font-weight: 500;
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 1.5px var(--accent) inset;
 }
 </style>

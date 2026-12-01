@@ -44,7 +44,7 @@ export function collectAncestorKeys(nodes: TreeNode[], path: string): string[] {
 }
 
 /**
- * 文章所在的各级目录的标题，从外到里（工具栏标题下面的那一行，U-2；搜索结果、快速打开里的「所在目录」，S-1、S-2）。
+ * 文章所在的各级目录的标题，从外到里（工具栏标题下面的那一行，U-2；搜索结果里的「所在目录」，S-1）。
  * 普通目录的目录页也算：是它上面的各级目录。
  */
 export function ancestorTitles(nodes: TreeNode[], path: string): string[] {
@@ -92,6 +92,16 @@ export function findNode(nodes: TreeNode[], path: string): TreeNode | undefined 
     }
   }
   return undefined;
+}
+
+/** 有没有这篇文章（或目录页）：正文里的链接打不打得开（R-5）。Windows、macOS 上打开文件不分大小写，这里也不分 */
+export function hasDocument(nodes: TreeNode[], path: string): boolean {
+  const wanted = path.toLowerCase();
+  return nodes.some(
+    (node) =>
+      (node.type === "article" ? node.path : node.indexPath)?.toLowerCase() === wanted ||
+      (node.children !== undefined && hasDocument(node.children, path)),
+  );
 }
 
 /** 目录路径对应的目录（相对 docs/，比如 a/b） */

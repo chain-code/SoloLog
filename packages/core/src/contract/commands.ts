@@ -1,11 +1,14 @@
 import { z } from "zod";
-import { AI_SCOPES, ASSIST_ACTIONS, SECRET_NAMES } from "./ai.ts";
+import { AI_MODES, AI_SCOPES, AI_TOOLS, MAX_SELECTION_CHARS } from "./ai.ts";
 import { JOB_KINDS } from "./jobs.ts";
-import { URL_SPECIAL } from "./names.ts";
+import { IMAGE_PROVIDERS } from "./settings.ts";
 import { docPathSchema } from "./vault.ts";
 
 // 参数校验的报错用中文（X-4）
 z.config(z.locales.zhCN());
+
+/** 单张图片最大 20MB（E-10，4.1 节） */
+export const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 
 const pathSetting = z.string().max(4096);
 /** 目录的路径：相对 docs/，"" 是 docs/ 本身 */
@@ -17,31 +20,37 @@ const jobIdSchema = z.string().max(100);
 /** 对话、一轮、流的 ID（core 生成的「时间-随机」） */
 const idSchema = z.string().min(1).max(40);
 
-const embedBaseUrlSchema = z
-  .string()
-  .trim()
-  .max(500)
-  .refine((value) => /^https?:\/\/\S+$/.test(value), "接口地址要是 http:// 或 https:// 开头的网址");
+const aiSettingsSchema = z.object({ tool: z.enum(AI_TOOLS) }).strict();
 
-const aiSettingsSchema = z
+/** 图床的设置（C-3）：设置窗口的「保存」和「测试」都用；AccessKey Secret 不在这里（secrets.set，X-5） */
+const imageHostSchema = z
   .object({
-    model: z.string().trim().min(1, "模型不能为空").max(100),
-    embedModel: z.string().trim().min(1, "向量模型不能为空").max(100),
-    embedBaseUrl: embedBaseUrlSchema,
-    excludePrivate: z.boolean(),
+    provider: z.enum(IMAGE_PROVIDERS),
+    accessKeyId: z.string().trim().max(200),
+    bucket: z.string().trim().max(100),
+    region: z.string().trim().max(100),
+    path: z.string().trim().max(500),
+    domain: z.string().trim().max(500),
   })
   .strict();
 
-/** 编辑器里的正文（有没保存的修改时界面给 AI，A-2「当前文章」、A-4「总结全文」）：和保存的上限一样 */
+/** 划词的「问 AI」「AI 搜索」（A-4）：选中的文字、前后文（各 1500 字左右）、文章标题 */
+const quoteSchema = z
+  .object({
+    text: z.string().max(MAX_SELECTION_CHARS, "选中的文字太长"),
+    before: z.string().max(5_000),
+    after: z.string().max(5_000),
+    title: z.string().max(500),
+  })
+  .strict();
+
+/** 编辑器里的正文（有没保存的修改时界面给 AI，A-2「当前文章」）：和保存的上限一样 */
 const docTextSchema = z.string().max(20_000_000);
 
 const propsPatchSchema = z
   .object({
     title: z.string().max(500).nullable().optional(),
     weight: z.number().int().nullable().optional(),
-    date: z.string().max(64).nullable().optional(),
-    description: z.string().max(5000).nullable().optional(),
-    tags: z.array(z.string().trim().min(1).max(100)).max(100).optional(),
     private: z.boolean().optional(),
     flat: z.boolean().optional(),
     collapse: z.boolean().optional(),
@@ -59,21 +68,10 @@ export const commandInputs = {
       vaultName: z.string().trim().min(1, "知识库名称不能为空").max(60, "知识库名称最多 60 个字").optional(),
       deployRepoPath: pathSetting.optional(),
       hugoProjectPath: pathSetting.optional(),
-      backupRootPath: pathSetting.optional(),
       buildCommand: z.string().trim().min(1, "构建命令不能为空").max(4000).optional(),
       inboxDir: z.string().trim().min(1, "收集箱的目录不能为空").max(200).optional(),
       articleTemplate: z.string().max(20000).optional(),
-      image: z
-        .object({
-          policy: z.enum(["repo", "command", "inline"]),
-          dir: z
-            .string()
-            .max(200)
-            .refine((value) => !URL_SPECIAL.test(value.trim()), "图片目录的名字里不能有空格和 # % ? ( ) [ ] 这类字符（插进正文的图片地址会失效）"),
-          uploadCommand: z.string().max(4000),
-        })
-        .strict()
-        .optional(),
+      imageHost: imageHostSchema.optional(),
       ai: aiSettingsSchema.optional(),
     })
     .strict(),
@@ -95,10 +93,18 @@ export const commandInputs = {
   "section.trash": z.object({ path: sectionPathSchema }).strict(),
   "section.stats": z.object({ path: sectionPathSchema }).strict(),
   "section.setProps": z.object({ path: sectionPathSchema, patch: propsPatchSchema, version: versionSchema.optional() }).strict(),
-  "asset.insert": z
-    .object({ doc: docPathSchema, name: nameSchema, bytes: z.instanceof(Uint8Array).refine((value) => value.byteLength <= 20 * 1024 * 1024, "图片不能超过 20MB") })
+  // 图床（E-10、C-3，docs/architecture.md 3.7 节）
+  /** 粘贴、拖进正文的图片：字节和类型（image/png 这样），单张最大 20MB（4.1 节） */
+  "image.upload": z
+    .object({
+      bytes: z.instanceof(Uint8Array).refine((value) => value.byteLength <= MAX_IMAGE_BYTES, "图片不能超过 20MB"),
+      type: z.string().max(100),
+    })
     .strict(),
-  "typora.open": z.object({ path: docPathSchema }).strict(),
+  /** 「测试」用设置窗口里正填着的值（还没保存也算）和存好的密钥 */
+  "image.test": z.object({ config: imageHostSchema }).strict(),
+  /** 图床的 AccessKey Secret（C-3）：点「保存密钥」马上存好 */
+  "secrets.set": z.object({ value: z.string().trim().min(1, "密钥不能为空").max(1000) }).strict(),
   "menu.popup": z
     .object({
       items: z
@@ -113,45 +119,38 @@ export const commandInputs = {
   "jobs.cancel": z.object({ id: jobIdSchema }).strict(),
   "git.diff": z.object({ path: z.string().min(1).max(4096) }).strict(),
   "search.fulltext": z.object({ q: z.string().max(200), limit: z.number().int().min(1).max(50).optional() }).strict(),
-  "search.quickOpen": z.object({ q: z.string().max(200) }).strict(),
-  "meta.byTag": z.object({ tag: z.string().max(100) }).strict(),
-  "meta.links": z.object({ path: docPathSchema }).strict(),
-  "capture.save": z.object({ title: z.string().max(200).optional(), body: z.string().max(1_000_000) }).strict(),
   "publish.deleteStale": z
     .object({ jobId: jobIdSchema, files: z.array(z.string().min(1).max(4096)).min(1).max(10_000) })
     .strict(),
-  // AI（A-1～A-11、S-7，docs/architecture.md 4.2 节）
-  "secrets.set": z.object({ name: z.enum(SECRET_NAMES), value: z.string().trim().min(1, "密钥不能为空").max(1000) }).strict(),
-  "secrets.clear": z.object({ name: z.enum(SECRET_NAMES) }).strict(),
-  /** 测试密钥（A-1）：可以带上设置窗口里还没保存的模型、接口地址 */
-  "secrets.test": z
-    .object({
-      name: z.enum(SECRET_NAMES),
-      model: z.string().trim().max(100).optional(),
-      embedModel: z.string().trim().max(100).optional(),
-      embedBaseUrl: embedBaseUrlSchema.optional(),
-    })
-    .strict(),
+  // AI（A-1～A-11，docs/architecture.md 4.2 节）
+  /** refresh：重新找一遍命令（打开设置的「AI」页时，A-1） */
+  "ai.status": z
+    .object({ refresh: z.boolean().optional() })
+    .strict()
+    .default({}),
+  /** 测试工具（A-1）：用设置窗口里正选着的那个（还没保存也算） */
+  "ai.test": z.object({ tool: z.enum(AI_TOOLS) }).strict(),
+  /** 问答（A-2）；quote 是划词的「问 AI」；mode 为 search 是 AI 搜索（question 为空，A-4） */
   "ai.ask": z
     .object({
       conversationId: idSchema.optional(),
-      question: z.string().trim().min(1, "问题不能为空").max(20_000),
+      question: z.string().trim().max(20_000),
       scope: z.enum(AI_SCOPES),
+      mode: z.enum(AI_MODES),
       docPath: docPathSchema.optional(),
       docText: docTextSchema.optional(),
+      quote: quoteSchema.optional(),
     })
-    .strict(),
-  "ai.assist": z
-    .object({
-      action: z.enum(ASSIST_ACTIONS),
-      docPath: docPathSchema,
-      selection: z.string().max(200_000),
-      before: z.string().max(20_000),
-      after: z.string().max(20_000),
-      instruction: z.string().trim().max(2000).optional(),
-      docText: docTextSchema.optional(),
-    })
-    .strict(),
+    .strict()
+    .superRefine((value, ctx) => {
+      if (value.mode === "ask" && !value.question) {
+        ctx.addIssue({ code: "custom", path: ["question"], message: "问题不能为空" });
+      }
+      if (value.mode === "search" && !value.quote?.text.trim()) {
+        ctx.addIssue({ code: "custom", path: ["quote"], message: "AI 搜索要先选中文字" });
+      }
+    }),
+  "ai.translate": z.object({ text: z.string().trim().min(1, "要翻译的文字不能为空").max(MAX_SELECTION_CHARS, "选中的文字太长") }).strict(),
   "ai.stop": z.object({ streamId: idSchema }).strict(),
   "ai.organize": z.object({ docPath: docPathSchema }).strict(),
   "ai.conversation": z.object({ id: idSchema }).strict(),
@@ -164,7 +163,6 @@ export const commandInputs = {
       section: sectionPathSchema.optional(),
     })
     .strict(),
-  "search.semantic": z.object({ q: z.string().trim().min(1).max(200), limit: z.number().int().min(1).max(50).optional() }).strict(),
 } satisfies Record<string, z.ZodType>;
 
 export type CommandWithInput = keyof typeof commandInputs;

@@ -10,3 +10,13 @@ export function stripMarkdownExtension(name: string): string {
 export function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
+
+/** 一行 JSON（AI 工具的流式输出，一行一个事件）：是对象就返回，不是（空行、普通文字、坏的 JSON）返回 null */
+export function jsonObjectOf(line: string): Record<string, unknown> | null {
+  try {
+    const value: unknown = JSON.parse(stripBom(line));
+    return isPlainObject(value) ? value : null;
+  } catch {
+    return null;
+  }
+}

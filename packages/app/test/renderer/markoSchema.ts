@@ -30,12 +30,6 @@ export const h = (text: string) => schema.node("heading", null, textNodes(text))
 export const quote = (...children: PMNode[]) => schema.node("blockquote", null, children);
 export const list = (...items: PMNode[][]) => schema.node("bulletList", null, items.map((children) => schema.node("listItem", null, children)));
 export const code = (text: string) => schema.node("codeBlock", null, textNodes(text));
-export const table = (...rows: string[][]) =>
-  schema.node(
-    "table",
-    null,
-    rows.map((cells) => schema.node("tableRow", null, cells.map((cell) => schema.node("tableCell", null, textNodes(cell))))),
-  );
 export const doc = (...children: PMNode[]) => schema.node("doc", null, children);
 
 /** 文档里第一处 text 的位置，再往后挪 offset 个字 */

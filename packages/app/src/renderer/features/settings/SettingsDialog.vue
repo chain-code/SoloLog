@@ -1,32 +1,23 @@
 <script setup lang="ts">
-import { commandInputs, DEFAULT_AI_SETTINGS, DEFAULT_ARTICLE_TEMPLATE } from "@sololog/core/contract";
-import {
-  ElAlert,
-  ElButton,
-  ElDialog,
-  ElForm,
-  ElFormItem,
-  ElInput,
-  ElMenu,
-  ElMenuItem,
-  ElRadioButton,
-  ElRadioGroup,
-} from "element-plus";
-import { FolderCog, PenLine, Plug, Sparkles } from "lucide-vue-next";
+import { commandInputs, DEFAULT_ARTICLE_TEMPLATE, defaultSettings, type ImageHost } from "@sololog/core/contract";
+import { ElAlert, ElButton, ElDialog, ElForm, ElFormItem, ElInput, ElMenu, ElMenuItem } from "element-plus";
+import { FolderCog, ImageUp, PenLine, Plug, Sparkles, X } from "lucide-vue-next";
 import { type Component, computed, reactive, ref, watch } from "vue";
 import { api, errorField, messageOf } from "../../api/index.ts";
 import { useDocStore } from "../../stores/doc.ts";
-import { useUiStore } from "../../stores/ui.ts";
+import { type SettingsPage, useUiStore } from "../../stores/ui.ts";
 import { useVaultStore } from "../../stores/vault.ts";
 import type { AiForm } from "./aiForm.ts";
 import AiPane from "./AiPane.vue";
+import ImagePane from "./ImagePane.vue";
 import McpPane from "./McpPane.vue";
 
 /**
- * 设置窗口，macOS「系统设置」的样子：左边是分类，右边是这一类的设置。
- * 「内容仓库」：四个路径（C-1）、知识库名称（C-7）、发布用的构建命令（C-4）；「写作」：文章模板（C-2）、图片策略（C-3）、收集箱（C-5）；
- * 「AI」：两个密钥（A-1，各自马上保存）、模型和向量服务（随「保存」一起存）、向量（A-8）、不读私有文章（A-9）；
- * 「外部工具」：登记 MCP 用的命令（C-8，只显示，没有要保存的）。
+ * 设置窗口：左边是分类，右边是这一类的设置（分组的表单，docs/architecture.md 1.7 节），「取消」「保存」固定在底部。
+ * 「内容仓库」：三个路径（C-1）、知识库名称（C-7）、发布用的构建命令（C-4）；「写作」：文章模板（C-2）、收集箱（C-5）；
+ * 「图床」：阿里云 OSS 的几项（C-3，随「保存」一起存；密钥点「保存密钥」马上存）；
+ * 「AI」：用哪个 AI 工具（A-1，随「保存」一起存）、每个工具的「测试」；
+ * 「MCP 服务」：在各家 AI 工具里登记 MCP 服务的写法（C-8，只显示，没有要保存的）。
  */
 const emit = defineEmits<{ saved: [vaultChanged: boolean] }>();
 const ui = useUiStore();
@@ -34,18 +25,32 @@ const vault = useVaultStore();
 const docs = useDocStore();
 
 interface Section {
-  id: string;
+  id: SettingsPage;
   label: string;
   icon: Component;
+  /** 图标的底色（tokens.css 的 --tile-*） */
+  tone: string;
 }
 
 const sections: Section[] = [
-  { id: "vault", label: "内容仓库", icon: FolderCog },
-  { id: "writing", label: "写作", icon: PenLine },
-  { id: "ai", label: "AI", icon: Sparkles },
-  { id: "mcp", label: "外部工具", icon: Plug },
+  { id: "vault", label: "内容仓库", icon: FolderCog, tone: "blue" },
+  { id: "writing", label: "写作", icon: PenLine, tone: "orange" },
+  { id: "image", label: "图床", icon: ImageUp, tone: "green" },
+  { id: "ai", label: "AI", icon: Sparkles, tone: "purple" },
+  { id: "mcp", label: "MCP 服务", icon: Plug, tone: "gray" },
 ];
-const current = ref("vault");
+/** 在哪一页：记在 ui 里，还没配图床时「打开设置」直接到「图床」页（E-10） */
+const current = computed({
+  get: () => ui.settingsPage,
+  set: (page: SettingsPage) => {
+    ui.settingsPage = page;
+  },
+});
+
+/** 文章模板里会换成实际内容的（C-2） */
+const TEMPLATE_FIELDS = "{{title}}、{{date}}";
+
+const currentLabel = computed(() => sections.find((section) => section.id === current.value)?.label ?? "");
 
 const form = reactive({
   vaultPath: "",
@@ -53,21 +58,15 @@ const form = reactive({
   deployRepoPath: "",
   hugoProjectPath: "",
   buildCommand: "",
-  backupRootPath: "",
   articleTemplate: "",
-  imagePolicy: "repo" as "repo" | "command" | "inline",
-  imageDir: "",
-  uploadCommand: "",
   inboxDir: "",
 });
+/** 「图床」页的几项（不含密钥）：单独一份，交给 ImagePane 编辑 */
+const imageForm = ref<ImageHost>(defaultSettings().imageHost);
 /** 「AI」页的几项：单独一份，交给 AiPane 编辑 */
-const aiForm = ref<AiForm>({
-  aiModel: DEFAULT_AI_SETTINGS.model,
-  embedModel: DEFAULT_AI_SETTINGS.embedModel,
-  embedBaseUrl: DEFAULT_AI_SETTINGS.embedBaseUrl,
-  excludePrivate: DEFAULT_AI_SETTINGS.excludePrivate,
-});
-type Field = keyof typeof form | keyof AiForm;
+const aiForm = ref<AiForm>({ aiTool: "claude" });
+type ImageField = Exclude<keyof ImageHost, "provider">;
+type Field = keyof typeof form | ImageField | keyof AiForm;
 const errors = reactive<Partial<Record<Field, string>>>({});
 const error = ref("");
 const saving = computed({
@@ -84,33 +83,31 @@ const SERVER_FIELDS: Record<string, Field> = {
   deployRepoPath: "deployRepoPath",
   hugoProjectPath: "hugoProjectPath",
   buildCommand: "buildCommand",
-  backupRootPath: "backupRootPath",
   articleTemplate: "articleTemplate",
-  "image.dir": "imageDir",
-  "image.uploadCommand": "uploadCommand",
   inboxDir: "inboxDir",
-  "ai.model": "aiModel",
-  "ai.embedModel": "embedModel",
-  "ai.embedBaseUrl": "embedBaseUrl",
+  "imageHost.accessKeyId": "accessKeyId",
+  "imageHost.bucket": "bucket",
+  "imageHost.region": "region",
+  "imageHost.path": "path",
+  "imageHost.domain": "domain",
+  "ai.tool": "aiTool",
 };
 
 /** 每项属于哪一页：出错时跳到那一页 */
-const FIELD_SECTION: Record<Field, string> = {
+const FIELD_SECTION: Record<Field, SettingsPage> = {
   vaultPath: "vault",
   vaultName: "vault",
   deployRepoPath: "vault",
   hugoProjectPath: "vault",
   buildCommand: "vault",
-  backupRootPath: "vault",
   articleTemplate: "writing",
-  imagePolicy: "writing",
-  imageDir: "writing",
-  uploadCommand: "writing",
   inboxDir: "writing",
-  aiModel: "ai",
-  embedModel: "ai",
-  embedBaseUrl: "ai",
-  excludePrivate: "ai",
+  accessKeyId: "image",
+  bucket: "image",
+  region: "image",
+  path: "image",
+  domain: "image",
+  aiTool: "ai",
 };
 
 function clearErrors(): void {
@@ -138,20 +135,16 @@ watch(
       deployRepoPath: settings?.deployRepoPath ?? "",
       hugoProjectPath: settings?.hugoProjectPath ?? "",
       buildCommand: settings?.buildCommand ?? "hugo",
-      backupRootPath: settings?.backupRootPath ?? "",
       articleTemplate: settings?.articleTemplate ?? DEFAULT_ARTICLE_TEMPLATE,
-      imagePolicy: settings?.image.policy ?? "repo",
-      imageDir: settings?.image.dir ?? "assets",
-      uploadCommand: settings?.image.uploadCommand ?? "",
       inboxDir: settings?.inboxDir ?? "收集箱",
     });
-    const ai = settings?.ai ?? DEFAULT_AI_SETTINGS;
-    aiForm.value = { aiModel: ai.model, embedModel: ai.embedModel, embedBaseUrl: ai.embedBaseUrl, excludePrivate: ai.excludePrivate };
+    imageForm.value = { ...(settings?.imageHost ?? defaultSettings().imageHost) };
+    aiForm.value = { aiTool: settings?.ai.tool ?? "claude" };
     clearErrors();
   },
 );
 
-async function pickFolder(field: "vaultPath" | "deployRepoPath" | "hugoProjectPath" | "backupRootPath", title: string): Promise<void> {
+async function pickFolder(field: "vaultPath" | "deployRepoPath" | "hugoProjectPath", title: string): Promise<void> {
   try {
     const folder = await api.settings.pickFolder.mutate({ title });
     if (folder) {
@@ -169,16 +162,10 @@ function patch() {
     deployRepoPath: form.deployRepoPath,
     hugoProjectPath: form.hugoProjectPath,
     buildCommand: form.buildCommand,
-    backupRootPath: form.backupRootPath,
     articleTemplate: form.articleTemplate,
-    image: { policy: form.imagePolicy, dir: form.imageDir, uploadCommand: form.uploadCommand },
+    imageHost: { ...imageForm.value },
     inboxDir: form.inboxDir,
-    ai: {
-      model: aiForm.value.aiModel,
-      embedModel: aiForm.value.embedModel,
-      embedBaseUrl: aiForm.value.embedBaseUrl,
-      excludePrivate: aiForm.value.excludePrivate,
-    },
+    ai: { tool: aiForm.value.aiTool },
   };
 }
 
@@ -204,7 +191,7 @@ async function save(): Promise<void> {
   }
   const before = vault.view?.settings.vaultPath ?? "";
   // C-1：换内容仓库受通用规则 3 约束
-  if (form.vaultPath.trim() !== before && !(await docs.confirmDiscard())) {
+  if (form.vaultPath.trim() !== before && !(await docs.flushBeforeLeave())) {
     return;
   }
   saving.value = true;
@@ -212,9 +199,9 @@ async function save(): Promise<void> {
     const view = await vault.save(patch());
     ui.settingsOpen = false;
     const vaultChanged = view.settings.vaultPath !== before;
-    // 换了仓库：保存成功了才丢掉未保存的修改（上面已经问过）；保存失败时修改还在
+    // 换了仓库：保存成功了才关掉旧仓库的文章（上面已经先存过、存不进去时问过）；保存失败时修改还在
     if (vaultChanged) {
-      docs.reset();
+      docs.close();
     }
     emit("saved", vaultChanged);
   } catch (failure) {
@@ -234,205 +221,196 @@ async function save(): Promise<void> {
   <ElDialog
     v-model="ui.settingsOpen"
     title="设置"
-    width="720px"
+    width="820px"
     align-center
     class="settings-dialog"
+    :show-close="false"
   >
     <div class="settings">
-      <ElMenu
-        class="settings-nav"
-        :default-active="current"
-        @select="(id: string) => (current = id)"
-      >
-        <ElMenuItem
-          v-for="section in sections"
-          :key="section.id"
-          :index="section.id"
+      <div class="settings-side">
+        <div class="settings-heading">
+          设置
+        </div>
+        <ElMenu
+          class="settings-nav"
+          :default-active="current"
+          @select="(id: string) => (current = id as SettingsPage)"
         >
-          <component
-            :is="section.icon"
-            class="nav-icon"
-          />
-          <span>{{ section.label }}</span>
-        </ElMenuItem>
-      </ElMenu>
-
-      <ElForm
-        class="settings-pane"
-        label-position="top"
-        @submit.prevent="save"
-      >
-        <template v-if="current === 'vault'">
-          <p class="pane-note">
-            设置只保存在这台电脑上，不进内容仓库。
-          </p>
-          <ElFormItem
-            label="内容仓库（里面要有 docs 目录和首页 _index.md）"
-            :error="errors.vaultPath"
+          <ElMenuItem
+            v-for="section in sections"
+            :key="section.id"
+            :index="section.id"
           >
-            <ElInput
-              v-model="form.vaultPath"
-              spellcheck="false"
-              placeholder="例如：D:\document"
+            <span
+              class="tile"
+              :style="{ background: `var(--tile-${section.tone})` }"
             >
-              <template #append>
+              <component :is="section.icon" />
+            </span>
+            <span>{{ section.label }}</span>
+          </ElMenuItem>
+        </ElMenu>
+      </div>
+
+      <div class="settings-main">
+        <header class="settings-title">
+          <span>{{ currentLabel }}</span>
+          <ElButton
+            class="close"
+            text
+            title="关闭（Esc）"
+            aria-label="关闭设置"
+            @click="ui.settingsOpen = false"
+          >
+            <X />
+          </ElButton>
+        </header>
+
+        <ElForm
+          id="settings-form"
+          class="settings-pane"
+          label-position="left"
+          @submit.prevent="save"
+        >
+          <template v-if="current === 'vault'">
+            <div class="form-title">
+              知识库
+            </div>
+            <div class="form-group">
+              <ElFormItem :error="errors.vaultPath">
+                <template #label>
+                  内容仓库<small>里面要有 docs 目录和首页 _index.md</small>
+                </template>
+                <ElInput
+                  v-model="form.vaultPath"
+                  class="path-input"
+                  spellcheck="false"
+                  placeholder="例如：D:\document"
+                />
                 <ElButton @click="pickFolder('vaultPath', '选择内容仓库')">
                   选择…
                 </ElButton>
-              </template>
-            </ElInput>
-          </ElFormItem>
-          <ElFormItem
-            label="知识库名称（左边栏顶部显示）"
-            :error="errors.vaultName"
-          >
-            <ElInput
-              v-model="form.vaultName"
-              maxlength="60"
-              show-word-limit
-            />
-          </ElFormItem>
-          <ElFormItem
-            label="部署仓库（发布用，可以不填）"
-            :error="errors.deployRepoPath"
-          >
-            <ElInput
-              v-model="form.deployRepoPath"
-              spellcheck="false"
-            >
-              <template #append>
+              </ElFormItem>
+              <ElFormItem :error="errors.vaultName">
+                <template #label>
+                  知识库名称<small>左边栏顶部显示</small>
+                </template>
+                <ElInput
+                  v-model="form.vaultName"
+                  class="short-input"
+                  maxlength="60"
+                  show-word-limit
+                />
+              </ElFormItem>
+            </div>
+            <div class="form-title">
+              发布
+            </div>
+            <div class="form-group">
+              <ElFormItem :error="errors.deployRepoPath">
+                <template #label>
+                  部署仓库<small>可以不填</small>
+                </template>
+                <ElInput
+                  v-model="form.deployRepoPath"
+                  class="path-input"
+                  spellcheck="false"
+                />
                 <ElButton @click="pickFolder('deployRepoPath', '选择部署仓库')">
                   选择…
                 </ElButton>
-              </template>
-            </ElInput>
-          </ElFormItem>
-          <ElFormItem
-            label="Hugo 工程（发布用，可以不填）"
-            :error="errors.hugoProjectPath"
-          >
-            <ElInput
-              v-model="form.hugoProjectPath"
-              spellcheck="false"
-            >
-              <template #append>
+              </ElFormItem>
+              <ElFormItem :error="errors.hugoProjectPath">
+                <template #label>
+                  Hugo 工程<small>可以不填</small>
+                </template>
+                <ElInput
+                  v-model="form.hugoProjectPath"
+                  class="path-input"
+                  spellcheck="false"
+                />
                 <ElButton @click="pickFolder('hugoProjectPath', '选择 Hugo 工程')">
                   选择…
                 </ElButton>
-              </template>
-            </ElInput>
-          </ElFormItem>
-          <ElFormItem
-            label="构建命令（发布时在 Hugo 工程里执行；不要带 -D，私有文章会被构建进站点）"
-            :error="errors.buildCommand"
-          >
-            <ElInput
-              v-model="form.buildCommand"
-              spellcheck="false"
-              placeholder="hugo"
-            />
-          </ElFormItem>
-          <ElFormItem
-            label="备份目录（不存在时自动创建，可以不填）"
-            :error="errors.backupRootPath"
-          >
-            <ElInput
-              v-model="form.backupRootPath"
-              spellcheck="false"
+              </ElFormItem>
+              <ElFormItem :error="errors.buildCommand">
+                <template #label>
+                  构建命令<small>在 Hugo 工程里执行；不要带 -D，私有文章会被构建进站点</small>
+                </template>
+                <ElInput
+                  v-model="form.buildCommand"
+                  class="short-input mono"
+                  spellcheck="false"
+                  placeholder="hugo"
+                />
+              </ElFormItem>
+            </div>
+          </template>
+
+          <template v-else-if="current === 'writing'">
+            <ElFormItem
+              class="is-block"
+              label="文章模板"
+              label-position="top"
+              :error="errors.articleTemplate"
             >
-              <template #append>
-                <ElButton @click="pickFolder('backupRootPath', '选择备份目录')">
-                  选择…
+              <ElInput
+                v-model="form.articleTemplate"
+                type="textarea"
+                :autosize="{ minRows: 6, maxRows: 14 }"
+                spellcheck="false"
+                class="mono"
+              />
+              <div class="template-foot">
+                <span>新建文章时的 front matter；可用 {{ TEMPLATE_FIELDS }}</span>
+                <ElButton
+                  link
+                  type="primary"
+                  @click="form.articleTemplate = DEFAULT_ARTICLE_TEMPLATE"
+                >
+                  恢复默认
                 </ElButton>
-              </template>
-            </ElInput>
-          </ElFormItem>
-        </template>
+              </div>
+            </ElFormItem>
+            <div class="form-group">
+              <ElFormItem :error="errors.inboxDir">
+                <template #label>
+                  收集箱<small>AI 对话存成文章时默认放这里；docs 下的目录，第一次用到时自动建好，目录页私有</small>
+                </template>
+                <ElInput
+                  v-model="form.inboxDir"
+                  class="short-input"
+                  spellcheck="false"
+                  placeholder="收集箱"
+                />
+              </ElFormItem>
+            </div>
+          </template>
 
-        <template v-else-if="current === 'writing'">
-          <ElFormItem
-            label="文章模板（新建文章时的 front matter；可用 {{title}}、{{date}}）"
-            :error="errors.articleTemplate"
-          >
-            <ElInput
-              v-model="form.articleTemplate"
-              type="textarea"
-              :autosize="{ minRows: 6, maxRows: 14 }"
-              spellcheck="false"
-              class="template-input"
-            />
-            <ElButton
-              class="reset-template"
-              size="small"
-              text
-              @click="form.articleTemplate = DEFAULT_ARTICLE_TEMPLATE"
-            >
-              恢复默认
-            </ElButton>
-          </ElFormItem>
-          <ElFormItem label="图片（粘贴、拖进正文时）">
-            <ElRadioGroup v-model="form.imagePolicy">
-              <ElRadioButton value="repo">
-                存入仓库
-              </ElRadioButton>
-              <ElRadioButton value="command">
-                上传命令
-              </ElRadioButton>
-              <ElRadioButton value="inline">
-                内嵌
-              </ElRadioButton>
-            </ElRadioGroup>
-          </ElFormItem>
-          <ElFormItem
-            v-if="form.imagePolicy === 'repo'"
-            label="图片目录（相对文章所在的目录；填 . 表示和文章放在一起）"
-            :error="errors.imageDir"
-          >
-            <ElInput
-              v-model="form.imageDir"
-              spellcheck="false"
-              placeholder="assets"
-            />
-          </ElFormItem>
-          <ElFormItem
-            v-if="form.imagePolicy === 'command'"
-            label="上传命令（和 Typora 的自定义命令一样：图片路径加在最后，输出的最后一行是网址）"
-            :error="errors.uploadCommand"
-          >
-            <ElInput
-              v-model="form.uploadCommand"
-              spellcheck="false"
-              placeholder="例如：picgo upload"
-            />
-          </ElFormItem>
-          <ElFormItem
-            label="收集箱（快速记录存到这里；docs 下的目录，第一次用到时自动建好，目录页私有）"
-            :error="errors.inboxDir"
-          >
-            <ElInput
-              v-model="form.inboxDir"
-              spellcheck="false"
-              placeholder="收集箱"
-            />
-          </ElFormItem>
-        </template>
+          <ImagePane
+            v-else-if="current === 'image'"
+            v-model:form="imageForm"
+            :errors="errors"
+          />
+          <AiPane
+            v-else-if="current === 'ai'"
+            v-model:form="aiForm"
+            :errors="errors"
+          />
+          <McpPane v-else />
 
-        <AiPane
-          v-else-if="current === 'ai'"
-          v-model:form="aiForm"
-          :errors="errors"
-        />
-        <McpPane v-else />
+          <ElAlert
+            v-if="error"
+            class="pane-error"
+            type="error"
+            :title="error"
+            :closable="false"
+            show-icon
+          />
+        </ElForm>
 
-        <ElAlert
-          v-if="error"
-          class="pane-error"
-          type="error"
-          :title="error"
-          :closable="false"
-          show-icon
-        />
-        <div class="actions">
+        <footer class="actions">
+          <span class="note">设置只保存在这台电脑上，不进内容仓库</span>
           <ElButton
             :disabled="saving"
             @click="ui.settingsOpen = false"
@@ -442,12 +420,13 @@ async function save(): Promise<void> {
           <ElButton
             type="primary"
             native-type="submit"
+            form="settings-form"
             :loading="saving"
           >
             保存
           </ElButton>
-        </div>
-      </ElForm>
+        </footer>
+      </div>
     </div>
   </ElDialog>
 </template>
@@ -455,67 +434,157 @@ async function save(): Promise<void> {
 <style scoped>
 .settings {
   display: flex;
-  min-height: 380px;
+  height: min(600px, 86vh);
+}
+
+.settings-side {
+  width: 190px;
+  flex: none;
+  padding: 14px 10px;
+  border-right: 1px solid var(--separator);
+  background: var(--group-bg);
+}
+
+.settings-heading {
+  padding: 0 8px;
+  margin-bottom: 10px;
+  font-size: var(--font-size-title);
+  font-weight: 600;
 }
 
 .settings-nav {
   --el-menu-item-height: 32px;
+  --el-menu-base-level-padding: 8px;
   --el-menu-bg-color: transparent;
   --el-menu-hover-bg-color: var(--hover);
-  --el-menu-active-color: var(--accent);
-  width: 168px;
-  flex: none;
-  border-right: 1px solid var(--separator);
-  padding: 4px 8px 4px 0;
+  --el-menu-text-color: var(--text);
+  --el-menu-hover-text-color: var(--text);
+  --el-menu-active-color: var(--text-on-accent);
+  border-right: 0;
 }
 
 .settings-nav :deep(.el-menu-item) {
   gap: 8px;
-  border-radius: var(--radius-sm);
-  padding: 0 10px;
-  font-size: var(--font-size-ui);
+  border-radius: var(--radius);
 }
 
 .settings-nav :deep(.el-menu-item.is-active) {
-  background: var(--selected);
+  background: var(--accent);
 }
 
-.nav-icon {
+.tile {
+  display: grid;
+  width: 20px;
+  height: 20px;
+  flex: none;
+  place-items: center;
+  border-radius: var(--radius-small);
+  color: var(--text-on-accent);
+}
+
+.tile svg {
+  width: 13px;
+  height: 13px;
+}
+
+.settings-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.settings-title {
+  display: flex;
+  align-items: center;
+  flex: none;
+  padding: 11px 11px 4px 20px;
+  font-size: var(--font-size-title);
+  font-weight: 600;
+}
+
+.close {
+  width: 26px;
+  margin-left: auto;
+  padding: 0;
+  color: var(--icon);
+}
+
+.close svg {
   width: 16px;
   height: 16px;
 }
 
 .settings-pane {
   flex: 1;
-  min-width: 0;
-  max-height: 64vh;
+  min-height: 0;
   overflow-y: auto;
-  padding: 0 4px 0 24px;
+  padding: 8px 20px 20px;
 }
 
-.pane-note {
-  margin: 0 0 16px;
+.path-input {
+  width: auto;
+  flex: 1;
+  min-width: 160px;
+}
+
+.short-input {
+  width: 260px;
+}
+
+.mono :deep(input),
+.mono :deep(textarea) {
+  font-family: var(--font-mono);
+  font-size: var(--font-size-small);
+}
+
+.is-block :deep(.el-form-item__label) {
+  margin: 0 2px 6px;
   color: var(--text-secondary);
   font-size: var(--font-size-small);
+  font-weight: 600;
 }
 
-.template-input :deep(textarea) {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: var(--font-size-small);
-}
-
-.reset-template {
-  margin-top: 4px;
+.template-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  margin: 2px 2px 0;
+  color: var(--text-secondary);
+  font-size: var(--font-size-tiny);
 }
 
 .pane-error {
-  margin-bottom: 12px;
+  margin-top: 12px;
 }
 
 .actions {
   display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-top: 8px;
+  align-items: center;
+  flex: none;
+  padding: 12px 20px;
+  border-top: 1px solid var(--separator);
+}
+
+.actions .note {
+  flex: 1;
+  color: var(--text-secondary);
+  font-size: var(--font-size-tiny);
+}
+</style>
+
+<!-- 对话框挂在 body 下，scoped 样式够不着它自己的头和内容 -->
+<style>
+.settings-dialog {
+  overflow: hidden;
+}
+
+.settings-dialog > .el-dialog__header {
+  display: none;
+}
+
+.settings-dialog > .el-dialog__body {
+  padding: 0;
 }
 </style>

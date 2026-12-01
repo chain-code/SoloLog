@@ -16,7 +16,7 @@ async function legacyFile(content: Record<string, string>): Promise<string> {
 }
 
 describe("C-6 导入旧版设置", () => {
-  it("C-6 带过来四个路径，不合格的那一项留空", async () => {
+  it("C-6 带过来三个路径，不合格的那一项留空", async () => {
     const vault = await makeVault();
     const deploy = await tempDir("deploy");
     const file = await legacyFile({
@@ -29,7 +29,6 @@ describe("C-6 导入旧版设置", () => {
       vaultPath: path.resolve(vault),
       deployRepoPath: deploy,
       hugoProjectPath: "",
-      backupRootPath: "",
     });
   });
 
@@ -46,15 +45,15 @@ describe("C-6 导入旧版设置", () => {
     await fs.writeFile(path.join(vault, "_index.md"), "首页");
     const legacyDir = await tempDir("legacy-dir");
     const paths = await readLegacyPaths(path.join(legacyDir, ".sololog-paths.json"), home);
-    expect(paths).toEqual({ vaultPath: vault, deployRepoPath: "", hugoProjectPath: "", backupRootPath: "" });
+    expect(paths).toEqual({ vaultPath: vault, deployRepoPath: "", hugoProjectPath: "" });
   });
 
-  it("C-6 照 C-1 检查：备份目录不存在时建好", async () => {
+  it("C-6 只带过来三个路径：旧版的备份目录不再用，也不建", async () => {
     const vault = await makeVault();
     const backup = path.join(await tempDir("backup"), "新的备份目录");
     const paths = await readLegacyPaths(await legacyFile({ documentProjectPath: vault, backupRootPath: backup }));
-    expect(paths?.backupRootPath).toBe(backup);
-    expect((await fs.stat(backup)).isDirectory()).toBe(true);
+    expect(Object.keys(paths ?? {}).sort()).toEqual(["deployRepoPath", "hugoProjectPath", "vaultPath"]);
+    await expect(fs.stat(backup)).rejects.toThrow();
   });
 
   it("C-6 第一次启动时导入，只导入一次", async () => {

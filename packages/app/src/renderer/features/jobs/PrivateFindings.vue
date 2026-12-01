@@ -83,7 +83,6 @@ const staleFiles = computed(() => [
       </p>
       <ElButton
         type="danger"
-        plain
         :loading="busy"
         @click="emit('deleteStale', staleFiles)"
       >
@@ -98,8 +97,15 @@ const staleFiles = computed(() => [
   margin: 10px 0 14px;
 }
 
+.finding {
+  padding: 8px 12px;
+  border-radius: var(--radius-group);
+  background: var(--group-bg);
+  box-shadow: var(--shadow-group);
+}
+
 .finding + .finding {
-  margin-top: 8px;
+  margin-top: 6px;
 }
 
 .finding-title {
@@ -109,14 +115,12 @@ const staleFiles = computed(() => [
 }
 
 .title {
-  color: var(--text);
-  font-size: var(--font-size-small);
   font-weight: 600;
 }
 
 .source {
   overflow: hidden;
-  color: var(--text-tertiary);
+  color: var(--text-secondary);
   font-size: var(--font-size-tiny);
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -143,8 +147,11 @@ const staleFiles = computed(() => [
 
 .file {
   overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: var(--font-size-tiny);
   text-overflow: ellipsis;
   white-space: nowrap;
+  user-select: text;
 }
 
 .hint {

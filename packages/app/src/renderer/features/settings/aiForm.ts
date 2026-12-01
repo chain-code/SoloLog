@@ -1,7 +1,6 @@
-/** 设置窗口表单里 AI 的几项（A-1、A-9，随「保存」一起存） */
+import type { AiTool } from "@sololog/core/contract";
+
+/** 设置窗口表单里 AI 的一项（A-1，随「保存」一起存）：用哪个工具 */
 export interface AiForm {
-  aiModel: string;
-  embedModel: string;
-  embedBaseUrl: string;
-  excludePrivate: boolean;
+  aiTool: AiTool;
 }
