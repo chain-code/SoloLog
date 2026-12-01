@@ -24,7 +24,7 @@ async function sampleTree(): Promise<TreeNode[]> {
     "docs/a-section/_index.md": "---\ntitle: 甲\nweight: 1\nbookFlatSection: true\n---\n",
     "docs/a-section/nested/_index.md": "---\ntitle: 空目录\n---\n",
     "docs/a-section/assets/x.png": "png",
-    "docs/b-section/_index.md": "---\ntitle: 乙\nweight: 2\n---\n",
+    "docs/b-section/_index.md": "---\ntitle: 乙\nweight: 2\nbookCollapseSection: true\n---\n",
     "docs/b-section/z.md": "---\ntitle: Zed\nweight: 1\n---\n",
     "docs/b-section/a.md": "# 没有 front matter\n",
     "docs/b-section/c.md": "---\ntitle: c\n---\n",
@@ -64,6 +64,12 @@ describe("目录树", () => {
       weight: 1,
     });
     expect(find(tree, "article:b-section/z.md")).toMatchObject({ path: "b-section/z.md", weight: 1 });
+  });
+
+  it("L-3 bookCollapseSection 记为默认收起", async () => {
+    const tree = await sampleTree();
+    expect(find(tree, "section:b-section")?.collapse).toBe(true);
+    expect(find(tree, "section:a-section")?.collapse).toBeUndefined();
   });
 
   it("L-5 特殊目录没有文章也显示", async () => {

@@ -62,13 +62,16 @@ export function ancestorTitles(nodes: TreeNode[], path: string): string[] {
   return titles;
 }
 
-/** 刚载入时展开的目录（L-3）：bookFlatSection 的目录，以及当前文章的各级上层目录 */
+/**
+ * 刚载入时展开的目录（L-3）：bookFlatSection 的目录，以及当前文章的各级上层目录。
+ * bookCollapseSection 的目录和博客一样收起，写了 bookFlatSection 也收起；当前文章在里面时照样展开
+ */
 export function collectDefaultOpenKeys(nodes: TreeNode[], activePath: string): Set<string> {
   const keys = new Set<string>();
   const walk = (items: TreeNode[]) => {
     for (const node of items) {
       if (node.type === "section") {
-        if (node.flat) {
+        if (node.flat && !node.collapse) {
           keys.add(node.key);
         }
         walk(node.children ?? []);

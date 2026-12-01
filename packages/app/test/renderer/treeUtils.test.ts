@@ -101,6 +101,39 @@ describe("L-3 展开与定位", () => {
       "section:go",
     ]);
   });
+
+  it("L-3 bookCollapseSection 的目录刚载入时收起，写了 bookFlatSection 也收起；当前文章在里面时展开", () => {
+    const sections: TreeNode[] = [
+      {
+        key: "section:db",
+        type: "section",
+        title: "数据库",
+        path: "db",
+        flat: true,
+        collapse: true,
+        children: [
+          {
+            key: "section:db/sql",
+            type: "section",
+            title: "关系型",
+            path: "db/sql",
+            flat: true,
+            children: [{ key: "article:db/sql/mysql.md", type: "article", title: "MySQL", path: "db/sql/mysql.md" }],
+          },
+        ],
+      },
+      {
+        key: "section:net",
+        type: "section",
+        title: "网络",
+        path: "net",
+        collapse: true,
+        children: [{ key: "article:net/tcp.md", type: "article", title: "TCP", path: "net/tcp.md" }],
+      },
+    ];
+    expect([...collectDefaultOpenKeys(sections, "")]).toEqual(["section:db/sql"]);
+    expect([...collectDefaultOpenKeys(sections, "net/tcp.md")].sort()).toEqual(["section:db/sql", "section:net"]);
+  });
 });
 
 describe("L-5、R-7 特殊目录", () => {

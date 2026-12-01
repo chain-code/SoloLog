@@ -24,6 +24,8 @@ export interface TreeNode {
   weight?: number;
   /** 目录页里 bookFlatSection: true，默认展开（L-3） */
   flat?: boolean;
+  /** 目录页里 bookCollapseSection: true，默认收起，写了 flat 也收起（L-3） */
+  collapse?: boolean;
   /** 私有（draft: true，L-13） */
   private?: boolean;
   children?: TreeNode[];

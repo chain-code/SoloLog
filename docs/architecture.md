@@ -370,7 +370,7 @@ front matter 里应用会写的字段：
 | `title` | 新建（模板）、属性（E-7、L-12）、整理建议、MCP | 目录树、搜索、引用里的标题 |
 | `weight` | 新建（模板）、属性 | 排序（L-2） |
 | `draft` | 私有开关（E-8）、新建时的默认值（通用规则 8） | 私有；只写 `draft: true`，公开时删掉这一行 |
-| `bookFlatSection`、`bookCollapseSection` | 目录属性（L-12） | 默认展开（L-3）、Book 主题的折叠 |
+| `bookFlatSection`、`bookCollapseSection` | 目录属性（L-12） | 默认展开、默认收起（L-3）、Book 主题的折叠 |
 
 - 只读不写的：`special`（特殊目录，L-5）。`date`、`description`、`tags` 和其余字段原样保留，应用不读、不改、不删；文章模板（C-2）里写了 `{{date}}` 的，新建时按模板填（格式 `YYYY-MM-DD HH:mm:ss`）。
 - 目录：应用新建的目录都带目录页，目录页只写 `title`、`weight`。
@@ -468,7 +468,7 @@ front matter 里应用会写的字段：
 
 - 打开仓库时扫描 `docs/`：跳过 `.` 开头的；文件只看 `.md`；每个 `.md` 只读开头 16KB 取 front matter（front matter 更长时接着读到结束）。
 - 结果常驻主进程内存。watcher 报告变化时只重读变化的文件、重排受影响的那一层，再把整棵树随事件 `vault.changed` 推给界面。
-- 节点：`{ key, type: 'section' | 'article', title, path, indexPath?, special?, weight?, flat?, private?, children? }`；排序按 L-2；空目录保留（L-6）。
+- 节点：`{ key, type: 'section' | 'article', title, path, indexPath?, special?, weight?, flat?, collapse?, private?, children? }`；排序按 L-2；空目录保留（L-6）。
 - 〔待验证：M4〕3000 篇的副本上扫描不超过 1 秒（X-8）。
 
 ### 3.5 文件监听（K-3）

@@ -102,6 +102,7 @@ async function buildSection(absoluteDir: string, relativeDir: string, scanner: S
     special: asBoolean(indexFields.special) ?? false,
     weight: asInteger(indexFields.weight),
     flat: asBoolean(indexFields.bookflatsection),
+    collapse: asBoolean(indexFields.bookcollapsesection),
     private: isTrue(indexFields.draft) || undefined,
     children,
   });
