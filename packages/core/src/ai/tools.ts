@@ -1,7 +1,7 @@
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { AI_TOOL_INFO, AI_TOOLS, type AiMode, type AiTool, type AiToolEvent, type AiToolStatus, type AiUsage } from "../contract/ai.ts";
+import { AI_TOOL_INFO, AI_TOOLS, type AiTool, type AiToolEvent, type AiToolStatus, type AiUsage } from "../contract/ai.ts";
 import { AppError, isAppError } from "../contract/errors.ts";
 import { resolveProgram, runStreaming, tail } from "../jobs/process.ts";
 import type { Logger } from "../logger.ts";
@@ -12,15 +12,15 @@ import * as dsh from "./runners/dsh.ts";
 
 /** 每个工具的 runner：拼参数、把它的流式输出翻成统一的事件（runners/*，docs/architecture.md 7.1 节） */
 interface ToolRunner {
-  /** servers：要关掉的它登记的 MCP 服务（listServersArgs 列出来的） */
-  args(mode: AiMode, scratch: string, servers: readonly string[]): string[];
+  /** web：放开网页搜索、抓取；servers：要关掉的它登记的 MCP 服务（listServersArgs 列出来的） */
+  args(web: boolean, scratch: string, servers: readonly string[]): string[];
   versionArgs: readonly string[];
   parser(): (line: string) => AiToolEvent[];
   /** 列出它登记的 MCP 服务，拉起时逐个关掉（Codex 没有一次全关的办法）；输出认不出来时 serverNames 是 null */
   listServersArgs?: readonly string[];
   serverNames?(stdout: string): string[] | null;
   /** 拉起前写进这次的临时目录的文件（DeepSeek Harness 叠加的配置） */
-  files?(mode: AiMode): Record<string, string>;
+  files?(web: boolean): Record<string, string>;
 }
 
 const RUNNERS: Record<AiTool, ToolRunner> = { claude, codex, dsh };
@@ -128,7 +128,8 @@ export interface ToolRun {
   /** 找到的命令（findTool 的结果） */
   command: string;
   prompt: string;
-  mode: AiMode;
+  /** 让工具联网：网页搜索、抓取（「测试」以外都是，A-1） */
+  web: boolean;
   /** 应用数据目录：这次的临时目录建在它的 tmp/ 下面 */
   dataDir: string;
   /** 置位时结束工具的进程树（停止，A-2） */
@@ -162,7 +163,7 @@ export async function runTool(run: ToolRun): Promise<ToolRunResult> {
   const scratch = await fs.mkdtemp(path.join(tmp, "ai-"));
   const cwd = path.join(scratch, "work");
   await fs.mkdir(cwd);
-  for (const [file, content] of Object.entries(runner.files?.(run.mode) ?? {})) {
+  for (const [file, content] of Object.entries(runner.files?.(run.web) ?? {})) {
     await fs.writeFile(path.join(scratch, file), content);
   }
   const parse = runner.parser();
@@ -193,7 +194,7 @@ export async function runTool(run: ToolRun): Promise<ToolRunResult> {
   };
   try {
     const servers = await registeredServers(run, cwd);
-    const output = await runStreaming(run.command, runner.args(run.mode, scratch, servers), {
+    const output = await runStreaming(run.command, runner.args(run.web, scratch, servers), {
       cwd,
       signal: kill.signal,
       input: run.prompt,

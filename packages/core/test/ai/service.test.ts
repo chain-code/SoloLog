@@ -39,7 +39,7 @@ const FILES: Record<string, string> = {
 
 interface Call {
   tool: AiTool;
-  search: boolean;
+  web: boolean;
   args: string[];
   prompt: string;
 }
@@ -122,7 +122,7 @@ describe("问答（A-2、A-3，docs/architecture.md 7.2 节）", () => {
     expect(deltas(events, streamId)).toBe("PBFT 能容忍三分之一的恶意节点[1]。比特币用工作量证明[2]。");
     const [call] = await calls();
     expect(call?.tool).toBe("claude");
-    expect(call?.search).toBe(false);
+    expect(call?.web).toBe(true);
     expect(call?.prompt).toContain("个人知识库");
     expect(call?.prompt.trimEnd().endsWith("<问题>\n拜占庭容错的共识算法是怎么回事？\n</问题>")).toBe(true);
     expect(turn).toMatchObject({ question: "拜占庭容错的共识算法是怎么回事？", scope: "vault", mode: "ask", stopped: false, tool: "claude", model: "claude-opus-5-5" });
@@ -140,6 +140,13 @@ describe("问答（A-2、A-3，docs/architecture.md 7.2 节）", () => {
     const files = await fs.readdir(path.join(dataDir, "vaults"), { recursive: true });
     const file = files.map(String).find((name) => name.endsWith(`${conversationId}.json`)) ?? "";
     expect(JSON.parse(await fs.readFile(path.join(dataDir, "vaults", file), "utf8"))).toMatchObject({ version: 2, id: conversationId, turns: [{ id: turn.id }] });
+  });
+
+  it("A-2 AI 自己上网查了：回答里写的网址列为网上的出处", async () => {
+    const { service, finished, reply } = await setup();
+    await reply({ text: "知识库里没有提到。据最近的报道，见 [示例新闻](https://example.com/news)。" });
+    const { streamId } = await service.ask({ question: "最近有什么新项目在用它？", scope: "vault", mode: "ask" });
+    expect(askResult(await finished(streamId)).turn.webSources).toEqual([{ url: "https://example.com/news", title: "示例新闻" }]);
   });
 
   it("A-2 追问：前面的问答（不带引用标记）放进提示词，每一轮按新问题重新检索；不用工具的会话续接", async () => {
@@ -299,14 +306,14 @@ describe("划词菜单（A-4，docs/architecture.md 7.3 节）", () => {
     expect((await service.conversation(first.conversationId ?? "")).turns).toHaveLength(2);
   });
 
-  it("A-4 AI 搜索：只有这一项让工具联网搜索；没有问题，用选中的文字检索；网上的出处取回答里的网址", async () => {
+  it("A-4 AI 搜索：联网，提示词要它一定上网查；没有问题，用选中的文字检索；网上的出处取回答里的网址", async () => {
     for (const tool of ["claude", "codex", "dsh"] as const) {
       const { service, finished, reply, calls } = await setup({ tool });
       await reply({ text: "知识库里提到了[1]。见 [维基百科](https://example.com/wiki/BFT)。" });
       const started = await service.ask({ question: "", scope: "vault", mode: "search", quote });
       const result = askResult(await finished(started.streamId));
       const [call] = await calls();
-      expect(call?.search, tool).toBe(true);
+      expect(call?.web, tool).toBe(true);
       expect(call?.prompt).toContain("再上网搜索");
       expect(call?.prompt).not.toContain("<问题>");
       expect(result.turn).toMatchObject({ question: "", mode: "search", quote: { text: "拜占庭容错" }, webSources: [{ url: "https://example.com/wiki/BFT", title: "维基百科" }] });
@@ -330,7 +337,7 @@ describe("划词菜单（A-4，docs/architecture.md 7.3 节）", () => {
     const [toEnglish, toChinese] = await calls();
     expect(toEnglish?.prompt).toContain("译成英文");
     expect(toChinese?.prompt).toContain("译成中文");
-    expect(toChinese?.search).toBe(false);
+    expect([toEnglish?.web, toChinese?.web]).toEqual([true, true]);
     // 翻译不进对话记录
     expect(await service.conversations()).toEqual([]);
   });
@@ -347,6 +354,7 @@ describe("整理建议（A-5，docs/architecture.md 7.3 节）", () => {
       tool: "claude",
     });
     const prompt = (await calls())[0]?.prompt ?? "";
+    expect((await calls())[0]?.web).toBe(true);
     expect(prompt).toContain("- go — Go");
     expect(prompt).toContain("- chain — 区块链");
     expect(prompt).not.toContain("标签");
@@ -376,6 +384,8 @@ describe("AI 工具（A-1）", () => {
     const { service, reply, calls } = await setup();
     expect(await service.test("claude")).toEqual({ ok: true, message: "能用：Claude Code 1.0.0，模型 claude-opus-5-5" });
     expect((await calls())[0]?.prompt).toContain("只回复 OK");
+    // 只有测试不联网（A-1）
+    expect((await calls())[0]?.web).toBe(false);
     expect(await service.test("codex")).toEqual({ ok: true, message: "能用：Codex 1.0.0（模型用它自己设置里的默认值）" });
     await reply({ error: "no API key", errorCode: "MISSING_CREDENTIAL" });
     const dsh = await service.test("dsh");

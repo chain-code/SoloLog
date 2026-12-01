@@ -15,8 +15,8 @@ function replay(parser: (line: string) => AiToolEvent[], sample: string): AiTool
 const ofType = <T extends AiToolEvent["type"]>(events: AiToolEvent[], type: T) => events.filter((event): event is Extract<AiToolEvent, { type: T }> => event.type === type);
 
 describe("A-1 三个工具的参数（docs/architecture.md 7.1 节）", () => {
-  it("A-1 Claude Code：平常关掉全部工具、不连 MCP、不存会话；AI 搜索只放开 WebSearch、WebFetch", () => {
-    expect(claude.args("ask")).toEqual([
+  it("A-1 Claude Code：关掉全部工具、不连 MCP、不存会话；联网时只放开 WebSearch、WebFetch", () => {
+    expect(claude.args(false)).toEqual([
       "-p",
       "--output-format",
       "stream-json",
@@ -27,15 +27,15 @@ describe("A-1 三个工具的参数（docs/architecture.md 7.1 节）", () => {
       "--strict-mcp-config",
       "--no-session-persistence",
     ]);
-    const search = claude.args("search");
-    expect(search[search.indexOf("--tools") + 1]).toBe("WebSearch,WebFetch");
-    expect(search.slice(-3)).toEqual(["--allowedTools", "WebSearch", "WebFetch"]);
-    expect(search).toContain("--strict-mcp-config");
+    const web = claude.args(true);
+    expect(web[web.indexOf("--tools") + 1]).toBe("WebSearch,WebFetch");
+    expect(web.slice(-3)).toEqual(["--allowedTools", "WebSearch", "WebFetch"]);
+    expect(web).toContain("--strict-mcp-config");
     expect(claude.versionArgs).toEqual(["--version"]);
   });
 
-  it("A-1 Codex：只读沙箱、不要求 git 仓库、不存会话，提示词走标准输入；工具都关掉，平常不联网；登记的 MCP 服务按名字逐个关掉", () => {
-    const ask = codex.args("ask", "", ["sololog", "my-server"]);
+  it("A-1 Codex：只读沙箱、不要求 git 仓库、不存会话，提示词走标准输入；工具都关掉，联网时才打开网页搜索；登记的 MCP 服务按名字逐个关掉", () => {
+    const ask = codex.args(false, "", ["sololog", "my-server"]);
     expect(ask.slice(0, 6)).toEqual(["exec", "--json", "--sandbox", "read-only", "--skip-git-repo-check", "--ephemeral"]);
     expect(ask.at(-1)).toBe("-");
     const overrides = ask.filter((_, index) => ask[index - 1] === "-c");
@@ -45,9 +45,10 @@ describe("A-1 三个工具的参数（docs/architecture.md 7.1 节）", () => {
     expect(overrides).toContain("mcp_servers.sololog.enabled=false");
     expect(overrides).toContain("mcp_servers.my-server.enabled=false");
     expect(overrides).toContain("web_search=disabled");
-    const search = codex.args("search", "", []);
-    expect(search).toContain("web_search=live");
-    expect(search.join(" ")).not.toContain("mcp_servers");
+    const web = codex.args(true, "", []);
+    expect(web).toContain("web_search=live");
+    expect(web).not.toContain("web_search=disabled");
+    expect(web.join(" ")).not.toContain("mcp_servers");
   });
 
   it("A-1 Codex 登记的 MCP 服务：从 codex mcp list --json 里取名字；认不出来、名字拼不进参数的不算关得掉", () => {
@@ -59,9 +60,9 @@ describe("A-1 三个工具的参数（docs/architecture.md 7.1 节）", () => {
     }
   });
 
-  it("A-1 DeepSeek Harness：headless、只读、不等审批；--patch 叠的配置关掉所有工具（AI 搜索只留网页的）、不留会话，用它存好的 key", () => {
+  it("A-1 DeepSeek Harness：headless、只读、不等审批；--patch 叠的配置关掉所有工具（联网时只留网页的）、不留会话，用它存好的 key", () => {
     const scratch = path.join("tmp", "ai-x");
-    expect(dsh.args("ask", scratch)).toEqual([
+    expect(dsh.args(false, scratch)).toEqual([
       "--profile",
       "headless",
       "--patch",
@@ -73,9 +74,9 @@ describe("A-1 三个工具的参数（docs/architecture.md 7.1 节）", () => {
       "never",
       "-",
     ]);
-    const plain = dsh.files("ask")["dsh.patch.yml"] ?? "";
-    const search = dsh.files("search")["dsh.patch.yml"] ?? "";
-    // 两种用法都关掉工具、MCP、子代理，不存会话、不上传会话日志、不另起标题；只有 AI 搜索留着网页工具
+    const plain = dsh.files(false)["dsh.patch.yml"] ?? "";
+    const search = dsh.files(true)["dsh.patch.yml"] ?? "";
+    // 两种都关掉工具、MCP、子代理，不存会话、不上传会话日志、不另起标题；只有联网的留着网页工具
     const off =
       "tool-fs tool-fs-search tool-bash tool-pwsh tool-jobs tool-working-directory mcp-resources tool-skill tool-subagent tool-subagent-fork " +
       "tool-subagent-control agent-team tool-agent-team tool-workflow tool-todo tool-goal " +

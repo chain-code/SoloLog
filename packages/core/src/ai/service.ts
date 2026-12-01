@@ -166,14 +166,14 @@ export class AiService {
     throw toolNotFound(tool);
   }
 
-  /** 拉起一次工具；命令不见了（卸载了）就把缓存作废，下次重找 */
-  async #run(tool: AiTool, command: string, prompt: string, mode: AiMode, signal: AbortSignal, onDelta?: (text: string) => void): Promise<ToolRunResult> {
+  /** 拉起一次工具；web：联网（「测试」以外都是，A-1）；命令不见了（卸载了）就把缓存作废，下次重找 */
+  async #run(tool: AiTool, command: string, prompt: string, web: boolean, signal: AbortSignal, onDelta?: (text: string) => void): Promise<ToolRunResult> {
     try {
       return await runTool({
         tool,
         command,
         prompt,
-        mode,
+        web,
         dataDir: this.#deps.dataDir,
         signal,
         logger: this.#deps.logger,
@@ -217,7 +217,7 @@ export class AiService {
         throw toolNotFound(tool);
       }
       const command = found.path;
-      const result = await this.#tracked((signal) => this.#run(tool, command, TEST_PROMPT, "ask", signal));
+      const result = await this.#tracked((signal) => this.#run(tool, command, TEST_PROMPT, false, signal));
       if (result.stopped) {
         throw new AppError("cancelled", "已停止");
       }
@@ -389,7 +389,7 @@ export class AiService {
             ...(quote ? { quote } : {}),
             question,
           });
-          const result = await this.#run(tool, command, prompt, input.mode, signal, (text) => this.#deps.emit({ type: "delta", streamId: id, text }));
+          const result = await this.#run(tool, command, prompt, true, signal, (text) => this.#deps.emit({ type: "delta", streamId: id, text }));
           // 一个字还没生成就停止的，这一轮不记（A-2）
           if (result.stopped && !result.text.trim()) {
             throw new AppError("cancelled", "已停止");
@@ -406,7 +406,7 @@ export class AiService {
             contextCount: chunks.length,
             answer: cited.answer,
             sources: cited.sources,
-            webSources: input.mode === "search" ? webSourcesOf(result.text) : [],
+            webSources: webSourcesOf(result.text),
             usage: result.usage,
             tool,
             ...(result.model ? { model: result.model } : {}),
@@ -436,7 +436,7 @@ export class AiService {
     }
     const { tool, command } = await this.#command();
     const streamId = this.#start(async (signal, id) => {
-      const result = await this.#run(tool, command, translatePrompt(source, translateTarget(source)), "ask", signal, (delta) =>
+      const result = await this.#run(tool, command, translatePrompt(source, translateTarget(source)), true, signal, (delta) =>
         this.#deps.emit({ type: "delta", streamId: id, text: delta }),
       );
       if (result.stopped) {
@@ -500,7 +500,7 @@ export class AiService {
       sections: sections.map((node) => ({ path: node.path ?? "", title: node.title })),
       body: doc.body.slice(0, ORGANIZE_BODY_CHARS),
     });
-    const result = await this.#tracked((signal) => this.#run(tool, command, prompt, "ask", signal));
+    const result = await this.#tracked((signal) => this.#run(tool, command, prompt, true, signal));
     if (result.stopped) {
       throw new AppError("cancelled", "已停止");
     }

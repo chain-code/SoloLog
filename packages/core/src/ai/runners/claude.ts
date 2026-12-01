@@ -1,15 +1,15 @@
-import type { AiMode, AiToolEvent } from "../../contract/ai.ts";
+import type { AiToolEvent } from "../../contract/ai.ts";
 import { jsonObjectOf } from "../../util/text.ts";
 
 /**
  * Claude Code（docs/architecture.md 7.1 节，2.1.332 实测）：`claude -p`，提示词从标准输入给，输出 stream-json。
- * 平常关掉全部工具（`--tools ""`）、不连 MCP（`--strict-mcp-config` 又不给配置）、不存会话；
- * AI 搜索只放开 WebSearch、WebFetch（-p 下不放行会被拒绝）。
+ * 关掉全部工具（`--tools ""`）、不连 MCP（`--strict-mcp-config` 又不给配置）、不存会话；
+ * 联网时（「测试」以外，A-1）只放开 WebSearch、WebFetch（-p 下不放行会被拒绝）。
  */
-export function args(mode: AiMode): string[] {
+export function args(web: boolean): string[] {
   const base = ["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"];
   const tail = ["--strict-mcp-config", "--no-session-persistence"];
-  return mode === "search"
+  return web
     ? [...base, "--tools", "WebSearch,WebFetch", ...tail, "--allowedTools", "WebSearch", "WebFetch"]
     : [...base, "--tools", "", ...tail];
 }

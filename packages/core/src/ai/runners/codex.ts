@@ -1,4 +1,4 @@
-import type { AiMode, AiToolEvent } from "../../contract/ai.ts";
+import type { AiToolEvent } from "../../contract/ai.ts";
 import { jsonObjectOf } from "../../util/text.ts";
 
 /** 会给模型工具的功能，都关掉（认不得的名字 Codex 不报错，换了版本也不会坏） */
@@ -25,17 +25,17 @@ const FEATURES_OFF = [
 /**
  * Codex（docs/architecture.md 7.1 节，0.172.0 实测）：`codex exec`，提示词从标准输入给（参数 `-`），输出 JSONL。
  * 只读的沙箱、不要求是 git 仓库、不存会话；命令行、看图、子代理、插件、ChatGPT 的应用这些工具都关掉，所以也读不到本机文件；
- * 网页搜索平常关掉（它默认开着），AI 搜索才打开；它登记的 MCP 服务（servers，先用 listServersArgs 列出来）按名字逐个关掉：
- * `-c mcp_servers={}` 关不住，Codex 的配置是逐键合并的。实测办法同 DeepSeek Harness（接口指到本机的假服务，看它给模型哪些
- * 工具）：新的模型走 code mode，工具藏在 exec 里，另外假装模型去调——没有命令、看图、MCP 的工具，改文件的 apply_patch 被沙箱
- * 拒绝，网页搜索只有 AI 搜索时有。
+ * 网页搜索只在联网时（「测试」以外，A-1）打开，不联网时关掉（它默认开着）；它登记的 MCP 服务（servers，先用 listServersArgs
+ * 列出来）按名字逐个关掉：`-c mcp_servers={}` 关不住，Codex 的配置是逐键合并的。实测办法同 DeepSeek Harness（接口指到本机的
+ * 假服务，看它给模型哪些工具）：新的模型走 code mode，工具藏在 exec 里，另外假装模型去调——没有命令、看图、MCP 的工具，改文件的
+ * apply_patch 被沙箱拒绝，网页搜索只有联网时有。
  */
-export function args(mode: AiMode, _scratch: string, servers: readonly string[]): string[] {
+export function args(web: boolean, _scratch: string, servers: readonly string[]): string[] {
   const overrides = [
     ...FEATURES_OFF.map((name) => `features.${name}=false`),
     "agents.enabled=false",
     ...servers.map((name) => `mcp_servers.${name}.enabled=false`),
-    `web_search=${mode === "search" ? "live" : "disabled"}`,
+    `web_search=${web ? "live" : "disabled"}`,
   ];
   return ["exec", "--json", "--sandbox", "read-only", "--skip-git-repo-check", "--ephemeral", ...overrides.flatMap((value) => ["-c", value]), "-"];
 }

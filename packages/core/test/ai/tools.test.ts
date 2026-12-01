@@ -2,13 +2,13 @@ import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { dshInstallPaths, findTool, findTools, runTool } from "../../src/ai/tools.ts";
-import type { AiMode, AiTool } from "../../src/contract/ai.ts";
+import type { AiTool } from "../../src/contract/ai.ts";
 import { cleanupTempDirs, fakeAiTool, tempDir } from "../helpers.ts";
 
 /** 假工具每次被拉起时记下的（fake-ai-cli.mjs） */
 interface Call {
   tool: AiTool;
-  search: boolean;
+  web: boolean;
   args: string[];
   prompt: string;
   cwd: string;
@@ -57,12 +57,12 @@ async function calls(): Promise<Call[]> {
     .map((line) => JSON.parse(line) as Call);
 }
 
-function run(tool: AiTool, options: { prompt?: string; mode?: AiMode; signal?: AbortSignal; onDelta?: (text: string) => void; noOutputMs?: number } = {}) {
+function run(tool: AiTool, options: { prompt?: string; web?: boolean; signal?: AbortSignal; onDelta?: (text: string) => void; noOutputMs?: number } = {}) {
   return runTool({
     tool,
     command,
     prompt: options.prompt ?? "问题",
-    mode: options.mode ?? "ask",
+    web: options.web ?? false,
     dataDir,
     signal: options.signal ?? new AbortController().signal,
     ...(options.onDelta ? { onDelta: options.onDelta } : {}),
@@ -102,12 +102,12 @@ describe("拉起 AI 工具（A-1、A-2，docs/architecture.md 7.1 节）", () =>
     expect(await fs.readdir(path.join(dataDir, "tmp"))).toEqual([]);
   });
 
-  it("A-4 AI 搜索时才让工具联网搜索", async () => {
+  it("A-1 要联网时才放开网页搜索、抓取，不联网时（「测试」）一个工具都没有", async () => {
     for (const tool of ["claude", "codex", "dsh"] as const) {
-      await run(tool, { mode: "ask" });
-      await run(tool, { mode: "search" });
+      await run(tool, { web: false });
+      await run(tool, { web: true });
     }
-    expect((await calls()).map((call) => `${call.tool}:${call.search}`)).toEqual([
+    expect((await calls()).map((call) => `${call.tool}:${call.web}`)).toEqual([
       "claude:false",
       "claude:true",
       "codex:false",

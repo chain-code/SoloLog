@@ -2,8 +2,8 @@
 // （照 test/fixtures/ai-cli/ 里实测录下的样本）。不联网、不调真工具。
 // - 认哪个工具：参数里有 exec 是 codex，有 --profile 是 dsh，别的是 claude；--version 输出 1.0.0 (fake)，-V 输出 dsh 的版本。
 // - codex mcp list --json：脚本里的 mcpServers（默认没有）；mcpListError 给了就报错退出。
-// - AI 搜索：claude 的 --tools 是 "WebSearch,WebFetch"；codex 带 -c web_search=live；dsh 的 --patch 里没有关掉 tool-web。
-// - 提示词从标准输入读。FAKE_AI_LOG 给了就往里追加一行 JSON：{ tool, search, args, prompt, cwd, cwdFiles, pid }。
+// - 联网（「测试」以外都是）：claude 的 --tools 是 "WebSearch,WebFetch"；codex 带 -c web_search=live；dsh 的 --patch 里没有关掉 tool-web。
+// - 提示词从标准输入读。FAKE_AI_LOG 给了就往里追加一行 JSON：{ tool, web, args, prompt, cwd, cwdFiles, pid }。
 // - 怎么回：FAKE_AI_SCRIPT 指的 JSON 文件里 replies 的第一条（match 写了就要出现在提示词里）：
 //   { text, pieces（claude 拆成几次增量，默认 3）, delayMs（事件之间停多久）, silentMs（先等多久再输出）, hang（一直不输出）,
 //     linger（答完了进程不退）,
@@ -28,7 +28,7 @@ if (args[0] === "mcp" && args[1] === "list") {
   process.exit(0);
 }
 
-function searchMode() {
+function webMode() {
   if (tool === "claude") {
     return args[args.indexOf("--tools") + 1] === "WebSearch,WebFetch";
   }
@@ -48,11 +48,11 @@ const prompt = await new Promise((resolve) => {
   process.stdin.on("data", (chunk) => (text += chunk));
   process.stdin.on("end", () => resolve(text));
 });
-const search = searchMode();
+const web = webMode();
 
 if (process.env.FAKE_AI_LOG) {
   const cwd = process.cwd();
-  appendFileSync(process.env.FAKE_AI_LOG, `${JSON.stringify({ tool, search, args, prompt, cwd, cwdFiles: readdirSync(cwd), pid: process.pid })}\n`);
+  appendFileSync(process.env.FAKE_AI_LOG, `${JSON.stringify({ tool, web, args, prompt, cwd, cwdFiles: readdirSync(cwd), pid: process.pid })}\n`);
 }
 
 const script = process.env.FAKE_AI_SCRIPT && existsSync(process.env.FAKE_AI_SCRIPT) ? JSON.parse(readFileSync(process.env.FAKE_AI_SCRIPT, "utf8")) : {};
@@ -74,7 +74,7 @@ if (reply.stderr) {
 
 const text = reply.text ?? "";
 if (tool === "claude") {
-  emit({ type: "system", subtype: "init", model: reply.model ?? "claude-opus-5-5", tools: search ? ["WebFetch", "WebSearch"] : [], mcp_servers: [] });
+  emit({ type: "system", subtype: "init", model: reply.model ?? "claude-opus-5-5", tools: web ? ["WebFetch", "WebSearch"] : [], mcp_servers: [] });
   if (!reply.error) {
     const pieces = Math.max(1, reply.pieces ?? 3);
     const size = Math.ceil(text.length / pieces) || 1;
@@ -94,7 +94,7 @@ if (tool === "claude") {
 } else if (tool === "codex") {
   emit({ type: "thread.started", thread_id: "fake-thread" });
   emit({ type: "turn.started" });
-  if (search) {
+  if (web) {
     emit({ type: "item.completed", item: { id: "item_0", type: "agent_message", text: "我先查一下。" } });
     emit({ type: "item.completed", item: { id: "item_1", type: "web_search", query: "fake" } });
   }

@@ -17,10 +17,23 @@ describe("提示词（docs/architecture.md 7.2、7.3 节）", () => {
     expect(prompt).toContain("[2] Go 并发\ngoroutine 由调度器调度。");
     expect(prompt).toContain("在那句话的末尾写上它的编号");
     expect(prompt.indexOf("[2] Go 并发")).toBeLessThan(prompt.indexOf("<问题>\nPBFT 能容忍多少？\n</问题>"));
-    expect(prompt).not.toContain("上网搜索");
     const empty = askPrompt({ mode: "ask", history: [], chunks: [], question: "随便问" });
     expect(empty).toContain("这次没有在知识库里检索到相关片段");
     expect(empty).not.toContain("<知识库片段>");
+  });
+
+  it("A-1、A-2 除了测试都能联网，要不要查由 AI 定：问答说明什么时候查、出处写成链接、搜索词里不带资料；翻译、整理建议不再不让用工具", () => {
+    const ask = askPrompt({ mode: "ask", history: [], chunks: [], question: "最近怎么样？" });
+    expect(ask).toContain("可以上网搜索");
+    expect(ask).toContain("用不着就不查");
+    expect(ask).toContain("[标题](网址)");
+    expect(ask).toContain("搜索词、网址里只写查这个问题要用的词");
+    const translate = translatePrompt("拜占庭容错", "英文");
+    expect(translate).toContain("可以上网查");
+    for (const prompt of [ask, translate, organizePrompt({ title: "t", section: "s", sections: [], body: "x" })]) {
+      expect(prompt).not.toContain("不要使用任何工具");
+      expect(prompt).toContain("不要读写文件");
+    }
   });
 
   it("A-2 多轮：前面的问答按顺序放进去，最多约 2 万字，超了从最早的去掉", () => {

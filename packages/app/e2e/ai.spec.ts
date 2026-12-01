@@ -89,7 +89,7 @@ test("A-1 设置的「AI」页：三个工具的卡片（找到的显示版本�
     const codex = dialog.locator(".tool-card[data-tool=codex]");
     await codex.getByRole("button", { name: "测试" }).click();
     await expect(codex.locator(".result.ok")).toHaveText("能用：Codex 1.0.0（模型用它自己设置里的默认值）");
-    expect(ai.calls().at(-1)).toMatchObject({ tool: "codex", search: false });
+    expect(ai.calls().at(-1)).toMatchObject({ tool: "codex", web: false });
     expect(ai.calls().at(-1)?.prompt).toContain("只回复 OK");
     // 选 Codex，跟着设置窗口的「保存」存
     await codex.getByRole("radio", { name: "Codex" }).check({ force: true });
@@ -198,7 +198,7 @@ test("A-2 Codex 不逐字给：一直显示「思考中」，整段到了一起�
     const turn = panel.locator(".turn").last();
     await expect(turn.locator(".markdown")).toContainText("整段的回答。");
     await expect(turn.locator(".usage")).toHaveText("Codex· 输入 1,000· 输出 20 token");
-    expect(ai.calls()[0]).toMatchObject({ tool: "codex", search: false });
+    expect(ai.calls()[0]).toMatchObject({ tool: "codex", web: true });
     expect(errors).toEqual([]);
   } finally {
     await app.close();
@@ -324,7 +324,7 @@ test("A-4 问 AI：菜单变成选区下方的小窗，问题必填、Enter 发�
     const prompt = ai.calls()[0]?.prompt ?? "";
     expect(prompt).toContain("用户在文章《另一篇文章》里选中了这段文字：\n<选中的文字>\n这是另一篇。\n</选中的文字>");
     expect(prompt).toContain("<问题>\n这是什么意思\n</问题>");
-    expect(ai.calls()[0]?.search).toBe(false);
+    expect(ai.calls()[0]?.web).toBe(true);
     // 能接着追问：回答完了才发得出去（正在回答时按 Enter 不发）
     await expect(turn.locator(".answer")).toBeVisible();
     await panel.getByLabel("问题").fill("再说说");
@@ -338,7 +338,7 @@ test("A-4 问 AI：菜单变成选区下方的小窗，问题必填、Enter 发�
   }
 });
 
-test("A-4 AI 搜索：在 AI 助手里新开一轮，标着「AI 搜索」；只有它让工具联网搜索；网上的出处是网址，点了用系统浏览器打开", async () => {
+test("A-4 AI 搜索：在 AI 助手里新开一轮，标着「AI 搜索」；联网查；网上的出处是网址，点了用系统浏览器打开", async () => {
   const { app, window, ai, errors } = await start();
   try {
     // 系统浏览器换成记下网址（不真的打开）
@@ -363,7 +363,7 @@ test("A-4 AI 搜索：在 AI 助手里新开一轮，标着「AI 搜索」；只
     const web = turn.locator(".web-sources a");
     await expect(web).toHaveText("示例网站");
     await expect(web).toHaveAttribute("href", "https://example.com/bft");
-    expect(ai.calls()[0]?.search).toBe(true);
+    expect(ai.calls()[0]?.web).toBe(true);
     expect(ai.calls()[0]?.args).toContain("WebSearch,WebFetch");
     await web.click();
     await expect.poll(() => app.evaluate(() => (globalThis as { opened?: string[] }).opened)).toEqual(["https://example.com/bft"]);

@@ -19,7 +19,7 @@ export const AI_TOOL_INFO: Record<AiTool, { name: string; maker: string; command
 export const AI_SCOPES = ["vault", "doc"] as const;
 export type AiScope = (typeof AI_SCOPES)[number];
 
-/** 一轮的方式（A-2、A-4）：问答（含划词的「问 AI」）、AI 搜索（只有它让工具联网搜索） */
+/** 一轮的方式（A-2、A-4）：问答（含划词的「问 AI」）、AI 搜索（要它先查知识库、再一定上网查）。两种都让工具联网（A-1） */
 export const AI_MODES = ["ask", "search"] as const;
 export type AiMode = (typeof AI_MODES)[number];
 
@@ -44,7 +44,7 @@ export interface AiSource {
   quote: string;
 }
 
-/** 网上的出处（AI 搜索，A-4）：回答里写的网址 */
+/** 网上的出处（A-2、A-4）：回答里写的网址 */
 export interface AiWebSource {
   url: string;
   title: string;

@@ -7,7 +7,8 @@ const FAKE_AI_CLI = path.resolve(import.meta.dirname, "../../core/test/fixtures/
 /** 假工具被拉起的一次（fake-ai-cli.mjs 记下的） */
 export interface FakeAiCall {
   tool: "claude" | "codex" | "dsh";
-  search: boolean;
+  /** 放开了联网（「测试」以外都是，A-1） */
+  web: boolean;
   args: string[];
   prompt: string;
 }

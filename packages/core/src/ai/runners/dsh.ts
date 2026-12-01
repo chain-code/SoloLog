@@ -1,15 +1,15 @@
 import path from "node:path";
-import type { AiMode, AiToolEvent } from "../../contract/ai.ts";
+import type { AiToolEvent } from "../../contract/ai.ts";
 import { jsonObjectOf } from "../../util/text.ts";
 
 /**
  * DeepSeek Harness（docs/architecture.md 7.1 节，0.2.2-rc.5 实测）：`dsh --profile headless`，提示词从标准输入给（`-`），
  * `--json` 输出 NDJSON；只读、不等审批。只读模式只拦写，它的 headless 配置里还开着一堆工具，用 `--patch` 叠一层配置：
- * - 关掉所有工具：读写文件、跑命令、MCP、子代理、工作流、技能、待办……平常再关掉网页工具（AI 搜索只留它）。
+ * - 关掉所有工具：读写文件、跑命令、MCP、子代理、工作流、技能、待办……不联网时（「测试」）再关掉网页工具，联网时只留它（A-1）。
  * - 不留痕：不存会话（会话记录、会话缓存里都有提示词原文）、不随请求上传会话日志；不另外花一次请求起标题。
  * - 打开 credentials：headless 默认不读存好的凭据，不打开的话用户在它的 Models 页填的 key 用不上。
  * 插件的 id 按 `--dump-config` 找的（写错的 id 它不报错）。实测办法：`DSH_HOME` 指到临时目录、接口指到本机的假服务，
- * 看它发出来的请求：平常没有工具，AI 搜索只有 web_search、web_fetch，都只发一次；结束后磁盘上没有提示词。
+ * 看它发出来的请求：不联网时没有工具，联网时只有 web_search、web_fetch，都只发一次；结束后磁盘上没有提示词。
  */
 const PATCH_FILE = "dsh.patch.yml";
 
@@ -35,18 +35,16 @@ const NO_TOOLS = [
 const NO_TRACE = ["session-persistence-jsonl", "session-checkpoint-policy", "session-projection-cache", "session-log-deepseek", "session-title-llm"];
 const COMMON = [...switched([...NO_TOOLS, ...NO_TRACE], true), ...switched(["credentials"], false)];
 
-const PATCHES: Record<AiMode, string> = {
-  ask: ["# SoloLog：没有工具、不留会话", ...COMMON, ...switched(["tool-web"], true), ""].join("\n"),
-  search: ["# SoloLog：AI 搜索只留网页搜索、抓取，不留会话", ...COMMON, ""].join("\n"),
-};
+const PATCH_WEB = ["# SoloLog：只留网页搜索、抓取，不留会话", ...COMMON, ""].join("\n");
+const PATCH_NO_WEB = ["# SoloLog：没有工具、不留会话", ...COMMON, ...switched(["tool-web"], true), ""].join("\n");
 
 /** 拉起前写进这次的临时目录的文件（叠加的配置） */
-export function files(mode: AiMode): Record<string, string> {
-  return { [PATCH_FILE]: PATCHES[mode] };
+export function files(web: boolean): Record<string, string> {
+  return { [PATCH_FILE]: web ? PATCH_WEB : PATCH_NO_WEB };
 }
 
 /** scratch：这次的临时目录（files 写在这里） */
-export function args(mode: AiMode, scratch: string): string[] {
+export function args(_web: boolean, scratch: string): string[] {
   return ["--profile", "headless", "--patch", path.join(scratch, PATCH_FILE), "--json", "--permission-mode", "read-only", "--approval-policy", "never", "-"];
 }
 

@@ -173,7 +173,7 @@ export function answerText(answer: readonly AiAnswerPart[]): string {
   return answer.map((part) => part.text).join("");
 }
 
-/** AI 搜索的网上出处（A-4）：回答里的 http、https 链接（代码里的不算），同一个网址只算一次 */
+/** 网上的出处（A-2、A-4）：回答里的 http、https 链接（代码里的不算），同一个网址只算一次 */
 export function webSourcesOf(text: string): AiWebSource[] {
   const found = new Map<string, AiWebSource>();
   for (const token of parser.parse(text, {})) {
