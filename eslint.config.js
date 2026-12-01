@@ -45,6 +45,8 @@ export default [
       "packages/app/e2e/**",
       "packages/app/scripts/**",
       "scripts/**",
+      ".github/scripts/**",
+      ".harness/release/scripts/**",
       "**/*.config.*",
     ],
     languageOptions: { globals: globals.node },

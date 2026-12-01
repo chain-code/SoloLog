@@ -1,7 +1,7 @@
 {
   "name": "sololog",
   "private": true,
-  "version": "0.2.0",
+  "version": "1.0.0",
   "description": "SoloLog：Hugo 博客的写作发布平台，同时是个人知识库",
   "author": "chain-code",
   "type": "module",

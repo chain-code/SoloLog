@@ -35,7 +35,8 @@ remove(release);
 // MCP 服务打成单文件，electron-builder 把它放进 resources/mcp/（M-1）
 run("npm run build -w @sololog/mcp");
 run("electron-vite build");
-run(mac ? "electron-builder --mac dmg --arm64" : "electron-builder --win nsis --x64");
+// --publish never：GitHub Actions 上推标签时 electron-builder 默认要自己发到 GitHub，发布由 release.yml 做
+run(`electron-builder ${mac ? "--mac dmg --arm64" : "--win nsis --x64"} --publish never`);
 
 // 打好了才换掉「安装包」里的：安装包，加上免安装的程序（win-unpacked 整个目录，exe 离不开同目录的文件；macOS 的程序在 dmg 里）
 remove(target);

@@ -723,9 +723,10 @@
 
 ### D-1 平台与安装包〔改〕
 
-- 支持 Windows 10 / 11（x64）和 macOS 11 以上（Apple 芯片）。
+- 支持 Windows 10 / 11（x64）和 macOS 13 以上（Apple 芯片；Electron 45 不支持更早的 macOS）。
 - 安装包：Windows 为 NSIS 安装程序，macOS 为 dmg。
 - 安装包不签名：macOS 上第一次打开要在「系统设置 → 隐私与安全性」里确认。
+- 〔新〕安装包发布在 GitHub 的 Releases 页面：推版本号标签时自动打两个平台的包，每个安装包附一个校验文件（`.sha256`）。没有自动更新（X-6），新版本到 Releases 页面下载。
 - 改：外壳从 Tauri 换成 Electron，安装包约 100MB（旧版 3.8MB）。
 
 ### D-2 窗口〔改〕

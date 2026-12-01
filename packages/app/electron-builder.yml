@@ -33,4 +33,7 @@ mac:
       arch: [arm64]
   icon: build/icon.icns
   category: public.app-category.productivity
+  # 没有签名证书：ad-hoc 签名。Apple 芯片上签名无效的程序打不开；ad-hoc 签名没有 Team ID，开着 hardened runtime 会拒绝加载 Electron 的框架
+  identity: "-"
+  hardenedRuntime: false
   artifactName: ${productName}-${version}-mac-arm64.${ext}

@@ -1,7 +1,7 @@
 {
   "name": "@sololog/app",
   "productName": "SoloLog",
-  "version": "0.2.0",
+  "version": "1.0.0",
   "private": true,
   "description": "SoloLog 桌面应用（Electron）",
   "author": "chain-code",

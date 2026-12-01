@@ -25,6 +25,3 @@ zz-*.test.ts
 *.local
 # Claude Code 本机的权限设置；共用的约定在 .harness/
 .claude/settings.local.json
-
-# 旧版（Tauri）的构建产物，M3 删除 legacy/ 时一起清理
-src-tauri/

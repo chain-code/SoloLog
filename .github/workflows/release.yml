@@ -1,0 +1,141 @@
+name: Release
+
+# 推版本号标签（如 1.0.0）时发布（docs/architecture.md 11.3 节）：Windows、macOS 各自打包，安装包、校验文件、LICENSE
+# 一起放进 GitHub Release，说明取 .github/release-notes/<版本>.md。没有自动更新（X-6），不生成 latest*.yml。
+# 改了打包的配置推到 main 时只打包、检查，不发布：macOS 的打包平时没有别的地方跑
+on:
+  push:
+    tags:
+      - "*.*.*"
+    branches:
+      - main
+    # 只对推到 main 起作用（推标签时不看 paths）
+    paths:
+      - .github/workflows/release.yml
+      - .github/scripts/**
+      - packages/app/electron-builder.yml
+      - packages/app/build/**
+      - packages/app/scripts/pack.mjs
+      - packages/app/package.json
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  verify-version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # 带版本号的是根目录、packages/app（安装包、关于）、packages/mcp（MCP 服务报给 AI 工具的版本），三处要一致
+      - shell: bash
+        run: |
+          version=$(node -p "require('./packages/app/package.json').version")
+          root=$(node -p "require('./package.json').version")
+          mcp=$(node -p "require('./packages/mcp/package.json').version")
+          if [[ "${version}" != "${root}" || "${version}" != "${mcp}" ]]; then
+            echo "版本号不一致：根目录 ${root}，packages/app ${version}，packages/mcp ${mcp}" >&2
+            exit 1
+          fi
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            if [[ "${version}" != "${GITHUB_REF_NAME}" ]]; then
+              echo "标签 ${GITHUB_REF_NAME} 与 package.json 版本 ${version} 不一致" >&2
+              exit 1
+            fi
+            if [[ ! -f ".github/release-notes/${version}.md" ]]; then
+              echo "缺少发布说明 .github/release-notes/${version}.md" >&2
+              exit 1
+            fi
+          fi
+
+  build:
+    needs: verify-version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            artifact: windows-x64
+            pack: pack:win
+          # Apple 芯片的机器（打 arm64 的包）。不写死版本：旧的 macOS 镜像会下线，macos-latest 一直指向最新的 arm64 镜像
+          - os: macos-latest
+            artifact: macos-arm64
+            pack: pack:mac
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      # 打 MCP 的单文件、构建、electron-builder 打包（packages/app/scripts/pack.mjs）；失败时把日志的最后 40 行写成标注
+      - name: 打包
+        shell: bash
+        run: |
+          log="${RUNNER_TEMP}/pack.log"
+          if ! npm run ${{ matrix.pack }} 2>&1 | tee "${log}"; then
+            node .github/scripts/annotate-tail.mjs "${log}" "打包失败（${RUNNER_OS}）"
+            exit 1
+          fi
+      # 安装包在；macOS 上再校验整个 .app 的签名（ad-hoc，D-1）
+      - name: 检查产物
+        working-directory: packages/app/release
+        shell: bash
+        run: |
+          case "${RUNNER_OS}" in
+            Windows) pattern="*-setup.exe" ;;
+            macOS) pattern="*.dmg" ;;
+          esac
+          if ! compgen -G "${pattern}" > /dev/null; then
+            echo "::error title=缺少产物（${RUNNER_OS}）::release 目录里没有 ${pattern}"
+            exit 1
+          fi
+          if [[ "${RUNNER_OS}" == "macOS" ]]; then
+            log="${RUNNER_TEMP}/codesign.log"
+            if ! codesign --verify --deep --strict --verbose=2 mac-arm64/SoloLog.app > "${log}" 2>&1; then
+              node ../../../.github/scripts/annotate-tail.mjs "${log}" "macOS 签名校验失败"
+              exit 1
+            fi
+            # 签名的种类（应是 adhoc）写成提示
+            codesign --display --verbose=2 mac-arm64/SoloLog.app > "${log}" 2>&1
+            node ../../../.github/scripts/annotate-tail.mjs "${log}" "macOS 签名" notice
+          fi
+          ls -l
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            packages/app/release/*-setup.exe
+            packages/app/release/*.dmg
+          if-no-files-found: error
+
+  publish:
+    needs:
+      - verify-version
+      - build
+    runs-on: ubuntu-latest
+    if: github.ref_type == 'tag'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      # 每个安装包一个校验文件：「64 位十六进制 *文件名」
+      - name: 校验文件
+        working-directory: release-assets
+        run: |
+          for file in *.exe *.dmg; do
+            sha256sum -b "${file}" > "${file}.sha256"
+          done
+          cp ../LICENSE LICENSE
+          ls -l
+      - name: 创建 GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" release-assets/* \
+            --title "SoloLog ${GITHUB_REF_NAME}" \
+            --notes-file ".github/release-notes/${GITHUB_REF_NAME}.md" \
+            --verify-tag

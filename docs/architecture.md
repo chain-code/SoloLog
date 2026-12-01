@@ -952,7 +952,7 @@ front matter 里应用会写的字段：
 | C-8 MCP 服务 | — | `router.ts`、`mcpCommand.ts`（拼 Claude Code、Codex、DeepSeek Harness 的命令和配置）、`platform.ts`（程序和单文件在哪） | `features/settings`（`McpPane.vue`） |
 | U-1～U-5 布局、工具栏、消息、对话框、窄窗口 | — | `window.ts`（标题栏、毛玻璃、窗口按钮的颜色）、`menu.ts`（macOS 应用菜单）、`router.ts`（`app.command`） | `shell/`（Element Plus 的组件；边栏的宽窄在 `AppShell.vue`、`stores/ui.ts`）、`styles/`（照 macOS 的变量，1.7 节） |
 | U-6 快捷键 | — | — | `shell/commands.ts`（tinykeys；快捷键统一登记；和 Marko 内部的快捷键冲突的，以 Marko 为准：焦点在正文编辑器里时，Marko 处理了的按键会 `preventDefault`，命令跳过这些按键。只看正文编辑器：目录树这类组件处理方向键时也会 `preventDefault`（不管按没按 Alt），那里 Alt+← 照样是后退） |
-| D-1 平台与安装包 | — | `electron-builder.yml` | — |
+| D-1 平台与安装包 | — | `electron-builder.yml`、`scripts/pack.mjs`（发版：`.github/workflows/release.yml`） | — |
 | D-2、D-3 窗口、单实例 | — | `window.ts`、`index.ts` | — |
 | D-4 开发与构建 | — | `electron.vite.config.ts` | — |
 | D-5 日志 | — | `log.ts` | — |
@@ -979,8 +979,17 @@ SoloLog/
 ├── eslint.config.js
 ├── .dependency-cruiser.cjs
 ├── .editorconfig、.gitattributes、.gitignore
-├── CLAUDE.md、AGENTS.md     Claude Code、Codex 的入口，只引用下一行的工作约定
-├── .harness/agent-protocol/working-agreement.md  两者共用的工作约定正文
+├── LICENSE                  MIT
+├── README.md                给别人看的说明：能做什么、怎么和 Hugo 搭配、开发
+├── CLAUDE.md、AGENTS.md     Claude Code、Codex 的入口，只引用下面的工作约定和技能
+├── .harness/
+│   ├── agent-protocol/working-agreement.md  两者共用的工作约定正文
+│   └── release/             发版的技能：SKILL.md、等运行和核对 Release 的脚本（11.3 节）
+├── .github/
+│   ├── workflows/ci.yml     推到 main、PR：Windows、macOS 上跑检查和单元测试
+│   ├── workflows/release.yml 推版本号标签：打包、发 GitHub Release（11.3 节）
+│   ├── scripts/annotate-tail.mjs  把日志的最后几十行写成 GitHub 的标注
+│   └── release-notes/<版本>.md    每个版本的发布说明
 ├── vendor/marko-<版本>.tgz   Marko 的包（11.4 节）
 ├── scripts/
 │   ├── update-marko.mjs     在 ../Marko 里打包，替换 vendor/ 里的包和依赖版本（界面用的 Tiptap 包照 Marko 装着的版本）
@@ -1018,8 +1027,9 @@ SoloLog/
 - electron-builder：`appId` `com.chaincode.sololog`，`productName` `SoloLog`；Windows NSIS（按用户安装，可以选目录）；macOS dmg，arm64。
 - 安装包里：主进程、预加载、界面的构建产物（asar），`resources/mcp/`，图标。没有文章。
 - 打包脚本 `packages/app/scripts/pack.mjs`（做法和 Marko 的一样）：打包前清掉 `packages/app/release/`，旧的安装包不留着；打好以后把安装包、免安装的程序（Windows 的 `win-unpacked` 整个目录，改名 `SoloLog-<版本>-win-免安装`；macOS 的程序在 dmg 里，不另拷）拷到仓库根目录的 `安装包/`，里面只有最新的一份，好找。拷的时候才删旧的，打包失败时上一份还在；里面的程序正开着、删不掉时说明原因。
-- macOS：Apple 芯片上的程序至少要有 ad-hoc 签名，打包配置按这一点处理；不做公证〔待验证：M3，Mac〕。
-- 不做签名证书、自动更新（X-6）。
+- macOS：Apple 芯片上的程序至少要有 ad-hoc 签名：`electron-builder.yml` 里 `mac.identity` 设成 `-`，并关掉 hardened runtime（ad-hoc 签名没有 Team ID，开着它会拒绝加载 Electron 的框架）；不做公证〔待验证：M3，Mac〕。
+- 不做签名证书、自动更新（X-6）。打包脚本给 electron-builder 带 `--publish never`：在 GitHub Actions 上推标签时，它默认要自己发到 GitHub。
+- 发版（D-1，做法同 Marko，少了 Linux 和自动更新）：推版本号标签（`X.Y.Z`，不带 `v`）触发 `.github/workflows/release.yml`。先查根目录、`packages/app`、`packages/mcp` 的版本号一致、等于标签、有 `.github/release-notes/<版本>.md`；再在 `windows-latest`、`macos-latest` 上各自 `npm ci`、`npm run pack:win` / `pack:mac`，查安装包在，macOS 上用 `codesign --verify --deep --strict` 校验整个 .app；两个都成功后给每个安装包生成 `.sha256`，连同 LICENSE 用 `gh release create` 建 Release，正文取发布说明。打包、签名校验失败时日志的最后 40 行写成标注（本机没有令牌，看不到日志，只读得到标注）。改了打包配置推到 main 时只打包、检查，不发布。步骤和核对脚本见 `.harness/release/SKILL.md`。
 
 ### 11.4 Marko 依赖
 
