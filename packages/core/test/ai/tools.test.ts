@@ -96,9 +96,11 @@ describe("拉起 AI 工具（A-1、A-2，docs/architecture.md 7.1 节）", () =>
       expect(call?.cwdFiles).toEqual([]);
       expect(existsSync(call?.cwd ?? "")).toBe(false);
     }
-    // DeepSeek Harness 叠加的配置放在工作目录外面
+    // DeepSeek Harness 叠加的配置放在工作目录外面，和工作目录在同一个临时目录里。
+    // 假工具记下的工作目录在 macOS 上是解析过链接的（/private/var/…），所以分开比：上两级是 tmp，所在的临时目录同名
     const patch = third?.args[third.args.indexOf("--patch") + 1] ?? "";
-    expect(path.dirname(patch)).toBe(path.dirname(third?.cwd ?? ""));
+    expect(path.dirname(path.dirname(patch))).toBe(path.join(dataDir, "tmp"));
+    expect(path.basename(path.dirname(patch))).toBe(path.basename(path.dirname(third?.cwd ?? "")));
     expect(await fs.readdir(path.join(dataDir, "tmp"))).toEqual([]);
   });
 

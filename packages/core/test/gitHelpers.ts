@@ -44,7 +44,9 @@ export async function makeRepoPair(files: Record<string, string>): Promise<RepoP
 /** 再克隆一份（模拟另一台电脑） */
 export async function cloneRepo(remote: string): Promise<string> {
   const dir = await tempDir("clone");
-  git(dir, "clone", "-q", remote, ".");
+  // clone 时就不转换换行符：先按系统的 autocrlf=true（GitHub 的 Windows 机器）检出成 CRLF、再改设置的话，
+  // 每个文件都算改过，commit -am 会把别的文件一起提交上去，合并时冲突
+  git(dir, "clone", "-q", "-c", "core.autocrlf=false", remote, ".");
   configureRepo(dir);
   return dir;
 }

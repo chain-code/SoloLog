@@ -14,9 +14,6 @@ jobs:
       matrix:
         os: [windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    env:
-      # 检查和单元测试用不到 Electron 本体
-      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -24,5 +21,7 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      # Electron 45 安装时不下载程序本体；MCP 的测试要用它以 Node 方式跑打出来的单文件（M-1，同安装包里）
+      - run: node node_modules/electron/install.js
       - run: npm run check
       - run: npm test

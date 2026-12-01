@@ -92,7 +92,9 @@ describe("P-5 私有检查的规则", () => {
   });
 
   it("私有检查用构建命令里的 hugo，带上决定配置、内容目录、站点地址的参数", () => {
-    expect(hugoProgram(["C:\\tools\\hugo.exe", "--minify"])).toBe("C:\\tools\\hugo.exe");
+    // 带路径的 hugo：按这台电脑的路径写法（Windows 是 C:\tools\hugo.exe，macOS 是 /tools/hugo.exe）
+    const hugoPath = path.join(path.parse(process.cwd()).root, "tools", "hugo.exe");
+    expect(hugoProgram([hugoPath, "--minify"])).toBe(hugoPath);
     expect(hugoProgram(["npm", "run", "build"])).toBe("hugo");
     expect(listArgs(["hugo", "--minify", "--config", "a.toml", "-e", "production", "--contentDir=../docs", "-b", "https://x/y/"])).toEqual([
       "list",
