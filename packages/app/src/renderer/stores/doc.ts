@@ -389,6 +389,7 @@ export const useDocStore = defineStore("doc", () => {
     open,
     setDraft,
     save,
+    saveNow,
     flushBeforeLeave,
     writeProps,
     reset,

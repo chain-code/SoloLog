@@ -21,8 +21,8 @@ export type AiBackend = Pick<
   | "close"
 >;
 
-/** 建 AI 服务：core 给依赖（设置、索引、读写文章、推事件） */
-export type AiFactory = (deps: AiDeps) => AiBackend;
+/** 建 AI 服务：core 给依赖（设置、读写文章、推事件）；MCP 服务怎么拉起（mcpServer）由应用另给 */
+export type AiFactory = (deps: Omit<AiDeps, "mcpServer">) => AiBackend;
 
 const UNAVAILABLE = "这里不能用 AI（只有应用里能用）";
 

@@ -17,7 +17,7 @@ afterEach(() => {
 async function caller(platform: Partial<Platform> = {}) {
   const dataDir = mkdtempSync(path.join(os.tmpdir(), "sololog-router-"));
   dirs.push(dataDir);
-  const core = await createCore({ dataDir, mode: "test", logger: silentLogger, legacyFile: path.join(dataDir, "none"), ai: (deps) => new AiService({ ...deps, toolPath: path.join(dataDir, "没有这个工具.cmd") }) });
+  const core = await createCore({ dataDir, mode: "test", logger: silentLogger, legacyFile: path.join(dataDir, "none"), ai: (deps) => new AiService({ ...deps, mcpServer: { command: "SoloLog.exe", args: ["sololog-mcp.mjs"], env: {} }, toolPath: path.join(dataDir, "没有这个工具.cmd") }) });
   const fullPlatform: Platform = {
     events: new EventEmitter(),
     appInfo: () => ({ version: "0.2.0", platform: "win32", dataDir, isDev: true }),
@@ -164,14 +164,17 @@ describe("命令（docs/architecture.md 4.1、4.2 节）", () => {
       tool: "claude",
       tools: ["claude", "codex", "dsh"].map((tool) => ({ tool, path: null, version: null, outsidePath: false })),
     });
-    expect(describeError(await failure(api.ai.ask({ question: "  ", scope: "vault", mode: "ask" }))).message).toBe("参数不对：question：问题不能为空");
-    expect(describeError(await failure(api.ai.ask({ question: "", scope: "vault", mode: "search" }))).message).toBe("参数不对：quote：AI 搜索要先选中文字");
+    expect(describeError(await failure(api.ai.ask({ question: "  ", mode: "ask" }))).message).toBe("参数不对：question：问题不能为空");
+    expect(describeError(await failure(api.ai.ask({ question: "", mode: "search" }))).message).toBe("参数不对：quote：AI 搜索要先选中文字");
     expect(describeError(await failure(api.ai.translate({ text: "  " }))).message).toBe("参数不对：text：要翻译的文字不能为空");
     for (const tool of ["gemini", "anthropic"]) {
       expect((await failure(api.ai.test({ tool } as unknown as { tool: "claude" }))).code).toBe("BAD_REQUEST");
     }
     // 选的工具没找到：说是哪个工具
-    expect(describeError(await failure(api.ai.ask({ question: "在吗", scope: "vault", mode: "ask" })))).toMatchObject({
+    // 去掉的范围、正文这类参数不认
+    const old = { question: "在吗", mode: "ask", scope: "doc", docPath: "a.md", docText: "x" } as unknown as { question: string; mode: "ask" };
+    expect((await failure(api.ai.ask(old))).code).toBe("BAD_REQUEST");
+    expect(describeError(await failure(api.ai.ask({ question: "在吗", mode: "ask", doc: { path: "a.md", title: "甲" } })))).toMatchObject({
       appCode: "command_not_found",
       details: { command: "claude" },
     });

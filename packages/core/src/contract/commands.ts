@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { AI_MODES, AI_SCOPES, AI_TOOLS, MAX_SELECTION_CHARS } from "./ai.ts";
+import { AI_MODES, AI_TOOLS, MAX_SELECTION_CHARS } from "./ai.ts";
 import { JOB_KINDS } from "./jobs.ts";
 import { IMAGE_PROVIDERS } from "./settings.ts";
 import { docPathSchema } from "./vault.ts";
@@ -43,9 +43,6 @@ const quoteSchema = z
     title: z.string().max(500),
   })
   .strict();
-
-/** 编辑器里的正文（有没保存的修改时界面给 AI，A-2「当前文章」）：和保存的上限一样 */
-const docTextSchema = z.string().max(20_000_000);
 
 const propsPatchSchema = z
   .object({
@@ -130,15 +127,16 @@ export const commandInputs = {
     .default({}),
   /** 测试工具（A-1）：用设置窗口里正选着的那个（还没保存也算） */
   "ai.test": z.object({ tool: z.enum(AI_TOOLS) }).strict(),
-  /** 问答（A-2）；quote 是划词的「问 AI」；mode 为 search 是 AI 搜索（question 为空，A-4） */
+  /**
+   * 问答（A-2）；quote 是划词的「问 AI」；mode 为 search 是 AI 搜索（question 为空，A-4）；
+   * doc 是正在看的文章（首页的路径是空串，没打开文章时不给）
+   */
   "ai.ask": z
     .object({
       conversationId: idSchema.optional(),
       question: z.string().trim().max(20_000),
-      scope: z.enum(AI_SCOPES),
       mode: z.enum(AI_MODES),
-      docPath: docPathSchema.optional(),
-      docText: docTextSchema.optional(),
+      doc: z.object({ path: docPathSchema, title: z.string().max(500) }).strict().optional(),
       quote: quoteSchema.optional(),
     })
     .strict()

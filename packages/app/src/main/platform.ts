@@ -57,8 +57,9 @@ export function createPlatform(options: PlatformOptions): Platform {
  * MCP 服务在这台电脑上的位置（M-1、C-8，docs/architecture.md 第 8 节）：应用自己的程序 + 打好的单文件。
  * 安装版的单文件在 resources/mcp/；开发时在 packages/mcp/dist/（npm run build:mcp 打出来的），
  * 按主进程的包（packages/app/out/main/）找，不按 getAppPath（直接用 electron 跑 out/main/index.js 时它是 out/main）。
+ * 问答时交给 AI 工具的也是它（A-1，7.1 节）。
  */
-function mcpLaunch(dataDir: string): McpLaunch {
+export function mcpLaunch(dataDir: string): McpLaunch {
   const script = app.isPackaged
     ? path.join(process.resourcesPath, "mcp", "sololog-mcp.mjs")
     : path.resolve(import.meta.dirname, "..", "..", "..", "mcp", "dist", "sololog-mcp.mjs");

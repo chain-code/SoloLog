@@ -172,7 +172,7 @@ function sendQuestion(event: Event | KeyboardEvent): void {
   if (!quote || !text || askProblem.value) {
     return;
   }
-  void assistant.ask(text, null, { quote });
+  void assistant.ask(text, { quote });
   runCommand("ai.assistant");
   hide();
 }
@@ -181,7 +181,7 @@ function sendQuestion(event: Event | KeyboardEvent): void {
 function search(): void {
   const quote = capture();
   if (quote) {
-    void assistant.ask("", null, { quote, mode: "search" });
+    void assistant.ask("", { quote, mode: "search" });
     runCommand("ai.assistant");
   }
   hide();

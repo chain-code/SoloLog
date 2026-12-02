@@ -1,5 +1,6 @@
-import type { AiToolEvent } from "../../contract/ai.ts";
+import type { AiActivity, AiToolEvent } from "../../contract/ai.ts";
 import { jsonObjectOf } from "../../util/text.ts";
+import { type McpServer, noteActivity, NOTES_SERVER } from "./notes.ts";
 
 /** 会给模型工具的功能，都关掉（认不得的名字 Codex 不报错，换了版本也不会坏） */
 const FEATURES_OFF = [
@@ -26,18 +27,48 @@ const FEATURES_OFF = [
  * Codex（docs/architecture.md 7.1 节，0.172.0 实测）：`codex exec`，提示词从标准输入给（参数 `-`），输出 JSONL。
  * 只读的沙箱、不要求是 git 仓库、不存会话；命令行、看图、子代理、插件、ChatGPT 的应用这些工具都关掉，所以也读不到本机文件；
  * 网页搜索只在联网时（「测试」以外，A-1）打开，不联网时关掉（它默认开着）；它登记的 MCP 服务（servers，先用 listServersArgs
- * 列出来）按名字逐个关掉：`-c mcp_servers={}` 关不住，Codex 的配置是逐键合并的。实测办法同 DeepSeek Harness（接口指到本机的
- * 假服务，看它给模型哪些工具）：新的模型走 code mode，工具藏在 exec 里，另外假装模型去调——没有命令、看图、MCP 的工具，改文件的
- * apply_patch 被沙箱拒绝，网页搜索只有联网时有。
+ * 列出来）按名字逐个关掉：`-c mcp_servers={}` 关不住，Codex 的配置是逐键合并的。问答时（mcp）另外加上知识库（notesServer）。
+ * 实测办法同 DeepSeek Harness（接口指到本机的假服务，看它给模型哪些工具）：新的模型走 code mode，工具藏在 exec 里，另外假装
+ * 模型去调——没有命令、看图、别的 MCP 的工具，改文件的 apply_patch 被沙箱拒绝，网页搜索只有联网时有。
  */
-export function args(web: boolean, _scratch: string, servers: readonly string[]): string[] {
+export function args(web: boolean, _scratch: string, servers: readonly string[], mcp?: McpServer): string[] {
   const overrides = [
     ...FEATURES_OFF.map((name) => `features.${name}=false`),
     "agents.enabled=false",
     ...servers.map((name) => `mcp_servers.${name}.enabled=false`),
+    ...(mcp ? notesServer(mcp, servers) : []),
     `web_search=${web ? "live" : "disabled"}`,
   ];
   return ["exec", "--json", "--sandbox", "read-only", "--skip-git-repo-check", "--ephemeral", ...overrides.flatMap((value) => ["-c", value]), "-"];
+}
+
+/**
+ * 接知识库时的名字：不用 sololog（用户很可能已经把 SoloLog 登记成这个名字，C-8；同名的配置会逐键合并进来，还会被上面按名字
+ * 关掉），也避开它登记的其他名字
+ */
+function notesServerName(servers: readonly string[]): string {
+  const base = `${NOTES_SERVER}_app`;
+  let name = base;
+  for (let n = 2; servers.includes(name); n += 1) {
+    name = `${base}${n}`;
+  }
+  return name;
+}
+
+/**
+ * 问答时接知识库（0.172.0 实测）：值写成 JSON（也是合法的 TOML，经 cmd.exe 转过也原样）。环境变量只给白名单里的，所以要的都写上。
+ * required：等它握手完再开始（不然只等约 1 秒，没起来的服务这一轮里整个不存在；起不来时报错退出，而不是悄悄不用）；
+ * omit_tools_from deferred：工具直接给模型（默认延后加载，模型只看到说明的第一行，要自己去找工具）
+ */
+function notesServer(mcp: McpServer, servers: readonly string[]): string[] {
+  const key = `mcp_servers.${notesServerName(servers)}`;
+  return [
+    `${key}.command=${JSON.stringify(mcp.command)}`,
+    `${key}.args=${JSON.stringify(mcp.args)}`,
+    ...Object.entries(mcp.env).map(([name, value]) => `${key}.env.${name}=${JSON.stringify(value)}`),
+    `${key}.required=true`,
+    `${key}.omit_tools_from=${JSON.stringify(["deferred"])}`,
+  ];
 }
 
 export const versionArgs = ["--version"];
@@ -60,8 +91,10 @@ export function serverNames(stdout: string): string[] | null {
 }
 
 /**
- * item.completed 里的 agent_message 是一整段文字，不逐字给：AI 搜索时有好几条（前面是过程说明），最后一条是答案，
+ * item.completed 里的 agent_message 是一整段文字，不逐字给：上网查的时候有好几条（前面是过程说明），最后一条是答案，
  * 所以等 turn.completed（带用量）再一起交出去。没有模型名。turn.failed、error 是出错。
+ * web_search 这一项开始是开始上网（这时搜索词还是空的，有就带上），完了是上网完了；mcp_tool_call 这一项是调知识库
+ * （tool 不带前缀，arguments 是参数；只接了知识库这一个 MCP 服务，它登记的都关了）（A-2 的「正在做什么」）。
  */
 export function parser(): (line: string) => AiToolEvent[] {
   let last = "";
@@ -70,9 +103,17 @@ export function parser(): (line: string) => AiToolEvent[] {
     if (!event) {
       return [];
     }
-    if (event.type === "item.completed") {
-      const item = event.item as { type?: unknown; text?: unknown } | undefined;
-      if (item?.type === "agent_message" && typeof item.text === "string") {
+    if (event.type === "item.started" || event.type === "item.completed") {
+      const item = event.item as { type?: unknown; text?: unknown; query?: unknown; tool?: unknown; arguments?: unknown } | undefined;
+      if (item?.type === "web_search") {
+        const started: AiActivity = typeof item.query === "string" && item.query ? { kind: "search", query: item.query } : { kind: "search" };
+        return [{ type: "activity", activity: event.type === "item.started" ? started : { kind: "thinking" } }];
+      }
+      if (item?.type === "mcp_tool_call") {
+        const activity = event.type === "item.started" ? noteActivity(typeof item.tool === "string" ? item.tool : "", item.arguments) : { kind: "thinking" as const };
+        return activity ? [{ type: "activity", activity }] : [];
+      }
+      if (event.type === "item.completed" && item?.type === "agent_message" && typeof item.text === "string") {
         last = item.text;
       }
       return [];

@@ -45,8 +45,6 @@ describe("索引在 worker 线程里跑（docs/architecture.md 6.2 节）", () =
       const [hit] = await index.search("goroutine");
       expect(hit).toMatchObject({ path: "a/b.md", title: "甲文章" });
       expect(hit?.sections[0]?.heading).toBe("小节");
-      const [chunk] = await index.retrieve("goroutine 的调度");
-      expect(chunk).toMatchObject({ path: "a/b.md", heading: "小节" });
     } finally {
       await index.close();
     }

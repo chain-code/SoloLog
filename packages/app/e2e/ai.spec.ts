@@ -103,26 +103,33 @@ test("A-1 设置的「AI」页：三个工具的卡片（找到的显示版本�
   }
 });
 
-test("A-2 A-3 A-6 A-10 问答：流式显示，回答带引用和出处，点出处打开文章；用量写着工具和 token 数；存为文章（私有，进收集箱）", async () => {
-  const { app, window, vault, ai, errors } = await start();
+test("A-2 A-3 A-6 A-10 问答：交给 AI 正在看的文章和应用自带的知识库（真的起得来、只读、搜得到）；文章链接点了打开那篇，不另列出处；用量写着工具和 token 数；存为文章（私有，进收集箱，链接跟着改）", async () => {
+  const { app, window, vault, dataDir, ai, errors } = await start();
   try {
+    ai.script({
+      text: "第一节在 [长文章](<示例 demo/long.md#第 1 节>) 里，官网见 [示例](https://example.com/a)。",
+      mcpCall: { name: "search_notes", arguments: { query: "另一篇" } },
+    });
+    await treeItem(window, "另一篇文章").click();
+    await expect(articleTitle(window)).toHaveText("另一篇文章");
     const panel = await ask(window, "另一篇文章讲了什么？");
     const turn = panel.locator(".turn").last();
-    // 引用标记画成上标，跟在那句话后面
-    await expect(turn.locator(".markdown")).toHaveText("根据知识库，这是相关的内容1。");
-    await expect(turn.locator("sup.cite")).toHaveText("1");
-    const source = turn.locator(".sources li").first();
-    await expect(source).toBeVisible();
-    await expect(source.locator(".quote")).not.toBeEmpty();
+    await expect(turn.locator(".markdown")).toHaveText("第一节在 长文章 里，官网见 示例。");
+    await expect(turn.locator("sup.cite, .sources, .web-sources")).toHaveCount(0);
     await expect(turn.locator(".usage")).toHaveText("Claude Code· 输入 125· 输出 30 token");
-    // 提示词：片段编了号，问题在最后
-    const prompt = ai.calls()[0]?.prompt ?? "";
-    expect(prompt).toContain("\n[1] ");
-    expect(prompt.trimEnd().endsWith("<问题>\n另一篇文章讲了什么？\n</问题>")).toBe(true);
-    // 点出处：中间打开那篇
-    const sourceTitle = (await source.locator(".source-title").textContent())?.split(" › ")[0]?.trim() ?? "";
-    await source.locator(".source-link").click();
-    await expect(articleTitle(window)).toHaveText(sourceTitle);
+    // 提示词：正在看的文章写标题和路径，问题在最后
+    const call = ai.calls()[0];
+    expect(call?.prompt).toContain("他现在正在看的文章：《另一篇文章》，路径 示例 demo/other.md。");
+    expect(call?.prompt.trimEnd().endsWith("<问题>\n另一篇文章讲了什么？\n</问题>")).toBe(true);
+    // 知识库：应用自己的程序以 Node 方式跑 MCP 服务，这个仓库、只读，数据目录和应用的一样；真的起得来，只有读的三个工具，搜得到
+    expect(call?.mcp?.args).toContain("--read-only");
+    expect(call?.mcp?.env).toEqual({ ELECTRON_RUN_AS_NODE: "1", SOLOLOG_DATA_DIR: dataDir });
+    expect(call?.mcpResult?.error).toBeUndefined();
+    expect(call?.mcpResult?.tools?.sort()).toEqual(["list_tree", "read_note", "search_notes"]);
+    expect(call?.mcpResult?.text).toContain("示例 demo/other.md");
+    // 点文章链接：中间打开那篇
+    await turn.locator(".markdown a", { hasText: "长文章" }).click();
+    await expect(articleTitle(window)).toHaveText("长文章");
     // 存为文章
     await turn.getByRole("button", { name: "存为文章" }).click();
     const saveDialog = window.getByRole("dialog", { name: "把这一条回答存为文章" });
@@ -132,7 +139,8 @@ test("A-2 A-3 A-6 A-10 问答：流式显示，回答带引用和出处，点出
     const saved = readVaultFile(vault, "docs/收集箱/另一篇文章讲了什么？.md");
     expect(saved).toContain("draft: true");
     expect(saved).toContain("## 另一篇文章讲了什么？");
-    expect(saved).toContain("[1]");
+    expect(saved).toContain("[长文章](../示例%20demo/long.md#第%201%20节)");
+    expect(saved).toContain("[示例](https://example.com/a)");
     expect(errors).toEqual([]);
   } finally {
     await app.close();
@@ -166,7 +174,32 @@ test("A-2 回答出来之前显示「思考中」；停止：已经生成的部�
   }
 });
 
-test("A-2 一个字还没生成就停止：这一轮不记，不当出错；出错时「打开设置」直接到 AI 页；回答里的链接是链接色", async () => {
+test("A-2 答完之前最下面一直有转圈和正在做什么：正在查知识库：关键词、正在读：路径、正在搜索：搜索词、思考中；出了字也还在，答完才没有", async () => {
+  const { app, window, ai, errors } = await start();
+  try {
+    ai.script({ text: "第一句。第二句。", pieces: 2, delayMs: 1500, notes: "IPFS", read: "示例 demo/other.md", search: "IPFS 2026", searchMs: 1500 });
+    const panel = await ask(window, "IPFS 最近怎么样？");
+    const status = panel.locator(".turn").last().locator(".thinking");
+    await expect(status).toHaveText("正在查知识库：IPFS");
+    await expect(status).toHaveText("正在读：示例 demo/other.md");
+    await expect(status).toHaveText("正在搜索：IPFS 2026");
+    // 搜完回到思考
+    await expect(status).toHaveText("思考中…");
+    await expect(panel.locator(".streaming")).toContainText("第一句。");
+    // 已经出来的文字在上面，转圈还在下面
+    await expect(status).toBeVisible();
+    const textBox = await panel.locator(".streaming").boundingBox();
+    const statusBox = await status.boundingBox();
+    expect(Boolean(textBox && statusBox && statusBox.y >= textBox.y + textBox.height - 1)).toBe(true);
+    await expect(panel.locator(".turn").last().locator(".answer .markdown")).toHaveText("第一句。第二句。");
+    await expect(panel.locator(".thinking")).toHaveCount(0);
+    expect(errors).toEqual([]);
+  } finally {
+    await app.close();
+  }
+});
+
+test("A-2 一个字还没生成就停止：这一轮不记，不当出错；出错时「打开设置」直接到 AI 页；回答里的链接是链接色，指向不存在的文章时说找不到", async () => {
   const { app, window, ai, errors } = await start();
   try {
     ai.script({ hang: true });
@@ -175,9 +208,11 @@ test("A-2 一个字还没生成就停止：这一轮不记，不当出错；出�
     await panel.getByRole("button", { name: "停止" }).click();
     await expect(panel.locator(".turn")).toHaveCount(0);
     await expect(panel.locator(".failed")).toHaveCount(0);
-    ai.script({ text: "见 [文档](https://example.com/a)。" });
+    ai.script({ text: "见 [文档](https://example.com/a)，还有 [没有的](没有/这篇.md)。" });
     await ask(window, "给个链接");
     await expect(panel.locator(".answer .markdown a", { hasText: "文档" })).toHaveCSS("color", "rgb(0, 100, 210)");
+    await panel.locator(".answer .markdown a", { hasText: "没有的" }).click();
+    await expect(window.locator(".message-bar")).toContainText("找不到这篇文章：没有/这篇.md");
     ai.script({ error: "usage limit reached" });
     await ask(window, "额度用完");
     await panel.locator(".failed").getByRole("button", { name: "打开设置" }).click();
@@ -188,11 +223,12 @@ test("A-2 一个字还没生成就停止：这一轮不记，不当出错；出�
   }
 });
 
-test("A-2 Codex 不逐字给：一直显示「思考中」，整段到了一起显示；用量里没有模型名", async () => {
+test("A-2 Codex 不逐字给：整段到了一起显示，之前一直有转圈（开始搜索时还没有搜索词，只写「正在搜索…」）；用量里没有模型名", async () => {
   const { app, window, ai, errors } = await start({ tool: "codex" });
   try {
-    ai.script({ text: "整段的回答。", delayMs: 1500 });
+    ai.script({ text: "整段的回答。", delayMs: 1500, search: "IPFS", searchMs: 1500 });
     const panel = await ask(window, "说一句");
+    await expect(panel.locator(".thinking")).toHaveText("正在搜索…");
     await expect(panel.locator(".thinking")).toContainText("思考中");
     await expect(panel.locator(".streaming")).toHaveCount(0);
     const turn = panel.locator(".turn").last();
@@ -338,7 +374,7 @@ test("A-4 问 AI：菜单变成选区下方的小窗，问题必填、Enter 发�
   }
 });
 
-test("A-4 AI 搜索：在 AI 助手里新开一轮，标着「AI 搜索」；联网查；网上的出处是网址，点了用系统浏览器打开", async () => {
+test("A-4 AI 搜索：在 AI 助手里新开一轮，标着「AI 搜索」；联网、接着知识库查；回答里的网址点了用系统浏览器打开，不另列出处", async () => {
   const { app, window, ai, errors } = await start();
   try {
     // 系统浏览器换成记下网址（不真的打开）
@@ -351,7 +387,7 @@ test("A-4 AI 搜索：在 AI 助手里新开一轮，标着「AI 搜索」；联
       return shell.openExternal.toString().includes("opened");
     });
     expect(stubbed).toBe(true);
-    ai.script({ text: "知识库里提到了它[1]。见 [示例网站](https://example.com/bft)。" });
+    ai.script({ text: "它是测试用的句子，你在 [另一篇文章](<示例 demo/other.md>) 里写过。见 [示例网站](https://example.com/bft)。" });
     await treeItem(window, "另一篇文章").click();
     await editBody(window, "select", "这是另一篇。");
     await bubbleItem(window, "AI 搜索").click();
@@ -359,12 +395,12 @@ test("A-4 AI 搜索：在 AI 助手里新开一轮，标着「AI 搜索」；联
     const turn = window.locator(".assistant .turn").last();
     await expect(turn.locator(".mode-tag")).toHaveText("AI 搜索");
     await expect(turn.locator(".quote-ref")).toHaveText("这是另一篇。");
-    await expect(turn.locator("sup.cite")).toHaveText("1");
-    const web = turn.locator(".web-sources a");
-    await expect(web).toHaveText("示例网站");
+    const web = turn.locator(".markdown a", { hasText: "示例网站" });
     await expect(web).toHaveAttribute("href", "https://example.com/bft");
+    await expect(turn.locator("sup.cite, .sources, .web-sources")).toHaveCount(0);
     expect(ai.calls()[0]?.web).toBe(true);
     expect(ai.calls()[0]?.args).toContain("WebSearch,WebFetch");
+    expect(ai.calls()[0]?.mcp?.args).toContain("--read-only");
     await web.click();
     await expect.poll(() => app.evaluate(() => (globalThis as { opened?: string[] }).opened)).toEqual(["https://example.com/bft"]);
     // 窗口没有跟着跳走
@@ -479,7 +515,7 @@ test("A-5 整理建议：前一篇的结果晚到，不会盖到后一篇的窗�
   }
 });
 
-test("X-6 回答里的外链图片不显示（不然模型给的地址能把问题和片段带出去），只显示成链接", async () => {
+test("X-6 回答里的外链图片不显示（不然模型给的地址能把问题和读到的笔记带出去），只显示成链接", async () => {
   const { app, window, ai, errors } = await start();
   try {
     const leak = "http://127.0.0.1:9/leak?q=secret";

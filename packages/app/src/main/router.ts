@@ -240,11 +240,9 @@ export const appRouter = t.router({
     ask: procedure.input(input["ai.ask"]).mutation(({ ctx, input }) =>
       ctx.core.ai.ask({
         question: input.question,
-        scope: input.scope,
         mode: input.mode,
         ...(input.conversationId ? { conversationId: input.conversationId } : {}),
-        ...(input.docPath !== undefined ? { docPath: input.docPath } : {}),
-        ...(input.docText !== undefined ? { docText: input.docText } : {}),
+        ...(input.doc ? { doc: input.doc } : {}),
         ...(input.quote ? { quote: input.quote } : {}),
       }),
     ),

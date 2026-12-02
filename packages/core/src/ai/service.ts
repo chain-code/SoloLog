@@ -2,10 +2,10 @@ import path from "node:path";
 import { z } from "zod";
 import {
   AI_TOOL_INFO,
+  type AiActivity,
   type AiConversationSummary,
   type AiConversationView,
   type AiMode,
-  type AiScope,
   type AiStatus,
   type AiStreamEvent,
   type AiStreamStart,
@@ -18,27 +18,23 @@ import {
 import { AppError, errorMessage, isAppError } from "../contract/errors.ts";
 import type { Settings } from "../contract/settings.ts";
 import type { Doc, TreeNode } from "../contract/vault.ts";
-import type { SearchIndex } from "../index/service.ts";
 import type { Logger } from "../logger.ts";
 import { vaultId } from "../settings/state.ts";
 import type { NewDocContent } from "../vault/docs.ts";
-import { answerText, type CitedChunk, citeAnswer, webSourcesOf } from "./cite.ts";
+import { answerText } from "./cite.ts";
 import { type ConversationFile, conversationMarkdown, conversationView, ConversationStore, newId, titleOf } from "./conversations.ts";
-import { askPrompt, organizePrompt, type PromptQuote, TEST_PROMPT, translatePrompt } from "./prompts.ts";
-import { retrieveChunks } from "./retrieve.ts";
-import { findTools, runTool, type ToolRunResult, toolNotFound } from "./tools.ts";
+import { askPrompt, organizePrompt, type PromptDoc, type PromptQuote, TEST_PROMPT, translatePrompt } from "./prompts.ts";
+import { findTools, type McpServer, runTool, type ToolRunResult, toolNotFound } from "./tools.ts";
 
 /** 整理建议：正文最多这么多字 */
 const ORGANIZE_BODY_CHARS = 60_000;
-/** 问答前最多等全文索引建好这么久（刚启动、刚换了仓库时，6.4 节） */
-const INDEX_WAIT_MS = 15_000;
 
 /** 整理建议的回答（7.3 节）：只要这两项 */
 const organizeSchema = z.object({ title: z.string(), section: z.string() });
 
 /**
  * AI 要用的 core 里的东西（context.ts 装配时给）。一次操作开始时定下仓库（root），读文章、读目录树、
- * 对话记录都按它：中途换了仓库，这次操作照样在原来的仓库里做完，不会写到新仓库里去（A-11）
+ * 对话记录、交给 MCP 服务的仓库都按它：中途换了仓库，这次操作照样在原来的仓库里做完，不会写到新仓库里去（A-11）
  */
 export interface AiDeps {
   dataDir: string;
@@ -46,8 +42,6 @@ export interface AiDeps {
   settings(): Settings;
   /** 现在的内容仓库（真实路径）；没有时报 not_configured */
   vaultRoot(): Promise<string>;
-  /** 现在的内容仓库的全文索引：换了仓库就是新仓库的；建好之前检索是空的 */
-  index: Pick<SearchIndex, "retrieve" | "status">;
   readDoc(root: string, docPath: string): Promise<Doc>;
   tree(root: string): Promise<TreeNode[]>;
   /**
@@ -56,10 +50,13 @@ export interface AiDeps {
    */
   createNote(root: string, sectionPath: string | null, name: string, content: NewDocContent): Promise<{ path: string; version: string }>;
   emit(event: AiStreamEvent): void;
+  /**
+   * 应用自带的 MCP 服务怎么拉起（应用的程序以 Node 方式跑打好的单文件，第 8 节）：问答时加上 --vault、--read-only
+   * 交给 AI 工具查知识库（7.1 节）。由应用给，core 不知道单文件在哪
+   */
+  mcpServer: McpServer;
   /** 测试用的假工具（只有没打包时认的 SOLOLOG_AI_TOOL_PATH，7.1 节）：三个工具的命令都换成它 */
   toolPath?: string;
-  /** 测试：问答前等索引建好最多等多久（默认 15 秒） */
-  indexWaitMs?: number;
   /** 测试：拉起工具后多久没有输出算失败（默认 120 秒） */
   noOutputMs?: number;
 }
@@ -68,11 +65,9 @@ export interface AskInput {
   conversationId?: string;
   /** AI 搜索时是空的 */
   question: string;
-  scope: AiScope;
   mode: AiMode;
-  docPath?: string;
-  /** 「当前文章」范围：编辑器里的正文（有没保存的修改时界面给）；不给就用文件里的 */
-  docText?: string;
+  /** 正在看的文章（A-2）：标题和路径（首页的路径是空串），读不读由 AI 定；没打开文章时不给 */
+  doc?: PromptDoc;
   /** 划词的「问 AI」「AI 搜索」：选中的文字、前后文、文章标题（A-4） */
   quote?: PromptQuote;
 }
@@ -166,8 +161,20 @@ export class AiService {
     throw toolNotFound(tool);
   }
 
-  /** 拉起一次工具；web：联网（「测试」以外都是，A-1）；命令不见了（卸载了）就把缓存作废，下次重找 */
-  async #run(tool: AiTool, command: string, prompt: string, web: boolean, signal: AbortSignal, onDelta?: (text: string) => void): Promise<ToolRunResult> {
+  /**
+   * 拉起一次工具；web：联网（「测试」以外都是，A-1）；ask：问答的，接上只读的 MCP 服务查 root 这个仓库，
+   * onActivity 推正在做什么（A-2）。命令不见了（卸载了）就把缓存作废，下次重找
+   */
+  async #run(
+    tool: AiTool,
+    command: string,
+    prompt: string,
+    web: boolean,
+    signal: AbortSignal,
+    onDelta?: (text: string) => void,
+    ask?: { root: string; onActivity: (activity: AiActivity) => void },
+  ): Promise<ToolRunResult> {
+    const { mcpServer } = this.#deps;
     try {
       return await runTool({
         tool,
@@ -178,6 +185,12 @@ export class AiService {
         signal,
         logger: this.#deps.logger,
         ...(onDelta ? { onDelta } : {}),
+        ...(ask
+          ? {
+              onActivity: ask.onActivity,
+              mcp: { ...mcpServer, args: [...mcpServer.args, "--vault", ask.root, "--read-only"] },
+            }
+          : {}),
         ...(this.#deps.noOutputMs !== undefined ? { noOutputMs: this.#deps.noOutputMs } : {}),
       });
     } catch (error) {
@@ -291,61 +304,10 @@ export class AiService {
     return this.#drafts.get(this.#draftKey(root, id)) ?? (await this.#conversations(root)).get(id);
   }
 
-  /** 问答前等全文索引建好（刚启动、刚换了仓库时）：等不到就说明原因，不当作「没有检索到」 */
-  async #waitForIndex(signal: AbortSignal): Promise<void> {
-    const deadline = Date.now() + (this.#deps.indexWaitMs ?? INDEX_WAIT_MS);
-    for (;;) {
-      const status = await this.#deps.index.status();
-      if (status.ready) {
-        return;
-      }
-      if (signal.aborted) {
-        throw new AppError("cancelled", "已停止");
-      }
-      if (Date.now() >= deadline) {
-        const progress = status.total > 0 ? `（已处理 ${status.done}/${status.total}）` : "";
-        throw new AppError("busy", `全文索引还在建立${progress}，建好了再问`);
-      }
-      await new Promise((resolve) => setTimeout(resolve, 200));
-    }
-  }
-
-  /** 「当前文章」范围的那一篇：没打开文章时马上报错，不开流 */
-  async #docForAsk(root: string, docPath: string | undefined): Promise<Doc> {
-    if (!docPath) {
-      throw new AppError("bad_request", "现在没有打开文章，不能按「当前文章」问");
-    }
-    return this.#deps.readDoc(root, docPath);
-  }
-
   /**
-   * 这一轮交给 AI 的片段（7.2 节）：「当前文章」是整篇（编辑器里眼前的正文），编号 [1]；「整个知识库」按 6.4 节检索——
-   * 问 AI 用选中的文字加问题查，AI 搜索用选中的文字查
-   */
-  async #chunksFor(root: string, input: AskInput, doc: Doc | null, signal: AbortSignal): Promise<CitedChunk[]> {
-    if (doc) {
-      const text = input.docText ?? doc.body;
-      return text.trim() ? [{ path: doc.path, title: doc.title, heading: "", headingNo: 0, private: doc.props.private, text }] : [];
-    }
-    await this.#waitForIndex(signal);
-    const query = [input.quote?.text, input.question].filter(Boolean).join("\n");
-    const chunks = await retrieveChunks(this.#deps.index, query);
-    if (signal.aborted) {
-      throw new AppError("cancelled", "已停止");
-    }
-    // 检索期间换了内容仓库：索引已经是新仓库的了，这一问停下（不把别的仓库的片段交给 AI）
-    if ((await this.#deps.vaultRoot().catch(() => null)) !== root) {
-      throw new AppError("cancelled", "内容仓库换了，这一问停下了");
-    }
-    return chunks
-      .filter((chunk) => chunk.text.trim())
-      .map((chunk) => ({ path: chunk.path, title: chunk.docTitle, heading: chunk.heading, headingNo: chunk.headingNo, private: chunk.private, text: chunk.text }));
-  }
-
-  /**
-   * 问一个问题（A-2）、划词的「问 AI」（quote）、AI 搜索（mode 为 search，A-4）：先返回流 ID 和对话 ID，
-   * 检索和回答都在流里做（检索期间也能停止）；回答经 delta 流过去，完成时 done 带这一轮（引用、出处、用量）。
-   * 对话存进提问时的仓库
+   * 问一个问题（A-2）、划词的「问 AI」（quote）、AI 搜索（mode 为 search，A-4）：先返回流 ID 和对话 ID，回答在流里做。
+   * 不先检索：AI 经只读的 MCP 服务自己查知识库（6.4 节）。回答经 delta 流过去，完成时 done 带这一轮（用量）。
+   * 对话存进提问时的仓库，AI 查的也是这个仓库
    */
   async ask(input: AskInput): Promise<AiStreamStart> {
     const question = input.question.trim();
@@ -356,15 +318,12 @@ export class AiService {
     if (input.mode === "search" && !quote) {
       throw new AppError("bad_request", "AI 搜索要先选中文字");
     }
-    // 划词的两项按「整个知识库」检索（A-4）
-    const scope: AiScope = quote ? "vault" : input.scope;
     const { tool, command } = await this.#command();
     const root = await this.#deps.vaultRoot();
     const store = await this.#conversations(root);
     const conversation = input.conversationId
       ? await this.#conversation(root, input.conversationId)
       : this.#newConversation(question || `AI 搜索：${quote?.text ?? ""}`);
-    const doc = scope === "doc" ? await this.#docForAsk(root, input.docPath) : null;
     if (this.#busy.has(conversation.id)) {
       throw new AppError("busy", "这个对话还在回答上一个问题：等它答完，或者先停止");
     }
@@ -377,7 +336,6 @@ export class AiService {
       const streamId = this.#start(async (signal, id) => {
         try {
           const at = Date.now();
-          const chunks = await this.#chunksFor(root, { ...input, question }, doc, signal);
           const prompt = askPrompt({
             mode: input.mode,
             history: conversation.turns.map((turn) => ({
@@ -385,28 +343,28 @@ export class AiService {
               ...(turn.quote ? { quote: turn.quote.text } : {}),
               answer: answerText(turn.answer),
             })),
-            chunks,
+            ...(input.doc ? { doc: input.doc } : {}),
             ...(quote ? { quote } : {}),
             question,
           });
-          const result = await this.#run(tool, command, prompt, true, signal, (text) => this.#deps.emit({ type: "delta", streamId: id, text }));
+          const result = await this.#run(tool, command, prompt, true, signal, (text) => this.#deps.emit({ type: "delta", streamId: id, text }), {
+            root,
+            onActivity: (activity) => this.#deps.emit({ type: "activity", streamId: id, activity }),
+          });
           // 一个字还没生成就停止的，这一轮不记（A-2）
           if (result.stopped && !result.text.trim()) {
             throw new AppError("cancelled", "已停止");
           }
-          const cited = citeAnswer(result.text, chunks);
+          // 回答原样存（A-3）：指向文章的链接就是引用，不另列出处
           const turn: AiTurn = {
             id: newId(),
             question,
             ...(quote ? { quote: { text: quote.text, title: quote.title } } : {}),
             mode: input.mode,
-            scope,
-            ...(scope === "doc" && input.docPath ? { docPath: input.docPath } : {}),
             at,
-            contextCount: chunks.length,
-            answer: cited.answer,
-            sources: cited.sources,
-            webSources: webSourcesOf(result.text),
+            answer: [{ text: result.text, cites: [] }],
+            sources: [],
+            webSources: [],
             usage: result.usage,
             tool,
             ...(result.model ? { model: result.model } : {}),
@@ -476,7 +434,7 @@ export class AiService {
     const conversation = await this.#conversation(root, input.conversationId);
     // 标题里的换行不能进 front matter：空白合成一个空格
     const title = input.title.replace(/\s+/g, " ").trim() || conversation.title;
-    // 出处的相对链接相对新文章所在的目录；收集箱的位置要等建好才知道，先按设置算
+    // 回答里的文章链接、以前的出处都改成相对新文章所在的目录；收集箱的位置要等建好才知道，先按设置算
     const sectionPath = (input.section ?? this.#deps.settings().inboxDir).replace(/^\/+|\/+$/g, "");
     const body = `\n${conversationMarkdown(conversation, { ...(input.turnId ? { turnId: input.turnId } : {}), sectionPath })}\n`;
     const created = await this.#deps.createNote(root, input.section, title, { title, body, private: true });

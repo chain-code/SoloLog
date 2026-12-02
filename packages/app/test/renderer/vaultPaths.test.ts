@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { resolveDocHref, resolveResourceUrl, vaultFilePath } from "../../src/renderer/features/reader/vaultPaths.ts";
+import { resolveDocHref, resolveResourceUrl, vaultFilePath } from "../../src/renderer/shell/vaultPaths.ts";
 
 describe("R-2、R-5 文章路径和资源地址", () => {
   it("R-2 文章在站内的路径是 /vault/docs/<路径>（每段编码），首页是 /vault/_index.md", () => {

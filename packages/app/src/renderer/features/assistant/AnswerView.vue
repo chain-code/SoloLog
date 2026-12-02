@@ -1,18 +1,18 @@
 <script setup lang="ts">
 import { AI_TOOL_INFO, type AiSource, type AiTurn } from "@sololog/core/contract";
-import { ElAlert, ElButton } from "element-plus";
+import { ElButton } from "element-plus";
 import { Lock } from "lucide-vue-next";
 import { computed } from "vue";
 import { answerHtml } from "./answerHtml.ts";
 import { onAnswerLinkClick, openWebLink } from "./answerLinks.ts";
 
 /**
- * 一轮的回答（A-2～A-4、A-10）：Markdown 排版，引用画成上标的编号；下面列出处（文章、小节、被引用的原文、私有标记），
- * 点出处（或者文字里的编号）在中间打开那篇文章、滚到那个小节；AI 搜索的网上出处是网址，点了用系统浏览器打开；
- * 最后是哪个工具答的、这次的 token 数。
+ * 一轮的回答（A-2～A-4、A-10）：Markdown 排版；回答里指向文章的链接点了在中间打开那篇（A-3），网址用系统浏览器打开；
+ * 最后是哪个工具答的、这次的 token 数。以前的对话里引用画成上标的编号，下面列出处（文章、小节、被引用的原文、私有标记）
+ * 和网上的出处，照旧能点。
  */
 const props = defineProps<{ turn: AiTurn }>();
-const emit = defineEmits<{ openSource: [source: AiSource]; save: [] }>();
+const emit = defineEmits<{ openSource: [source: AiSource]; openDoc: [path: string, heading: string]; save: [] }>();
 
 const html = computed(() => answerHtml(props.turn.answer));
 const formatter = new Intl.NumberFormat("zh-CN");
@@ -28,24 +28,20 @@ const usage = computed<string[]>(() => {
 });
 
 function onClick(event: MouseEvent): void {
-  onAnswerLinkClick(event, (n) => {
-    const source = props.turn.sources.find((item) => item.n === n);
-    if (source) {
-      emit("openSource", source);
-    }
+  onAnswerLinkClick(event, {
+    onDoc: (path, heading) => emit("openDoc", path, heading),
+    onCite: (n) => {
+      const source = props.turn.sources.find((item) => item.n === n);
+      if (source) {
+        emit("openSource", source);
+      }
+    },
   });
 }
 </script>
 
 <template>
   <div class="answer">
-    <ElAlert
-      v-if="turn.scope === 'vault' && turn.contextCount === 0"
-      class="no-context"
-      type="info"
-      title="知识库里没有找到相关内容，以下是模型自己的回答"
-      :closable="false"
-    />
     <!-- markdown-it 不认 HTML，再经 DOMPurify 清理（answerHtml.ts） -->
     <!-- eslint-disable vue/no-v-html -->
     <div
@@ -131,10 +127,6 @@ function onClick(event: MouseEvent): void {
 </template>
 
 <style scoped>
-.no-context {
-  margin-bottom: 8px;
-}
-
 .markdown {
   line-height: 1.6;
   overflow-wrap: anywhere;

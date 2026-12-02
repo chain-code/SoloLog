@@ -7,13 +7,14 @@ import { AppError } from "../contract/errors.ts";
 import type { Logger } from "../logger.ts";
 import { writeFileAtomic } from "../util/fsx.ts";
 import { isPlainObject } from "../util/text.ts";
+import { rebaseNoteLinks } from "./cite.ts";
 
 /** 对话记录的格式版本（docs/architecture.md 7.4 节）：别的版本（以前调接口时存的）跳过 */
 const VERSION = 2;
 
 /**
- * 一个对话（A-11，7.4 节）：每一轮存的就是界面看到的样子（问题、引用的那段、方式、范围、时间、回答、出处、用量、
- * 哪个工具答的、是否停止）。追问时用这些文字拼提示词（7.2 节），不存工具的原始输出。
+ * 一个对话（A-11，7.4 节）：每一轮存的就是界面看到的样子（问题、引用的那段、方式、时间、回答、用量、哪个工具答的、
+ * 是否停止；以前的对话还有出处）。追问时用这些文字拼提示词（7.2 节），不存工具的原始输出。
  */
 export interface ConversationFile {
   version: 2;
@@ -207,8 +208,9 @@ function linkTarget(url: string): string {
 }
 
 /**
- * 存为文章的正文（A-6，7.4 节）：问题作二级标题（划词引用的那段放在下面的引用块里），回答原文（引用标记写成 [1]），
- * 每轮后面列出处——指向文章的相对链接（相对新文章所在的目录）加小节名；AI 搜索的网上出处写网址。turnId 给了就只存那一轮。
+ * 存为文章的正文（A-6，7.4 节）：问题作二级标题（划词引用的那段放在下面的引用块里），回答原文，里面指向文章的链接按
+ * 新文章所在的目录改写。以前的对话照旧把引用标记写成 [1]，每轮后面列出处（指向文章的相对链接加小节名）、网上的出处。
+ * turnId 给了就只存那一轮。
  */
 export function conversationMarkdown(conversation: ConversationFile, options: { turnId?: string; sectionPath: string }): string {
   const turns = options.turnId ? conversation.turns.filter((turn) => turn.id === options.turnId) : conversation.turns;
@@ -217,7 +219,9 @@ export function conversationMarkdown(conversation: ConversationFile, options: { 
   }
   return turns
     .map((turn) => {
-      const text = withoutImages(turn.answer.map((part) => `${part.text}${part.cites.map((n) => `[${n}]`).join("")}`).join("").trim());
+      const answer = turn.answer.map((part) => `${part.text}${part.cites.map((n) => `[${n}]`).join("")}`).join("").trim();
+      // 先改链接：改写后的地址不带尖括号，withoutImages 把代码以外的 < 写成 &lt; 也不影响
+      const text = withoutImages(rebaseNoteLinks(answer, options.sectionPath));
       const lines = [`## ${headingOf(turn)}`, ""];
       if (turn.quote?.text.trim()) {
         lines.push(...withoutImages(turn.quote.text.trim()).split("\n").map((line) => `> ${line}`), "");

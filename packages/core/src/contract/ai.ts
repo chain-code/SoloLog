@@ -15,11 +15,7 @@ export const AI_TOOL_INFO: Record<AiTool, { name: string; maker: string; command
   dsh: { name: "DeepSeek Harness", maker: "DeepSeek", command: "dsh" },
 };
 
-/** 问答的范围（A-2）：整个知识库（先检索）、当前文章（整篇交给 AI） */
-export const AI_SCOPES = ["vault", "doc"] as const;
-export type AiScope = (typeof AI_SCOPES)[number];
-
-/** 一轮的方式（A-2、A-4）：问答（含划词的「问 AI」）、AI 搜索（要它先查知识库、再一定上网查）。两种都让工具联网（A-1） */
+/** 一轮的方式（A-2、A-4）：问答（含划词的「问 AI」）、AI 搜索（要它先查知识库、再一定上网查）。两种都让工具联网、查知识库（A-1） */
 export const AI_MODES = ["ask", "search"] as const;
 export type AiMode = (typeof AI_MODES)[number];
 
@@ -32,7 +28,7 @@ export interface AiUsage {
   output: number;
 }
 
-/** 回答引用的知识库出处（A-3）：编号从 1 数，回答里的引用标记用它 */
+/** 以前的对话里回答引用的知识库出处（A-3）：编号从 1 数，回答里的引用标记用它。新的回答直接链到文章，没有这个 */
 export interface AiSource {
   n: number;
   path: string;
@@ -44,13 +40,16 @@ export interface AiSource {
   quote: string;
 }
 
-/** 网上的出处（A-2、A-4）：回答里写的网址 */
+/** 以前的对话里列在回答下方的网上出处（回答里写的网址）。新的回答不另列 */
 export interface AiWebSource {
   url: string;
   title: string;
 }
 
-/** 回答里的一段文字和它引用的出处编号（A-3）：界面把 cites 画成文字后面的引用标记 */
+/**
+ * 回答里的一段文字和它引用的出处编号（A-3）：界面把 cites 画成文字后面的引用标记。
+ * 新的回答是一整段、cites 是空的；以前的对话才有编号
+ */
 export interface AiAnswerPart {
   text: string;
   cites: number[];
@@ -63,22 +62,22 @@ export interface AiQuote {
   title: string;
 }
 
-/** 对话里的一轮（A-2～A-4、A-10）；对话记录里存的也是这个样子（7.4 节） */
+/**
+ * 对话里的一轮（A-2～A-4、A-10）；对话记录里存的也是这个样子（7.4 节）。
+ * 以前的对话里还有不再用的范围、片段数（scope、contextCount、docPath），读的时候不管
+ */
 export interface AiTurn {
   id: string;
   /** AI 搜索时是空的 */
   question: string;
   quote?: AiQuote;
   mode: AiMode;
-  scope: AiScope;
-  /** 范围是当前文章时，是哪一篇 */
-  docPath?: string;
   /** 提问的时间（毫秒） */
   at: number;
-  /** 交给 AI 的片段数；整个知识库范围检索不到时是 0，界面在回答前标明（A-2） */
-  contextCount: number;
   answer: AiAnswerPart[];
+  /** 以前的对话才有（A-3）；新的是空的 */
   sources: AiSource[];
+  /** 以前的对话才有；新的是空的 */
   webSources: AiWebSource[];
   usage: AiUsage | null;
   /** 哪个工具答的；工具报了模型名就带上 */
@@ -123,18 +122,31 @@ export interface AiTestResult {
 }
 
 /**
+ * 工具正在做什么（A-2：回答完成之前最下面那行）：思考（也包括写回答）、查知识库、读文章、搜索网页、打开网页。
+ * 工具给了关键词、路径、搜索词、网址就带上（Codex 开始搜索时还没有搜索词）；读首页时路径是空串
+ */
+export type AiActivity =
+  | { kind: "thinking" }
+  | { kind: "notes"; query?: string }
+  | { kind: "read"; path?: string }
+  | { kind: "search"; query?: string }
+  | { kind: "open"; url?: string };
+
+/**
  * 工具的输出翻成的统一事件（docs/architecture.md 7.1 节）：各 runner 产出，AiService 消费。
  * done 是全文（工具报了模型名就带上）；error 是工具自己说的原因。
  */
 export type AiToolEvent =
   | { type: "delta"; text: string }
+  | { type: "activity"; activity: AiActivity }
   | { type: "usage"; usage: AiUsage }
   | { type: "done"; text: string; model?: string }
   | { type: "error"; message: string };
 
-/** 流的事件（docs/architecture.md 4.3 节）：新增的文字、完成、出错 */
+/** 流的事件（docs/architecture.md 4.3 节）：新增的文字、正在做什么（问答才有）、完成、出错 */
 export type AiStreamEvent =
   | { type: "delta"; streamId: string; text: string }
+  | { type: "activity"; streamId: string; activity: AiActivity }
   | { type: "done"; streamId: string; result: AiStreamResult }
   | { type: "error"; streamId: string; code: ErrorCode; message: string };
 

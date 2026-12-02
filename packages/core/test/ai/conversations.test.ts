@@ -65,9 +65,8 @@ function turn(extra: Partial<AiTurn> = {}): AiTurn {
     id: newId(),
     question: "PBFT 是什么",
     mode: "ask",
-    scope: "vault",
     at: 1_800_000_000_000,
-    contextCount: 1,
+    // 以前的对话：回答分段带引用编号，有出处
     answer: [
       { text: "一种共识算法", cites: [1] },
       { text: "。", cites: [] },
@@ -103,7 +102,32 @@ describe("对话记录（A-11，docs/architecture.md 7.4 节）", () => {
     await expect(store.get("../外面")).rejects.toMatchObject({ code: "bad_request" });
   });
 
-  it("A-6 存为文章的正文：问题作二级标题、引用的那段放引用块、引用标记写成 [n]、出处是相对链接；AI 搜索的网上出处写网址", () => {
+  it("A-6 存为文章的正文：问题作二级标题、引用的那段放引用块；回答里指向文章的链接按存到的目录改写，网址不动，不另列出处", () => {
+    const now = Date.now();
+    const conversation: ConversationFile = {
+      version: 2,
+      id: newId(now),
+      title: "x",
+      createdAt: now,
+      updatedAt: now,
+      turns: [
+        turn({
+          question: "PBFT 能容忍多少",
+          quote: { text: "拜占庭", title: "共识算法" },
+          answer: [{ text: "三分之一，见 [共识算法](<chain/共识 算法.md#拜占庭容错>)和 [论文](https://example.com/pbft.pdf)。", cites: [] }],
+          sources: [],
+          webSources: [],
+        }),
+      ],
+    };
+    const markdown = conversationMarkdown(conversation, { sectionPath: "收集箱" });
+    expect(markdown).toContain(
+      "## PBFT 能容忍多少\n\n> 拜占庭\n\n三分之一，见 [共识算法](../chain/共识%20算法.md#拜占庭容错)和 [论文](https://example.com/pbft.pdf)。",
+    );
+    expect(markdown).not.toContain("出处");
+  });
+
+  it("A-6 以前的对话存为文章：引用标记写成 [n]、出处是相对链接；AI 搜索的网上出处写网址", () => {
     const now = Date.now();
     const conversation: ConversationFile = {
       version: 2,

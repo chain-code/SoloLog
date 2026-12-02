@@ -9,6 +9,10 @@ export interface FakeAiCall {
   tool: "claude" | "codex" | "dsh";
   /** 放开了联网（「测试」以外都是，A-1） */
   web: boolean;
+  /** 接的知识库（问答时，应用自带的 MCP 服务）：命令、参数、环境变量；没接是 null */
+  mcp: { command: string; args: string[]; env: Record<string, string> } | null;
+  /** 回答脚本里给了 mcpCall 时：真的拉起它、列出的工具和调用的结果，或者出错的原因 */
+  mcpResult?: { tools?: string[]; text?: string; isError?: boolean; error?: string };
   args: string[];
   prompt: string;
 }

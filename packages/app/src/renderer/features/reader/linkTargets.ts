@@ -1,7 +1,7 @@
 import { hasDocument, findNode } from "../../stores/treeUtils.ts";
 import { headingDomId, useOutlineStore } from "../../stores/outline.ts";
 import { useVaultStore } from "../../stores/vault.ts";
-import { resolveDocHref, safeDecode } from "./vaultPaths.ts";
+import { resolveDocHref, safeDecode } from "../../shell/vaultPaths.ts";
 
 /** 正文里的一个链接指到哪（R-5） */
 export type LinkTarget =

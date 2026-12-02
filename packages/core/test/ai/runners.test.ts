@@ -1,10 +1,20 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { parse as parseYaml } from "yaml";
 import type { AiToolEvent } from "../../src/contract/ai.ts";
 import * as claude from "../../src/ai/runners/claude.ts";
 import * as codex from "../../src/ai/runners/codex.ts";
 import * as dsh from "../../src/ai/runners/dsh.ts";
+import type { McpServer } from "../../src/ai/runners/notes.ts";
+
+/** 问答时接的知识库（应用自带的 MCP 服务）：路径里带空格、反斜杠、引号，看各家的写法有没有转义好 */
+const MCP: McpServer = {
+  command: "C:\\Program Files\\SoloLog\\SoloLog.exe",
+  args: ["C:\\Program Files\\SoloLog\\resources\\mcp\\sololog-mcp.mjs", "--vault", 'D:\\笔记 "仓库"', "--read-only"],
+  env: { ELECTRON_RUN_AS_NODE: "1", SOLOLOG_DATA_DIR: "C:\\Users\\me\\AppData\\Roaming\\SoloLog" },
+};
+const SCRATCH = path.join("tmp", "ai-x");
 
 /** 实测时录下的输出（2026-11-27，这台 Windows，docs/architecture.md 7.1 节）：逐行交给 runner 的解析 */
 function replay(parser: (line: string) => AiToolEvent[], sample: string): AiToolEvent[] {
@@ -15,8 +25,8 @@ function replay(parser: (line: string) => AiToolEvent[], sample: string): AiTool
 const ofType = <T extends AiToolEvent["type"]>(events: AiToolEvent[], type: T) => events.filter((event): event is Extract<AiToolEvent, { type: T }> => event.type === type);
 
 describe("A-1 三个工具的参数（docs/architecture.md 7.1 节）", () => {
-  it("A-1 Claude Code：关掉全部工具、不连 MCP、不存会话；联网时只放开 WebSearch、WebFetch", () => {
-    expect(claude.args(false)).toEqual([
+  it("A-1 Claude Code：关掉全部工具、不连别的 MCP、不存会话；联网时只放开 WebSearch、WebFetch", () => {
+    expect(claude.args(false, SCRATCH, [])).toEqual([
       "-p",
       "--output-format",
       "stream-json",
@@ -27,11 +37,28 @@ describe("A-1 三个工具的参数（docs/architecture.md 7.1 节）", () => {
       "--strict-mcp-config",
       "--no-session-persistence",
     ]);
-    const web = claude.args(true);
+    const web = claude.args(true, SCRATCH, []);
     expect(web[web.indexOf("--tools") + 1]).toBe("WebSearch,WebFetch");
     expect(web.slice(-3)).toEqual(["--allowedTools", "WebSearch", "WebFetch"]);
     expect(web).toContain("--strict-mcp-config");
+    expect(web).not.toContain("--mcp-config");
+    expect(claude.files(true, SCRATCH)).toEqual({});
     expect(claude.versionArgs).toEqual(["--version"]);
+  });
+
+  it("A-1 Claude Code 问答时接知识库：MCP 配置写进临时目录的文件，只连它；知识库的三个工具逐个放行", () => {
+    const ask = claude.args(true, SCRATCH, [], MCP);
+    // --mcp-config 后面能跟好几个文件：紧接着是别的选项
+    expect(ask.slice(ask.indexOf("--mcp-config"), ask.indexOf("--mcp-config") + 3)).toEqual(["--mcp-config", path.join(SCRATCH, "mcp.json"), "--strict-mcp-config"]);
+    expect(ask.slice(ask.indexOf("--allowedTools") + 1)).toEqual([
+      "WebSearch",
+      "WebFetch",
+      "mcp__sololog__search_notes",
+      "mcp__sololog__read_note",
+      "mcp__sololog__list_tree",
+    ]);
+    const config = JSON.parse(claude.files(true, SCRATCH, MCP)["mcp.json"] ?? "") as unknown;
+    expect(config).toEqual({ mcpServers: { sololog: { type: "stdio", command: MCP.command, args: MCP.args, env: MCP.env } } });
   });
 
   it("A-1 Codex：只读沙箱、不要求 git 仓库、不存会话，提示词走标准输入；工具都关掉，联网时才打开网页搜索；登记的 MCP 服务按名字逐个关掉", () => {
@@ -51,6 +78,24 @@ describe("A-1 三个工具的参数（docs/architecture.md 7.1 节）", () => {
     expect(web.join(" ")).not.toContain("mcp_servers");
   });
 
+  it("A-1 Codex 问答时接知识库：值写成 JSON（TOML 认），环境变量逐个写；等它握手完、工具直接给模型；名字避开它登记的（登记的照样关掉）", () => {
+    const ask = codex.args(true, "", ["sololog", "sololog_app"], MCP);
+    const overrides = ask.filter((_, index) => ask[index - 1] === "-c");
+    expect(overrides).toContain("mcp_servers.sololog.enabled=false");
+    expect(overrides).toContain("mcp_servers.sololog_app.enabled=false");
+    expect(overrides.filter((value) => value.startsWith("mcp_servers.sololog_app2."))).toEqual([
+      'mcp_servers.sololog_app2.command="C:\\\\Program Files\\\\SoloLog\\\\SoloLog.exe"',
+      `mcp_servers.sololog_app2.args=${JSON.stringify(MCP.args)}`,
+      'mcp_servers.sololog_app2.env.ELECTRON_RUN_AS_NODE="1"',
+      'mcp_servers.sololog_app2.env.SOLOLOG_DATA_DIR="C:\\\\Users\\\\me\\\\AppData\\\\Roaming\\\\SoloLog"',
+      "mcp_servers.sololog_app2.required=true",
+      'mcp_servers.sololog_app2.omit_tools_from=["deferred"]',
+    ]);
+    expect(overrides).toContain("web_search=live");
+    // 没登记别的：就叫 sololog_app
+    expect(codex.args(true, "", [], MCP).filter((value) => value.endsWith(".required=true"))).toEqual(["mcp_servers.sololog_app.required=true"]);
+  });
+
   it("A-1 Codex 登记的 MCP 服务：从 codex mcp list --json 里取名字；认不出来、名字拼不进参数的不算关得掉", () => {
     expect(codex.listServersArgs).toEqual(["mcp", "list", "--json", "-c", "features.plugins=false"]);
     expect(codex.serverNames('[{"name":"sololog","enabled":true},{"name":"my-server"}]')).toEqual(["sololog", "my-server"]);
@@ -61,12 +106,11 @@ describe("A-1 三个工具的参数（docs/architecture.md 7.1 节）", () => {
   });
 
   it("A-1 DeepSeek Harness：headless、只读、不等审批；--patch 叠的配置关掉所有工具（联网时只留网页的）、不留会话，用它存好的 key", () => {
-    const scratch = path.join("tmp", "ai-x");
-    expect(dsh.args(false, scratch)).toEqual([
+    expect(dsh.args(false, SCRATCH)).toEqual([
       "--profile",
       "headless",
       "--patch",
-      path.join(scratch, "dsh.patch.yml"),
+      path.join(SCRATCH, "dsh.patch.yml"),
       "--json",
       "--permission-mode",
       "read-only",
@@ -74,9 +118,9 @@ describe("A-1 三个工具的参数（docs/architecture.md 7.1 节）", () => {
       "never",
       "-",
     ]);
-    const plain = dsh.files(false)["dsh.patch.yml"] ?? "";
-    const search = dsh.files(true)["dsh.patch.yml"] ?? "";
-    // 两种都关掉工具、MCP、子代理，不存会话、不上传会话日志、不另起标题；只有联网的留着网页工具
+    const plain = dsh.files(false, SCRATCH)["dsh.patch.yml"] ?? "";
+    const search = dsh.files(true, SCRATCH)["dsh.patch.yml"] ?? "";
+    // 两种都关掉工具、MCP 资源、子代理，不存会话、不上传会话日志、不另起标题；只有联网的留着网页工具
     const off =
       "tool-fs tool-fs-search tool-bash tool-pwsh tool-jobs tool-working-directory mcp-resources tool-skill tool-subagent tool-subagent-fork " +
       "tool-subagent-control agent-team tool-agent-team tool-workflow tool-todo tool-goal " +
@@ -87,10 +131,31 @@ describe("A-1 三个工具的参数（docs/architecture.md 7.1 节）", () => {
       }
       // headless 默认不读存好的凭据：打开，用户填的 key 才用得上
       expect(patch).toContain("- id: credentials\n  disabled: false\n");
+      // 大的工具结果另存的全文放进这次的临时目录
+      expect(parseYaml(patch)).toContainEqual({ id: "spill-local", config: { root: path.join(SCRATCH, "spill") } });
+      expect(patch).not.toContain("dsh-mcp-client");
     }
     expect(plain).toContain("- id: tool-web\n  disabled: true");
     expect(search).not.toContain("tool-web");
     expect(dsh.versionArgs).toEqual(["-V"]);
+  });
+
+  it("A-1 DeepSeek Harness 问答时接知识库：插进一行 MCP 客户端，只连应用的服务，限定启动等多久；路径照原样（YAML 转义好）", () => {
+    const patch = dsh.files(true, SCRATCH, MCP)["dsh.patch.yml"] ?? "";
+    const entries = parseYaml(patch) as unknown[];
+    expect(entries).toContainEqual({
+      insert: [
+        {
+          id: "mcp-sololog",
+          name: "@deepseek-ai/dsh-mcp-client",
+          config: { serverName: "sololog", transport: "stdio", command: MCP.command, args: MCP.args, env: MCP.env, startupTimeoutMs: 15_000 },
+        },
+      ],
+    });
+    // 其余照旧：网页工具留着，别的工具都关
+    expect(patch).not.toContain("tool-web");
+    expect(patch).toContain("- id: tool-fs\n  disabled: true\n");
+    expect(entries).toContainEqual({ id: "spill-local", config: { root: path.join(SCRATCH, "spill") } });
   });
 });
 
@@ -162,5 +227,81 @@ describe("A-2 解析工具的流式输出（实测的样本）", () => {
     expect(account?.type === "error" && account.message).toContain("用不了桌面版的账号登录");
     const [adapter] = replay(dsh.parser(), "dsh-cc.jsonl");
     expect(adapter).toEqual({ type: "error", message: 'no adapter registered for provider "claude-code"（NO_ADAPTER）' });
+  });
+
+  it("A-2 正在做什么：Claude Code 调 WebSearch 是开始搜索（带搜索词）、WebFetch 是打开网页（带网址），工具的结果回来了回到思考", () => {
+    const events = replay(claude.parser(), "claude-search.jsonl");
+    expect(ofType(events, "activity").map((event) => event.activity)).toEqual([
+      { kind: "search", query: "TCP three-way handshake RFC 9293 RFC 793" },
+      { kind: "thinking" },
+    ]);
+    const parse = claude.parser();
+    const call = (name: string, input: Record<string, unknown>, parent: string | null = null) =>
+      JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", id: "toolu_x", name, input }] }, parent_tool_use_id: parent });
+    expect(parse(call("WebFetch", { url: "https://example.com/a", prompt: "摘要" }))).toEqual([
+      { type: "activity", activity: { kind: "open", url: "https://example.com/a" } },
+    ]);
+    // 子任务里的、别的工具的不算
+    expect([call("WebSearch", { query: "x" }, "toolu_parent"), call("Read", { file_path: "a" }), call("mcp__other__search_notes", { query: "x" })].flatMap(parse)).toEqual([]);
+  });
+
+  it("A-2 正在做什么：Claude Code 调知识库的工具，搜索带关键词、读文章带路径（首页是空串）、看目录只说在查（2.1.334 实测的样子）", () => {
+    const parse = claude.parser();
+    const call = (name: string, input: Record<string, unknown>) =>
+      JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", id: "toolu_x", name, input }] }, parent_tool_use_id: null });
+    expect(
+      [
+        call("mcp__sololog__search_notes", { query: " IPFS 私有网络 " }),
+        call("mcp__sololog__read_note", { path: "区块链/IPFS/私有网络.md" }),
+        call("mcp__sololog__read_note", { path: "" }),
+        call("mcp__sololog__list_tree", {}),
+      ].flatMap(parse),
+    ).toEqual([
+      { type: "activity", activity: { kind: "notes", query: "IPFS 私有网络" } },
+      { type: "activity", activity: { kind: "read", path: "区块链/IPFS/私有网络.md" } },
+      { type: "activity", activity: { kind: "read", path: "" } },
+      { type: "activity", activity: { kind: "notes" } },
+    ]);
+  });
+
+  it("A-2 正在做什么：Codex 的 web_search 开始时还没有搜索词，只说在搜索；完了回到思考", () => {
+    const events = replay(codex.parser(), "codex-search.jsonl");
+    expect(ofType(events, "activity").map((event) => event.activity)).toEqual([{ kind: "search" }, { kind: "thinking" }]);
+  });
+
+  it("A-2 正在做什么：Codex 的 mcp_tool_call 开始时按工具名、参数说在查知识库、读文章，完了回到思考（0.172.0 录到的样子）", () => {
+    const item = (status: string, tool: string, args: Record<string, unknown>) =>
+      JSON.stringify({
+        type: status === "in_progress" ? "item.started" : "item.completed",
+        item: { id: "item_1", type: "mcp_tool_call", server: "sololog_app", tool, arguments: args, result: null, error: null, status },
+      });
+    expect(
+      [item("in_progress", "search_notes", { query: "IPFS" }), item("completed", "search_notes", { query: "IPFS" }), item("in_progress", "read_note", { path: "" }), item("in_progress", "other", {})].flatMap(
+        codex.parser(),
+      ),
+    ).toEqual([
+      { type: "activity", activity: { kind: "notes", query: "IPFS" } },
+      { type: "activity", activity: { kind: "thinking" } },
+      { type: "activity", activity: { kind: "read", path: "" } },
+    ]);
+  });
+
+  it("A-2 正在做什么：DeepSeek Harness 的 tool_call 调知识库（工具名带 mcp__sololog__）、web_search（几个搜索词连起来）、web_fetch，tool_result 回到思考（2026-12-02 录到的样子）", () => {
+    const lines = [
+      { type: "tool_call", callId: "toolu_fake_1", tool: "mcp__sololog__search_notes", input: { query: "IPFS" } },
+      { type: "tool_result", callId: "toolu_fake_1", status: "completed", result: "找到 5 篇（按相关度排）：…" },
+      { type: "tool_call", callId: "c1", tool: "mcp__sololog__read_note", input: { path: "区块链/IPFS/私有网络.md" } },
+      { type: "tool_call", callId: "c2", tool: "web_search", input: { queries: ["IPFS 2026", "Shipyard"] } },
+      { type: "tool_call", callId: "c3", tool: "web_fetch", input: { url: "https://example.com/b" } },
+      { type: "tool_call", callId: "c4", tool: "todo", input: {} },
+      { type: "tool_call", callId: "c5", tool: "mcp__other__read_note", input: { path: "x" } },
+    ];
+    expect(lines.map((line) => JSON.stringify(line)).flatMap(dsh.parser())).toEqual([
+      { type: "activity", activity: { kind: "notes", query: "IPFS" } },
+      { type: "activity", activity: { kind: "thinking" } },
+      { type: "activity", activity: { kind: "read", path: "区块链/IPFS/私有网络.md" } },
+      { type: "activity", activity: { kind: "search", query: "IPFS 2026、Shipyard" } },
+      { type: "activity", activity: { kind: "open", url: "https://example.com/b" } },
+    ]);
   });
 });

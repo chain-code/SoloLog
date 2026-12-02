@@ -198,12 +198,11 @@ describe("S-1 多个词、各种写法（M4 核查）", () => {
     expect((await service.search("s")).map((hit) => hit.path)).toEqual(["a/s.md"]);
   });
 
-  it("S-1 建好之前搜索、检索都是空的", async () => {
+  it("S-1 建好之前搜索是空的", async () => {
     const vault = await makeVault(FILES);
     const service = new SearchService({ dataDir: await tempDir("data") });
     const opening = service.open(vault);
     expect(await service.search("拜占庭")).toEqual([]);
-    expect(await service.retrieve("拜占庭")).toEqual([]);
     await opening;
     expect((await service.search("拜占庭")).length).toBe(1);
   });
@@ -290,27 +289,6 @@ describe("S-1 索引跟着仓库走（M4 核查）", () => {
     expect((await fs.stat(cacheFile)).mtimeMs).toBe(written);
     await second.close();
     expect((await fs.stat(cacheFile)).mtimeMs).not.toBe(written);
-  });
-});
-
-describe("A-2 问答的检索、按 ID 取片段", () => {
-  it("A-2 问句里的词不要求都命中：命中的词多的片段在前，带原文、小节、是否私有", async () => {
-    const { service } = await open();
-    const hits = await service.retrieve("拜占庭容错的共识算法是怎么回事？", 5);
-    expect(hits[0]).toMatchObject({
-      id: "chain/consensus.md#0",
-      path: "chain/consensus.md",
-      docTitle: "共识算法",
-      heading: "拜占庭容错",
-      headingNo: 1,
-      private: false,
-    });
-    expect(hits[0]?.text).toContain("PBFT 是一种拜占庭容错的共识算法");
-    // 只命中「共识」的也在（排在后面）
-    expect(hits.map((hit) => hit.id)).toContain("chain/eth.md#0");
-    expect(hits.find((hit) => hit.id === "chain/eth.md#0")?.private).toBe(true);
-    expect(await service.retrieve("？？", 5)).toEqual([]);
-    expect(await service.retrieve("完全无关的话题", 5)).toEqual([]);
   });
 });
 

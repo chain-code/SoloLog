@@ -1,7 +1,7 @@
 import { parentPort, type Worker, workerData } from "node:worker_threads";
 import { errorMessage } from "../contract/errors.ts";
 import type { IndexStatus, SearchHit } from "../contract/search.ts";
-import { type IndexBatch, type IndexedChunk, type SearchIndex, type SearchOptions, SearchService } from "./service.ts";
+import { type IndexBatch, type SearchIndex, type SearchOptions, SearchService } from "./service.ts";
 
 type Method = Exclude<keyof SearchIndex, "close">;
 
@@ -147,10 +147,6 @@ export class WorkerIndex implements SearchIndex {
 
   search(query: string, limit?: number, options?: SearchOptions): Promise<SearchHit[]> {
     return this.#call("search", query, limit, options);
-  }
-
-  retrieve(query: string, limit?: number): Promise<Array<IndexedChunk & { score: number }>> {
-    return this.#call("retrieve", query, limit);
   }
 
   async status(): Promise<IndexStatus> {

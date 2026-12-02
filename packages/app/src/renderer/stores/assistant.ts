@@ -1,10 +1,10 @@
 import {
   AI_TOOL_INFO,
+  type AiActivity,
   type AiConversationSummary,
   type AiConversationView,
   type AiMode,
   type AiQuote,
-  type AiScope,
   type AiStatus,
   type AiStreamEvent,
   type AiTool,
@@ -20,18 +20,22 @@ import { useDocStore } from "./doc.ts";
 
 /** 划词的「问 AI」「AI 搜索」交给主进程的那段：选中的文字、前后文、文章标题（A-4） */
 export type QuoteInput = NonNullable<CommandInput<"ai.ask">["quote"]>;
+/** 提问时正在看的文章（A-2）：路径（首页是空串）和标题 */
+type AskDoc = NonNullable<CommandInput<"ai.ask">["doc"]>;
 
 /** 正在回答的一轮：问题、已经收到的文字；出错时带原因（可以重试） */
 interface PendingTurn {
   streamId: string | null;
   question: string;
   mode: AiMode;
-  scope: AiScope;
-  docPath?: string;
+  /** 提问时正在看的文章（重试时照样交这一篇）；没打开文章是 null */
+  doc: AskDoc | null;
   /** 划词引用的那段（显示用的是 quote，重试时把整个 quoteInput 再交一次） */
   quote?: AiQuote;
   quoteInput?: QuoteInput;
   text: string;
+  /** 正在做什么：答完之前最下面那行（A-2） */
+  activity: AiActivity;
   error: { code: ErrorCode | undefined; message: string } | null;
   /** 还没拿到流 ID 就点了停止：拿到以后马上停 */
   stopRequested?: boolean;
@@ -55,7 +59,6 @@ export const useAssistantStore = defineStore("assistant", () => {
   const status = ref<AiStatus | null>(null);
   const conversations = ref<AiConversationSummary[]>([]);
   const conversation = ref<AiConversationView | null>(null);
-  const scope = ref<AiScope>("vault");
   const pending = ref<PendingTurn | null>(null);
   const translation = ref<Translation | null>(null);
 
@@ -95,6 +98,8 @@ export const useAssistantStore = defineStore("assistant", () => {
     }
     if (event.type === "delta") {
       turn.text += event.text;
+    } else if (event.type === "activity") {
+      turn.activity = event.activity;
     } else if (event.type === "done" && event.result.kind === "ask") {
       const { conversationId, turn: done } = event.result;
       if (conversation.value?.id === conversationId) {
@@ -169,10 +174,11 @@ export const useAssistantStore = defineStore("assistant", () => {
   }
 
   /**
-   * 问一个问题（A-2）；划词的「问 AI」带上 quote，AI 搜索是 mode: search（没有问题，A-4），这两个按「整个知识库」检索。
-   * 都接着当前对话新开一轮；出错（没找到工具、没登录等）时这一轮显示原因，可以重试
+   * 问一个问题（A-2）；划词的「问 AI」带上 quote，AI 搜索是 mode: search（没有问题，A-4）。交给 AI 的还有正在看的文章
+   * （doc 不给就取现在打开的；重试时给原来的），读不读、查不查知识库由 AI 定。提问前先把正在看的文章存好，
+   * AI 读到的就是眼前的正文；存不进去也照样问。都接着当前对话新开一轮；出错（没找到工具、没登录等）时这一轮显示原因，可以重试
    */
-  async function ask(question: string, docPath: string | null, extra: { quote?: QuoteInput; mode?: AiMode } = {}): Promise<void> {
+  async function ask(question: string, extra: { quote?: QuoteInput; mode?: AiMode; doc?: AskDoc | null } = {}): Promise<void> {
     const text = question.trim();
     const mode = extra.mode ?? "ask";
     // 交给主进程的是普通对象（传进来的可能是响应式的代理，IPC 克隆不了）
@@ -180,29 +186,28 @@ export const useAssistantStore = defineStore("assistant", () => {
     if ((mode === "ask" && !text) || (mode === "search" && !quote) || busy.value) {
       return;
     }
-    const turnScope: AiScope = quote ? "vault" : scope.value;
+    const opened = docs.doc;
+    const doc = extra.doc !== undefined ? extra.doc : opened ? { path: opened.path, title: opened.title } : null;
     pending.value = {
       streamId: null,
       question: text,
       mode,
-      scope: turnScope,
-      ...(docPath ? { docPath } : {}),
+      doc: doc ? { path: doc.path, title: doc.title } : null,
       ...(quote ? { quote: { text: quote.text, title: quote.title }, quoteInput: quote } : {}),
       text: "",
+      activity: { kind: "thinking" },
       error: null,
     };
     // 读回来的是响应式的代理：之后拿它比「还是不是这一轮」，改它的字段界面才会跟着变
     const turn = pending.value;
-    // 「当前文章」：编辑器里有没保存的修改时按眼前的正文问
-    const docText = turnScope === "doc" && docPath && docs.doc?.path === docPath && docs.dirty ? docs.currentBody() : undefined;
     try {
+      // 存不进去（保存失败、有冲突没处理）也照样问，AI 读到的是文件里的（A-2）
+      await docs.saveNow();
       const started = await api.ai.ask.mutate({
         question: text,
-        scope: turnScope,
         mode,
         ...(conversation.value ? { conversationId: conversation.value.id } : pendingConversationId.value ? { conversationId: pendingConversationId.value } : {}),
-        ...(turnScope === "doc" && docPath ? { docPath } : {}),
-        ...(docText !== undefined ? { docText } : {}),
+        ...(doc ? { doc: { path: doc.path, title: doc.title } } : {}),
         ...(quote ? { quote } : {}),
       });
       const current = pending.value;
@@ -231,9 +236,8 @@ export const useAssistantStore = defineStore("assistant", () => {
     if (!turn?.error) {
       return;
     }
-    scope.value = turn.quoteInput ? scope.value : turn.scope;
     pending.value = null;
-    await ask(turn.question, turn.docPath ?? null, { mode: turn.mode, ...(turn.quoteInput ? { quote: turn.quoteInput } : {}) });
+    await ask(turn.question, { mode: turn.mode, doc: turn.doc, ...(turn.quoteInput ? { quote: turn.quoteInput } : {}) });
   }
 
   function dismissError(): void {
@@ -303,7 +307,6 @@ export const useAssistantStore = defineStore("assistant", () => {
     status,
     conversations,
     conversation,
-    scope,
     pending,
     translation,
     busy,

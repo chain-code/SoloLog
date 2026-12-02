@@ -21,7 +21,7 @@ import { blockLinkElement, isOpenClick } from "./linkPlugin.ts";
 import { useLinks } from "./linkTargets.ts";
 import { installReaderPlugin, type ReaderPlugin } from "./readerPlugin.ts";
 import { scrollToHeading, scrollToHeadingWhenReady } from "./scroll.ts";
-import { resolveResourceUrl } from "./vaultPaths.ts";
+import { resolveResourceUrl } from "../../shell/vaultPaths.ts";
 
 /**
  * 正文（R-1～R-11、E-2、E-3、E-10）：一直可以改（Typora 式的所见即所得，E-2），改了自动保存（E-3）；

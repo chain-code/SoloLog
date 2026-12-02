@@ -9,7 +9,7 @@ import createIndexWorker from "./indexWorker.ts?nodeWorker";
 import { registerIpc } from "./ipc.ts";
 import { createLogger } from "./log.ts";
 import { installMenu } from "./menu.ts";
-import { createPlatform, secretCipher, trashItem } from "./platform.ts";
+import { createPlatform, mcpLaunch, secretCipher, trashItem } from "./platform.ts";
 import { handleAppProtocol, redirectDevVaultRequests, registerAppScheme } from "./protocol.ts";
 import { appRouter } from "./router.ts";
 import { APP_ENTRY, isTrustedUrl } from "./trust.ts";
@@ -56,6 +56,14 @@ async function start(): Promise<void> {
     process.env.PATH = withExtraPaths(process.env.PATH);
   }
 
+  // 问答时交给 AI 工具查知识库的 MCP 服务（docs/architecture.md 7.1 节）：应用自己的程序以 Node 方式跑打好的单文件，
+  // 数据目录和应用的一样（读应用写的索引缓存，不用自己从头建）；--vault、--read-only 由 AiService 加
+  const mcp = mcpLaunch(dataDir);
+  if (!mcp.available) {
+    logger.warn(`没有 MCP 服务的单文件，问答时 AI 查不了知识库（开发时先 npm run build:mcp）：${mcp.script}`);
+  }
+  const mcpServer = { command: mcp.command, args: [mcp.script], env: { ELECTRON_RUN_AS_NODE: "1", SOLOLOG_DATA_DIR: dataDir } };
+
   const core = await createCore({
     dataDir,
     mode: isDev ? "dev" : "app",
@@ -66,7 +74,7 @@ async function start(): Promise<void> {
     // 密钥用系统的加密（X-5，docs/architecture.md 3.7 节）：只有主进程能解开
     cipher: secretCipher,
     // 应用内的 AI（第 7 节）：只有应用注入，MCP 里没有
-    ai: (deps) => new AiService({ ...deps, ...(aiToolPath ? { toolPath: aiToolPath } : {}) }),
+    ai: (deps) => new AiService({ ...deps, mcpServer, ...(aiToolPath ? { toolPath: aiToolPath } : {}) }),
     // 图床（3.7 节）：同样只有应用注入
     images: (deps) => new ImageService({ ...deps, ...(ossEndpoint ? { endpoint: ossEndpoint } : {}), ...(picgoFile ? { picgoFile } : {}) }),
   });

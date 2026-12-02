@@ -13,7 +13,7 @@ import { splitFile } from "../vault/frontMatterEdit.ts";
 import { isInsideRoot } from "../vault/paths.ts";
 import { isIgnoredPath } from "../vault/watcher.ts";
 import { type Chunk, chunkDoc } from "./chunk.ts";
-import { type QueryWord, queryWords, retrievalWords, tokenize } from "./tokenize.ts";
+import { type QueryWord, queryWords, tokenize } from "./tokenize.ts";
 
 /** 缓存的格式；切词、切片段的规则变了就加一，旧缓存作废重建（6：去掉了链接和快速打开的小索引） */
 const CACHE_VERSION = 6;
@@ -42,30 +42,16 @@ export interface SearchOptions {
   dir?: string;
 }
 
-/** 一个片段的原文和位置（问答的检索用：A-2） */
-export interface IndexedChunk {
-  /** <文章路径>#<序号>，和 chunk.ts 的一样 */
-  id: string;
-  path: string;
-  docTitle: string;
-  heading: string;
-  headingNo: number;
-  text: string;
-  private: boolean;
-}
-
 /**
- * 全文搜索、问答的检索（S-1、A-2，docs/architecture.md 6.2、6.4 节）。应用里跑在 worker 线程（worker.ts），
+ * 全文搜索（S-1，docs/architecture.md 6.2 节；问答时 AI 经 MCP 的 search_notes 用它，6.4 节）。应用里跑在 worker 线程（worker.ts），
  * MCP、测试在进程内直接用 SearchService；两者都实现这个接口。
  */
 export interface SearchIndex {
-  /** 打开一个内容仓库：先载入缓存，再按文件的变化补上。建好之前搜索、检索都是空的 */
+  /** 打开一个内容仓库：先载入缓存，再按文件的变化补上。建好之前搜索是空的 */
   open(vaultRoot: string): Promise<void>;
   update(batch: IndexBatch): Promise<void>;
   /** dir：只要这个目录（相对 docs/，真实的大小写）下的文章，在排序、截断之前筛（外部工具的 search_notes，M-2） */
   search(query: string, limit?: number, options?: SearchOptions): Promise<SearchHit[]>;
-  /** 问答的全文检索（A-2，6.4 节）：按片段排，带原文；问句里的词不要求都命中 */
-  retrieve(query: string, limit?: number): Promise<Array<IndexedChunk & { score: number }>>;
   status(): Promise<IndexStatus>;
   close(): Promise<void>;
 }
@@ -389,54 +375,6 @@ export class SearchService implements SearchIndex {
         }));
       return { path: record.path, title: record.title, private: record.private, titleHit, score, sections };
     });
-  }
-
-  /**
-   * 问答的全文检索（A-2，docs/architecture.md 6.4 节）：问句是一整句话，切出来的词（「共识」「算法」「怎么」）
-   * 不可能都命中，所以每个词各搜一次，片段按命中的词数、再按得分排，只命中一部分词的也要。切词见 retrievalWords。
-   */
-  async retrieve(query: string, limit = 20): Promise<Array<IndexedChunk & { score: number }>> {
-    this.#touch();
-    const words = retrievalWords(query);
-    if (words.length === 0 || !this.#usable()) {
-      return [];
-    }
-    const chunks = new Map<string, { words: number; score: number }>();
-    for (const word of words) {
-      const results = this.#fulltext.search(word.terms.join(" ")) as ChunkResult[];
-      for (const result of results) {
-        const id = String(result.id);
-        const entry = chunks.get(id) ?? { words: 0, score: 0 };
-        entry.words += 1;
-        entry.score += result.score;
-        chunks.set(id, entry);
-      }
-    }
-    return [...chunks.entries()]
-      .sort(([, a], [, b]) => b.words - a.words || b.score - a.score)
-      .slice(0, limit)
-      .flatMap(([id, { score }]) => {
-        const chunk = this.#chunkOf(id);
-        return chunk ? [{ ...chunk, score }] : [];
-      });
-  }
-
-  #chunkOf(id: string): IndexedChunk | null {
-    const fields = this.#fulltext.getStoredFields(id) as Partial<ChunkFields> | undefined;
-    const text = this.#texts.get(id);
-    const record = typeof fields?.path === "string" ? this.#docs.get(fields.path) : undefined;
-    if (!fields || text === undefined || !record) {
-      return null;
-    }
-    return {
-      id,
-      path: record.path,
-      docTitle: record.title,
-      heading: typeof fields.heading === "string" ? fields.heading : "",
-      headingNo: typeof fields.headingNo === "number" ? fields.headingNo : 0,
-      text,
-      private: record.private,
-    };
   }
 
   async status(): Promise<IndexStatus> {

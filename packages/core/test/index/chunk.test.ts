@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { chunkDoc, MAX_CHUNK_CHARS } from "../../src/index/chunk.ts";
-import { queryWords, retrievalWords, tokenize } from "../../src/index/tokenize.ts";
+import { queryWords, tokenize } from "../../src/index/tokenize.ts";
 
 const doc = (body: string) => chunkDoc({ path: "a/b.md", title: "文章", body, private: false });
 
@@ -30,28 +30,6 @@ describe("S-1 切词（docs/architecture.md 6.2 节）", () => {
     ]);
     expect(queryWords("Notepad++")).toEqual([{ terms: ["notepad++"], prefix: true }]);
     expect(tokenize("1+1")).toEqual(["1"]);
-  });
-
-  it("A-2 问句的切词：丢掉单个汉字（多半是虚词），多字的词两两组合；英文不按前缀；整句只有单字时保留", () => {
-    const words = retrievalWords("拜占庭容错的共识算法是怎么回事？Raft 呢");
-    expect(words.flatMap((word) => word.terms)).not.toContain("的共");
-    expect(words).toContainEqual({ terms: ["共识"], prefix: false });
-    expect(words).toContainEqual({ terms: ["raft"], prefix: false });
-    expect(words.every((word) => word.terms.every((term) => [...term].length > 1 || /[a-z0-9]/.test(term)))).toBe(true);
-    expect(retrievalWords("锁")).toEqual([{ terms: ["锁"], prefix: false }]);
-    expect(retrievalWords("？！")).toEqual([]);
-  });
-
-  it("A-2 问句的切词：虚词不算（不然命中 how、does 的片段排到前面），重复的只算一次；长问题最多 32 个词；全是虚词时照常用", () => {
-    const english = retrievalWords("how does the raft algorithm elect a leader").map((word) => word.terms.join(" "));
-    expect(english).toEqual(["raft", "algorithm", "elect", "leader"]);
-    const chinese = retrievalWords("Raft 是如何选举 leader 的？Raft 选举").map((word) => word.terms.join(" "));
-    expect(chinese).not.toContain("如何");
-    expect(chinese.filter((term) => term === "raft")).toHaveLength(1);
-    expect(chinese).toContain("leader");
-    const long = retrievalWords(Array.from({ length: 3000 }, (_, index) => `word${index}`).join(" "));
-    expect(long).toHaveLength(32);
-    expect(retrievalWords("what is it").map((word) => word.terms.join(" "))).toEqual(["what", "is", "it"]);
   });
 
   it("S-1 查询的词：单独的一个字就找这个字（每个字都入了索引）；最后一个英文词按前缀找，只有一个字母的不按前缀", () => {

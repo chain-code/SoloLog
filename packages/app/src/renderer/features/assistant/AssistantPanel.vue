@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import type { AiSource, AiTurn } from "@sololog/core/contract";
-import { ElAlert, ElButton, ElDropdown, ElDropdownItem, ElDropdownMenu, ElInput, ElOption, ElScrollbar, ElSelect } from "element-plus";
+import { ElAlert, ElButton, ElDropdown, ElDropdownItem, ElDropdownMenu, ElInput, ElScrollbar } from "element-plus";
 import { ArrowUp, ChevronDown, LoaderCircle, Square, SquarePen, Trash2 } from "lucide-vue-next";
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { confirmDanger } from "../../components/confirm.ts";
 import { messageOf } from "../../api/index.ts";
 import { useAssistantStore } from "../../stores/assistant.ts";
-import { useDocStore } from "../../stores/doc.ts";
+import { hasDocument } from "../../stores/treeUtils.ts";
 import { useUiStore } from "../../stores/ui.ts";
+import { useVaultStore } from "../../stores/vault.ts";
 import { useOpenAtSection } from "../../shell/openAtSection.ts";
 import { markdownHtml } from "./answerHtml.ts";
 import { onAnswerLinkClick } from "./answerLinks.ts";
@@ -16,11 +17,11 @@ import SaveAsDocDialog from "./SaveAsDocDialog.vue";
 
 /**
  * 右边栏的「AI 助手」（A-2～A-4、A-6、A-10、A-11）：上面是对话（新建、历史、删除），中间是问答（划词的「问 AI」「AI 搜索」
- * 也在这里新开一轮），下面是输入框，范围、用的是哪个工具、发送都在框里。Enter 发送，Shift+Enter 换行（输入法组字时的 Enter 不算）；
+ * 也在这里新开一轮），下面是输入框，用的是哪个工具、发送都在框里。Enter 发送，Shift+Enter 换行（输入法组字时的 Enter 不算）；
  * 生成中可以停止，已经生成的部分保留。
  */
 const assistant = useAssistantStore();
-const docs = useDocStore();
+const vault = useVaultStore();
 const ui = useUiStore();
 const openAtSection = useOpenAtSection();
 
@@ -28,24 +29,27 @@ const draft = ref("");
 const scroller = ref<InstanceType<typeof ElScrollbar> | null>(null);
 const saveTarget = ref<{ conversationId: string; turnId?: string; title: string } | null>(null);
 
-/** 当前打开的文章（「当前文章」范围用）：目录页也算，首页不算 */
-const docPath = computed(() => (docs.doc && docs.doc.kind !== "home" ? docs.doc.path : null));
 const title = computed(() => assistant.conversation?.title ?? "新对话");
-const scopeOptions = computed(() => [
-  { label: "整个知识库", value: "vault", disabled: false },
-  { label: "当前文章", value: "doc", disabled: !docPath.value },
-]);
+/** 正在做什么（A-2）：思考中、查知识库、读文章、搜索网页、打开网页；工具没给关键词、路径、搜索词、网址时只写在干什么 */
+const activityText = computed(() => {
+  const activity = assistant.pending?.activity;
+  switch (activity?.kind) {
+    case "notes":
+      return activity.query ? `正在查知识库：${activity.query}` : "正在查知识库…";
+    case "read":
+      return activity.path ? `正在读：${activity.path}` : activity.path === "" ? "正在读：首页" : "正在读文章…";
+    case "search":
+      return activity.query ? `正在搜索：${activity.query}` : "正在搜索…";
+    case "open":
+      return activity.url ? `正在打开：${activity.url}` : "正在打开网页…";
+    default:
+      return "思考中…";
+  }
+});
 
 onMounted(() => {
   void assistant.refreshStatus();
   void assistant.loadConversations();
-});
-
-// 没有打开文章时「当前文章」不可用，落回整个知识库
-watch(docPath, (path) => {
-  if (!path && assistant.scope === "doc") {
-    assistant.scope = "vault";
-  }
 });
 
 // 有新内容时滚到底
@@ -67,7 +71,7 @@ async function send(): Promise<void> {
   }
   draft.value = "";
   keepTab();
-  await assistant.ask(question, docPath.value);
+  await assistant.ask(question);
 }
 
 /**
@@ -85,9 +89,23 @@ function onKeydown(event: Event | KeyboardEvent): void {
   }
 }
 
+/** 以前的回答里的出处（A-3）：在中间打开那篇、滚到那个小节 */
 function openSource(source: AiSource): void {
   keepTab();
   void openAtSection(source.path, { heading: source.heading, headingNo: source.headingNo });
+}
+
+/**
+ * 回答里指向文章的链接（A-3）：在中间打开那篇，带小节的按小节标题滚过去（同名的取第一个）；没有这篇时提示，
+ * 不离开现在这篇（目录树还没读到时不拦，打开时自然会报原因，同 R-5）
+ */
+function openDoc(path: string, heading: string): void {
+  if (vault.tree.length > 0 && !hasDocument(vault.tree, path)) {
+    ui.error(`找不到这篇文章：${path}`);
+    return;
+  }
+  keepTab();
+  void openAtSection(path, heading ? { heading, headingNo: 1 } : undefined);
 }
 
 /** 存为文章的默认标题：问题；AI 搜索没有问题，取选中的文字（A-6） */
@@ -210,7 +228,7 @@ const dateFormat = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "nu
         v-if="assistant.turns.length === 0 && !assistant.pending"
         class="welcome"
       >
-        问知识库里的内容：「整个知识库」先检索相关的片段再回答，回答里标出引用的出处；「当前文章」把正在看的这篇整篇交给 AI。在正文里选中一段文字，还可以「问 AI」「AI 搜索」。
+        想问什么就问什么。要不要查知识库、读正在看的这篇、上网搜索，AI 会按问题自己决定；回答里提到的文章点了就能打开。在正文里选中一段文字，还可以「问 AI」「AI 搜索」。
       </p>
       <article
         v-for="turn in assistant.turns"
@@ -230,14 +248,11 @@ const dateFormat = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "nu
             class="mode-tag"
           >AI 搜索</span>
           {{ turn.question }}
-          <span
-            v-if="turn.scope === 'doc'"
-            class="scope-tag"
-          >当前文章</span>
         </div>
         <AnswerView
           :turn="turn"
           @open-source="openSource"
+          @open-doc="openDoc"
           @save="saveTurn(turn)"
         />
       </article>
@@ -292,22 +307,25 @@ const dateFormat = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "nu
             </ElButton>
           </div>
         </div>
-        <p
-          v-else-if="!assistant.pending.text"
-          class="thinking"
-        >
-          <LoaderCircle class="spin" />
-          思考中…
-        </p>
-        <!-- 生成中的文字：markdown-it 不认 HTML，再经 DOMPurify 清理 -->
-        <!-- eslint-disable vue/no-v-html -->
-        <div
-          v-else
-          class="streaming markdown"
-          @click="onAnswerLinkClick"
-          v-html="markdownHtml(assistant.pending.text)"
-        />
-        <!-- eslint-enable vue/no-v-html -->
+        <template v-else>
+          <!-- 生成中的文字：markdown-it 不认 HTML，再经 DOMPurify 清理 -->
+          <!-- eslint-disable vue/no-v-html -->
+          <div
+            v-if="assistant.pending.text"
+            class="streaming markdown"
+            @click="onAnswerLinkClick($event, { onDoc: openDoc })"
+            v-html="markdownHtml(assistant.pending.text)"
+          />
+          <!-- eslint-enable vue/no-v-html -->
+          <!-- 答完之前一直在：转圈和正在做什么（A-2） -->
+          <p
+            class="thinking"
+            :title="activityText"
+          >
+            <LoaderCircle class="spin" />
+            <span class="activity">{{ activityText }}</span>
+          </p>
+        </template>
       </article>
     </ElScrollbar>
 
@@ -322,21 +340,6 @@ const dateFormat = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "nu
         @keydown="onKeydown"
       />
       <div class="composer-actions">
-        <ElSelect
-          v-model="assistant.scope"
-          class="scope"
-          aria-label="范围"
-          :disabled="assistant.busy"
-          :fit-input-width="false"
-        >
-          <ElOption
-            v-for="option in scopeOptions"
-            :key="option.value"
-            :value="option.value"
-            :label="option.label"
-            :disabled="option.disabled"
-          />
-        </ElSelect>
         <span
           class="tool-name"
           :title="assistant.toolProblem ?? undefined"
@@ -478,12 +481,6 @@ const dateFormat = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "nu
   white-space: pre-wrap;
 }
 
-.scope-tag {
-  margin-left: 6px;
-  opacity: 0.8;
-  font-size: var(--font-size-tiny);
-}
-
 .mode-tag {
   margin-right: 6px;
   opacity: 0.85;
@@ -513,6 +510,18 @@ const dateFormat = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "nu
   margin: 0;
   color: var(--text-secondary);
   font-size: var(--font-size-small);
+}
+
+/* 搜索词、网址太长时一行放不下，显示省略号，鼠标停上去看全的 */
+.thinking .activity {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.thinking .spin {
+  flex: none;
 }
 
 .spin {
@@ -545,7 +554,7 @@ const dateFormat = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "nu
   margin-left: 0;
 }
 
-/* 输入框：一个圆角的整体，范围、工具名、发送都在里面 */
+/* 输入框：一个圆角的整体，工具名、发送都在里面 */
 .composer {
   flex: none;
   margin-top: 8px;
@@ -571,21 +580,6 @@ const dateFormat = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "nu
   align-items: center;
   gap: 6px;
   margin-top: 4px;
-}
-
-.scope {
-  width: 92px;
-  flex: none;
-}
-
-.scope :deep(.el-select__wrapper),
-.scope :deep(.el-select__wrapper.is-focused) {
-  min-height: 22px;
-  padding: 0 6px;
-  background: var(--hover);
-  box-shadow: none;
-  font-size: var(--font-size-small);
-  line-height: 20px;
 }
 
 .tool-name {

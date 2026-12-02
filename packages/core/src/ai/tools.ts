@@ -1,7 +1,7 @@
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { AI_TOOL_INFO, AI_TOOLS, type AiTool, type AiToolEvent, type AiToolStatus, type AiUsage } from "../contract/ai.ts";
+import { AI_TOOL_INFO, AI_TOOLS, type AiActivity, type AiTool, type AiToolEvent, type AiToolStatus, type AiUsage } from "../contract/ai.ts";
 import { AppError, isAppError } from "../contract/errors.ts";
 import { resolveProgram, runStreaming, tail } from "../jobs/process.ts";
 import type { Logger } from "../logger.ts";
@@ -9,18 +9,24 @@ import { isFile } from "../util/fsx.ts";
 import * as claude from "./runners/claude.ts";
 import * as codex from "./runners/codex.ts";
 import * as dsh from "./runners/dsh.ts";
+import type { McpServer } from "./runners/notes.ts";
+
+export type { McpServer } from "./runners/notes.ts";
 
 /** 每个工具的 runner：拼参数、把它的流式输出翻成统一的事件（runners/*，docs/architecture.md 7.1 节） */
 interface ToolRunner {
-  /** web：放开网页搜索、抓取；servers：要关掉的它登记的 MCP 服务（listServersArgs 列出来的） */
-  args(web: boolean, scratch: string, servers: readonly string[]): string[];
+  /**
+   * web：放开网页搜索、抓取；servers：要关掉的它登记的 MCP 服务（listServersArgs 列出来的）；
+   * mcp：问答时接的知识库（应用自带的 MCP 服务，只读）
+   */
+  args(web: boolean, scratch: string, servers: readonly string[], mcp?: McpServer): string[];
   versionArgs: readonly string[];
   parser(): (line: string) => AiToolEvent[];
   /** 列出它登记的 MCP 服务，拉起时逐个关掉（Codex 没有一次全关的办法）；输出认不出来时 serverNames 是 null */
   listServersArgs?: readonly string[];
   serverNames?(stdout: string): string[] | null;
-  /** 拉起前写进这次的临时目录的文件（DeepSeek Harness 叠加的配置） */
-  files?(web: boolean): Record<string, string>;
+  /** 拉起前写进这次的临时目录（scratch）的文件（Claude Code 的 MCP 配置、DeepSeek Harness 叠加的配置） */
+  files?(web: boolean, scratch: string, mcp?: McpServer): Record<string, string>;
 }
 
 const RUNNERS: Record<AiTool, ToolRunner> = { claude, codex, dsh };
@@ -130,12 +136,16 @@ export interface ToolRun {
   prompt: string;
   /** 让工具联网：网页搜索、抓取（「测试」以外都是，A-1） */
   web: boolean;
+  /** 问答时接的知识库（应用自带的 MCP 服务，参数里已经带上 --vault、--read-only，A-1） */
+  mcp?: McpServer;
   /** 应用数据目录：这次的临时目录建在它的 tmp/ 下面 */
   dataDir: string;
   /** 置位时结束工具的进程树（停止，A-2） */
   signal: AbortSignal;
   /** 新增的文字（逐字给的工具才有，Claude Code） */
   onDelta?: (text: string) => void;
+  /** 正在做什么变了：开始查知识库、读文章、搜索、打开网页，做完了回到思考（A-2） */
+  onActivity?: (activity: AiActivity) => void;
   /** 拉起后多久没有输出算失败（默认 NO_OUTPUT_MS，测试用） */
   noOutputMs?: number;
   logger?: Logger;
@@ -163,7 +173,7 @@ export async function runTool(run: ToolRun): Promise<ToolRunResult> {
   const scratch = await fs.mkdtemp(path.join(tmp, "ai-"));
   const cwd = path.join(scratch, "work");
   await fs.mkdir(cwd);
-  for (const [file, content] of Object.entries(runner.files?.(run.web) ?? {})) {
+  for (const [file, content] of Object.entries(runner.files?.(run.web, scratch, run.mcp) ?? {})) {
     await fs.writeFile(path.join(scratch, file), content);
   }
   const parse = runner.parser();
@@ -194,7 +204,7 @@ export async function runTool(run: ToolRun): Promise<ToolRunResult> {
   };
   try {
     const servers = await registeredServers(run, cwd);
-    const output = await runStreaming(run.command, runner.args(run.web, scratch, servers), {
+    const output = await runStreaming(run.command, runner.args(run.web, scratch, servers, run.mcp), {
       cwd,
       signal: kill.signal,
       input: run.prompt,
@@ -208,6 +218,8 @@ export async function runTool(run: ToolRun): Promise<ToolRunResult> {
           if (event.type === "delta") {
             got.text += event.text;
             run.onDelta?.(event.text);
+          } else if (event.type === "activity") {
+            run.onActivity?.(event.activity);
           } else if (event.type === "usage") {
             got.usage = event.usage;
           } else if (event.type === "done") {

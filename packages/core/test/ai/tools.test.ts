@@ -2,7 +2,7 @@ import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { dshInstallPaths, findTool, findTools, runTool } from "../../src/ai/tools.ts";
-import type { AiTool } from "../../src/contract/ai.ts";
+import type { AiActivity, AiTool } from "../../src/contract/ai.ts";
 import { cleanupTempDirs, fakeAiTool, tempDir } from "../helpers.ts";
 
 /** 假工具每次被拉起时记下的（fake-ai-cli.mjs） */
@@ -57,7 +57,10 @@ async function calls(): Promise<Call[]> {
     .map((line) => JSON.parse(line) as Call);
 }
 
-function run(tool: AiTool, options: { prompt?: string; web?: boolean; signal?: AbortSignal; onDelta?: (text: string) => void; noOutputMs?: number } = {}) {
+function run(
+  tool: AiTool,
+  options: { prompt?: string; web?: boolean; signal?: AbortSignal; onDelta?: (text: string) => void; onActivity?: (activity: AiActivity) => void; noOutputMs?: number } = {},
+) {
   return runTool({
     tool,
     command,
@@ -66,6 +69,7 @@ function run(tool: AiTool, options: { prompt?: string; web?: boolean; signal?: A
     dataDir,
     signal: options.signal ?? new AbortController().signal,
     ...(options.onDelta ? { onDelta: options.onDelta } : {}),
+    ...(options.onActivity ? { onActivity: options.onActivity } : {}),
     ...(options.noOutputMs ? { noOutputMs: options.noOutputMs } : {}),
   });
 }
@@ -117,6 +121,16 @@ describe("拉起 AI 工具（A-1、A-2，docs/architecture.md 7.1 节）", () =>
       "dsh:false",
       "dsh:true",
     ]);
+  });
+
+  it("A-2 正在做什么：三个工具上网时都交给 onActivity，开始搜索、搜完回到思考；回答照常", async () => {
+    await script({ text: "答案。", search: "IPFS 2026" });
+    for (const tool of ["claude", "codex", "dsh"] as const) {
+      const activities: AiActivity[] = [];
+      expect((await run(tool, { web: true, onActivity: (activity) => activities.push(activity) })).text, tool).toBe("答案。");
+      // Codex 开始搜索时还没有搜索词
+      expect(activities, tool).toEqual([tool === "codex" ? { kind: "search" } : { kind: "search", query: "IPFS 2026" }, { kind: "thinking" }]);
+    }
   });
 
   it("A-1 Codex 登记的 MCP 服务：先列出来，拉起时逐个关掉；列不出来就不拉起它，说明原因", async () => {

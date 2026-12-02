@@ -90,7 +90,10 @@ export interface CoreOptions {
   vaultPath?: string;
   /** 系统的加密（X-5，图床的密钥用，3.7 节）：应用传 Electron 的 safeStorage；不给（MCP、测试）就不能存、读密钥 */
   cipher?: SecretCipher;
-  /** 应用内的 AI（第 7 节）：应用传 (deps) => new AiService(deps)（从 @sololog/core/ai 引入）；不给（MCP）就是不能用 */
+  /**
+   * 应用内的 AI（第 7 节）：应用传 (deps) => new AiService({ ...deps, mcpServer })（从 @sololog/core/ai 引入，
+   * mcpServer 是问答时交给 AI 工具的 MCP 服务怎么拉起）；不给（MCP）就是不能用
+   */
   ai?: AiFactory;
   /** 图床（3.7 节）：应用传 (deps) => new ImageService(deps)（从 @sololog/core/images 引入）；不给（MCP）就是不能用 */
   images?: ImageFactory;
@@ -486,7 +489,6 @@ export async function createCore(options: CoreOptions): Promise<Core> {
     logger,
     settings: () => settings.value,
     vaultRoot: requireVault,
-    index: searchIndex,
     // 一次 AI 操作开始时定下的仓库：中途换了仓库照样读原来的（7.1 节）
     readDoc: (root, docPath) => readDoc(root, docPath),
     tree: treeOf,
