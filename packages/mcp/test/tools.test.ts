@@ -19,19 +19,20 @@ async function open(files: Record<string, string> = FILES, options: { readOnly?:
 }
 
 describe("M-2 工具", () => {
-  it("M-2、M-4 登记五个工具；只读时只有读的三个", async () => {
+  it("M-2、M-4 登记六个工具；只读时只有读的四个", async () => {
     const full = await open();
     const readOnly = await open(FILES, { readOnly: true });
     try {
       expect((await full.client.listTools()).tools.map((tool) => tool.name).sort()).toEqual([
         "create_note",
         "list_tree",
+        "read_guide",
         "read_note",
         "search_notes",
         "update_note",
       ]);
       const tools = (await readOnly.client.listTools()).tools;
-      expect(tools.map((tool) => tool.name).sort()).toEqual(["list_tree", "read_note", "search_notes"]);
+      expect(tools.map((tool) => tool.name).sort()).toEqual(["list_tree", "read_guide", "read_note", "search_notes"]);
       expect(tools.every((tool) => tool.annotations?.readOnlyHint === true)).toBe(true);
       // 没登记的工具：协议层面就找不到（客户端报错），不是工具的失败结果
       await expect(readOnly.call("create_note", { dir: "chain", title: "x", body: "y" })).rejects.toThrow(/create_note/);
@@ -303,6 +304,25 @@ describe("M-3 写入规则", () => {
       expect((await call("list_tree", { dir: "s3" })).text).toContain("s3/a-very-long-file-name-for-testing-59.md");
     } finally {
       await close();
+    }
+  });
+
+  it("M-2、K-6 read_guide：返回知识库约定的正文，每次现读；没有约定时说明；服务的说明要求先读约定（只读时也提）", async () => {
+    const guideFile = ".harness/agent-protocol/working-agreement.md";
+    const { vault, client, call, close } = await open({ ...FILES, [guideFile]: "# 知识库约定\n\n区块链的笔记放在 chain/ 下。\n" });
+    const readOnly = await open(FILES, { readOnly: true });
+    try {
+      expect(await call("read_guide")).toEqual({ isError: false, text: "# 知识库约定\n\n区块链的笔记放在 chain/ 下。" });
+      await fs.writeFile(path.join(vault, ...guideFile.split("/")), "改过的约定");
+      expect((await call("read_guide")).text).toBe("改过的约定");
+      expect(client.getInstructions()).toContain("新建、修改文章前先用 read_guide 读这个知识库的约定");
+      const missing = await readOnly.call("read_guide");
+      expect(missing.isError).toBe(false);
+      expect(missing.text).toContain(`这个知识库还没有写约定（内容仓库里没有 ${guideFile}）`);
+      expect(readOnly.client.getInstructions()).toContain("用 read_guide 读它的约定");
+    } finally {
+      await close();
+      await readOnly.close();
     }
   });
 

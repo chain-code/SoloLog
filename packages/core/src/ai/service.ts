@@ -43,6 +43,8 @@ export interface AiDeps {
   /** 现在的内容仓库（真实路径）；没有时报 not_configured */
   vaultRoot(): Promise<string>;
   readDoc(root: string, docPath: string): Promise<Doc>;
+  /** 知识库约定的正文（K-6）：问答、整理建议时放进提示词（7.2、7.3 节）；没有时是 null */
+  guide(root: string): Promise<string | null>;
   tree(root: string): Promise<TreeNode[]>;
   /**
    * 新建文章（A-6）：放进 root 这个仓库（它已经不是现在的仓库时报 cancelled）；sectionPath 为 null 时放进收集箱（C-5）；
@@ -336,8 +338,10 @@ export class AiService {
       const streamId = this.#start(async (signal, id) => {
         try {
           const at = Date.now();
+          const guide = await this.#deps.guide(root);
           const prompt = askPrompt({
             mode: input.mode,
+            ...(guide ? { guide } : {}),
             history: conversation.turns.map((turn) => ({
               question: turn.question,
               ...(turn.quote ? { quote: turn.quote.text } : {}),
@@ -452,7 +456,9 @@ export class AiService {
     }
     const sections = flattenSections(await this.#deps.tree(root)).filter((node) => node.path);
     const currentSection = path.posix.dirname(doc.path) === "." ? "" : path.posix.dirname(doc.path);
+    const guide = await this.#deps.guide(root);
     const prompt = organizePrompt({
+      ...(guide ? { guide } : {}),
       title: doc.title,
       section: currentSection,
       sections: sections.map((node) => ({ path: node.path ?? "", title: node.title })),

@@ -46,7 +46,7 @@ describe("A-1 三个工具的参数（docs/architecture.md 7.1 节）", () => {
     expect(claude.versionArgs).toEqual(["--version"]);
   });
 
-  it("A-1 Claude Code 问答时接知识库：MCP 配置写进临时目录的文件，只连它；知识库的三个工具逐个放行", () => {
+  it("A-1 Claude Code 问答时接知识库：MCP 配置写进临时目录的文件，只连它；知识库的只读工具逐个放行", () => {
     const ask = claude.args(true, SCRATCH, [], MCP);
     // --mcp-config 后面能跟好几个文件：紧接着是别的选项
     expect(ask.slice(ask.indexOf("--mcp-config"), ask.indexOf("--mcp-config") + 3)).toEqual(["--mcp-config", path.join(SCRATCH, "mcp.json"), "--strict-mcp-config"]);
@@ -56,6 +56,7 @@ describe("A-1 三个工具的参数（docs/architecture.md 7.1 节）", () => {
       "mcp__sololog__search_notes",
       "mcp__sololog__read_note",
       "mcp__sololog__list_tree",
+      "mcp__sololog__read_guide",
     ]);
     const config = JSON.parse(claude.files(true, SCRATCH, MCP)["mcp.json"] ?? "") as unknown;
     expect(config).toEqual({ mcpServers: { sololog: { type: "stdio", command: MCP.command, args: MCP.args, env: MCP.env } } });
@@ -245,7 +246,7 @@ describe("A-2 解析工具的流式输出（实测的样本）", () => {
     expect([call("WebSearch", { query: "x" }, "toolu_parent"), call("Read", { file_path: "a" }), call("mcp__other__search_notes", { query: "x" })].flatMap(parse)).toEqual([]);
   });
 
-  it("A-2 正在做什么：Claude Code 调知识库的工具，搜索带关键词、读文章带路径（首页是空串）、看目录只说在查（2.1.334 实测的样子）", () => {
+  it("A-2 正在做什么：Claude Code 调知识库的工具，搜索带关键词、读文章带路径（首页是空串）、看目录和读约定（K-6）只说在查（2.1.334 实测的样子）", () => {
     const parse = claude.parser();
     const call = (name: string, input: Record<string, unknown>) =>
       JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", id: "toolu_x", name, input }] }, parent_tool_use_id: null });
@@ -255,11 +256,13 @@ describe("A-2 解析工具的流式输出（实测的样本）", () => {
         call("mcp__sololog__read_note", { path: "区块链/IPFS/私有网络.md" }),
         call("mcp__sololog__read_note", { path: "" }),
         call("mcp__sololog__list_tree", {}),
+        call("mcp__sololog__read_guide", {}),
       ].flatMap(parse),
     ).toEqual([
       { type: "activity", activity: { kind: "notes", query: "IPFS 私有网络" } },
       { type: "activity", activity: { kind: "read", path: "区块链/IPFS/私有网络.md" } },
       { type: "activity", activity: { kind: "read", path: "" } },
+      { type: "activity", activity: { kind: "notes" } },
       { type: "activity", activity: { kind: "notes" } },
     ]);
   });

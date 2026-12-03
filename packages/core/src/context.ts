@@ -56,6 +56,7 @@ import {
   type VaultContext,
 } from "./vault/docs.ts";
 import { splitFile } from "./vault/frontMatterEdit.ts";
+import { readGuide } from "./vault/guide.ts";
 import { ensureInbox } from "./vault/inbox.ts";
 import { normalizeRelPath } from "./vault/paths.ts";
 import {
@@ -127,6 +128,8 @@ export interface Core {
     /** 目录树常驻内存；refresh 为真时重新扫描（K-5） */
     tree(refresh?: boolean): Promise<TreeNode[]>;
     readDoc(docPath: string): Promise<Doc>;
+    /** 知识库约定的正文（K-6，MCP 的 read_guide）；没有时是 null */
+    guide(): Promise<string | null>;
     resolveAsset(repoRelPath: string): Promise<VaultAsset>;
     saveDoc(docPath: string, body: string, version: string): Promise<{ version: string; recreated: boolean }>;
     setDocProps(docPath: string, patch: DocPropsPatch, version: string): Promise<{ version: string }>;
@@ -491,6 +494,7 @@ export async function createCore(options: CoreOptions): Promise<Core> {
     vaultRoot: requireVault,
     // 一次 AI 操作开始时定下的仓库：中途换了仓库照样读原来的（7.1 节）
     readDoc: (root, docPath) => readDoc(root, docPath),
+    guide: readGuide,
     tree: treeOf,
     // A-6：放进给的目录，不给就是收集箱（不在就建好，C-5）；和别的写入一样拿着写锁；仓库已经换了就不写
     createNote: (root, sectionPath, name, content) =>
@@ -572,6 +576,7 @@ export async function createCore(options: CoreOptions): Promise<Core> {
       status: vaultStatus,
       tree: async (refresh = false) => (await cachedTree(refresh)).nodes,
       readDoc: async (docPath) => readDoc(await requireVault(), docPath),
+      guide: async () => readGuide(await requireVault()),
       resolveAsset: async (repoRelPath) => resolveVaultAsset(await requireVault(), repoRelPath),
       saveDoc: (docPath, body, version) =>
         withVaultWrite(async (vault) => {

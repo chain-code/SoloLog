@@ -16,4 +16,5 @@ export type { Platform } from "./platform.ts";
 export type { SecretCipher } from "./settings/secrets.ts";
 export { APP_DIR_NAME, legacySettingsFile, resolveDataDir } from "./settings/dataDir.ts";
 export type { VaultAsset } from "./vault/assets.ts";
+export { GUIDE_FILE } from "./vault/guide.ts";
 export { isInsideRoot } from "./vault/paths.ts";

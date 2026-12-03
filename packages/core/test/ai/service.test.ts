@@ -7,8 +7,9 @@ import type { AiStreamEvent, AiStreamResult, AiTool } from "../../src/contract/a
 import { defaultSettings, type Settings } from "../../src/contract/settings.ts";
 import { silentLogger } from "../../src/logger.ts";
 import { createDoc, readDoc, type VaultContext } from "../../src/vault/docs.ts";
+import { GUIDE_FILE, readGuide } from "../../src/vault/guide.ts";
 import { buildTree } from "../../src/vault/tree.ts";
-import { cleanupTempDirs, fakeAiTool, makeVault, tempDir } from "../helpers.ts";
+import { cleanupTempDirs, fakeAiTool, makeVault, tempDir, writeFiles } from "../helpers.ts";
 
 /**
  * 应用内的 AI（docs/architecture.md 第 7 节）：AI 工具是假的（test/fixtures/fake-ai-cli.mjs，按参数假装是三个工具之一），
@@ -67,6 +68,7 @@ async function setup(options: { tool?: AiTool; toolPath?: string } = {}) {
     settings: () => settings,
     vaultRoot: () => fs.realpath(vault),
     readDoc: (root, docPath) => readDoc(root, docPath),
+    guide: readGuide,
     tree: (root) => buildTree(path.join(root, "docs"), { logger: silentLogger }),
     createNote: (root, section, name, content) => createDoc({ ...context, vaultRoot: root }, section ?? "收集箱", name, content),
     emit: (event) => events.push(event),
@@ -339,6 +341,25 @@ describe("整理建议（A-5，docs/architecture.md 7.3 节）", () => {
     await reply({ text: "我觉得挺好的。" });
     await expect(service.organize("chain/consensus.md")).rejects.toMatchObject({ code: "ai_error", message: "AI 没按格式回答，请重试" });
     await expect(service.organize("chain/_index.md")).rejects.toThrow("只有文章");
+  });
+
+  it("K-6 问答、AI 搜索、整理建议时从仓库现读知识库约定放进提示词，改了下一次就用上；翻译不放；没有约定时不写", async () => {
+    const { service, reply, calls, finished, vault } = await setup();
+    await reply({ match: "你帮用户整理", text: '{"title": "共识算法", "section": "chain"}' }, { text: "好的" });
+    await writeFiles(vault, { [GUIDE_FILE]: "区块链的笔记放 chain/。" });
+    await finished((await service.ask({ question: "这篇放哪？", mode: "ask" })).streamId);
+    await writeFiles(vault, { [GUIDE_FILE]: "改过：区块链的笔记放 chain/ 下的子目录。" });
+    await finished((await service.ask({ question: "", mode: "search", quote: { text: "PBFT", before: "", after: "", title: "共识算法" } })).streamId);
+    await service.organize("chain/consensus.md");
+    await finished((await service.translate("共识")).streamId);
+    await fs.rm(path.join(vault, ".harness"), { recursive: true });
+    await finished((await service.ask({ question: "再问", mode: "ask" })).streamId);
+    const prompts = (await calls()).map((call) => call.prompt);
+    expect(prompts[0]).toContain("<知识库约定>\n区块链的笔记放 chain/。\n</知识库约定>");
+    expect(prompts[1]).toContain("<知识库约定>\n改过：区块链的笔记放 chain/ 下的子目录。\n</知识库约定>");
+    expect(prompts[2]).toContain("<知识库约定>\n改过：");
+    expect(prompts[3]).not.toContain("知识库约定");
+    expect(prompts[4]).not.toContain("知识库约定");
   });
 });
 

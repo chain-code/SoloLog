@@ -121,11 +121,11 @@ test("A-2 A-3 A-6 A-10 问答：交给 AI 正在看的文章和应用自带的�
     const call = ai.calls()[0];
     expect(call?.prompt).toContain("他现在正在看的文章：《另一篇文章》，路径 示例 demo/other.md。");
     expect(call?.prompt.trimEnd().endsWith("<问题>\n另一篇文章讲了什么？\n</问题>")).toBe(true);
-    // 知识库：应用自己的程序以 Node 方式跑 MCP 服务，这个仓库、只读，数据目录和应用的一样；真的起得来，只有读的三个工具，搜得到
+    // 知识库：应用自己的程序以 Node 方式跑 MCP 服务，这个仓库、只读，数据目录和应用的一样；真的起得来，只有读的四个工具（含 K-6 的 read_guide），搜得到
     expect(call?.mcp?.args).toContain("--read-only");
     expect(call?.mcp?.env).toEqual({ ELECTRON_RUN_AS_NODE: "1", SOLOLOG_DATA_DIR: dataDir });
     expect(call?.mcpResult?.error).toBeUndefined();
-    expect(call?.mcpResult?.tools?.sort()).toEqual(["list_tree", "read_note", "search_notes"]);
+    expect(call?.mcpResult?.tools?.sort()).toEqual(["list_tree", "read_guide", "read_note", "search_notes"]);
     expect(call?.mcpResult?.text).toContain("示例 demo/other.md");
     // 点文章链接：中间打开那篇
     await turn.locator(".markdown a", { hasText: "长文章" }).click();

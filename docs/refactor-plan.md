@@ -90,6 +90,13 @@
     4. 设置、命令面板放到工具栏上，去掉「更多」菜单。
     5. 除了 Marko 的正文，整体换成 macOS 风格；还是只有浅色一套。
     6. 另外你点头的：没有任务时不显示「空闲」；成功的消息 4 秒后收起；左右边栏能拖宽窄；macOS 应用菜单加「设置… ⌘,」；macOS 的左边栏用系统毛玻璃；博客的站内地址（`/docs/…/`）点了不打开文章（文章里一处都没有）。
+18. **知识库约定（2026-12-03，K-6）**：应用内的 AI 和外部 AI 工具都要有一套「这个知识库怎么组织」的约定。
+    1. 放在内容仓库里，跟着上传在几台电脑间同步；不能影响 Hugo。
+    2. 结构和 GoldenMatrix、SoloLog 自己的仓库一样：根目录 `CLAUDE.md`、`AGENTS.md` 是入口，正文在 `.harness/agent-protocol/working-agreement.md`；Claude Code、Codex、DeepSeek Harness 都认。
+    3. 不在设置里加「AI 说明」：要改约定就让 AI 工具在仓库里直接改。
+    4. 外部工具经 MCP 也要遵守：加只读工具 `read_guide`（Claude Code 只收 MCP 服务说明的前 2048 字，整份约定放不进说明）。
+    5. 维护应用内 AI 的技能也做：`.harness/ai-assistant/`，工具升级后用脚本核对开关。
+    6. 先由我按真实仓库的现状写好第一版约定：知识库是做什么的、目录分层、文章写法。
 
 ## 3 默认做法（已确认）
 
@@ -288,6 +295,7 @@ M5 排在 M6 前面：它工作量小，做完你就能用现有的 AI 工具（
 | 18 | 拖左右边栏的边改宽窄（U-1），和拖窗口、双击标题栏放大互不干扰 | 试一下 | 告诉我哪一处拖不动 |
 | 19 | 正文的链接（R-5）：单击、⌘+单击打开，⌥+单击显示源码；Control+单击出右键菜单、不打开 | 试一下 | 告诉我哪一种不对 |
 | 20 | 问答时 AI 查得了知识库（A-2）：三个工具都能拉起应用自带的 MCP 服务（应用的程序以 Node 方式跑，architecture.md 7.1 节） | 用常用的那个工具在 AI 助手里问一句和自己笔记有关的，看最下面那行出现「正在查知识库：…」，回答里有指向笔记的链接，点了能打开 | 告诉我用的哪个工具、那行状态和回答是什么样；应用的日志在数据目录的 `logs/` 里 |
+| 21 | 知识库约定不进站点（K-6、X-2）：根目录的 `CLAUDE.md`、`AGENTS.md`（`draft: true`）没有页面，`.harness/` 下的也没有；菜单、搜索数据里都没有 | 构建后在部署仓库里找 `claude`、`agents`、`harness`、`working-agreement` | 告诉我出现在哪；入口文件改用 front matter 的 `build: { render: never, list: never }`，或在 Hugo 配置里加 `ignoreFiles` |
 
 ## 7 旧代码的去向
 
@@ -370,3 +378,4 @@ M5 排在 M6 前面：它工作量小，做完你就能用现有的 AI 工具（
 | macOS 风格改版 | 完成（2026-12-01），按第 2 节第 17 条。先出界面稿（`.local/diagrams/sololog-ui-mac/`，不进 git），六个待定项都按推荐，先改文档再改代码。做了：目录树分层缩进、参考线、图标（L-1）；正文的链接单击打开，停在上面出小窗，能改文字和地址（R-5）；成对的 columns 短代码排成几列（R-11），「开源项目收藏」和博客一样是三列；命令面板、设置放到工具栏上（U-2）；整套外观换成 macOS 风格，左右边栏能拖宽窄（U-1）；消息浮在正文上方、成功的 4 秒后收起（U-3）；macOS 应用菜单有「设置… ⌘,」。不用改 Marko，用到的内部和建议写在 architecture.md 11.4 节。写端到端测试时发现并改好的：地址里有反斜杠时写回的链接会坏；光标在短代码那一行的引号旁边按 Delete 多删一个字；小窗拿掉时 ElPopover 把焦点还给了别处，改完链接不能接着打字；大纲变了补发的滚动事件把小窗收起；文章开头就是链接时，刚打开单击不打开。验证（都是 Windows）：check、单元测试（478 过、2 跳过）、端到端（86 个都过）；用真实仓库的副本和测试仓库逐个界面截图，和稿子对过。没验的：Mac 上的（第 6 节第 16～19 条）。没提交，没打安装包 |
 | 发布 1.0.0 | 2026-12-01：README 补了能做什么、怎么和 Hugo 搭配、第一次用；加 LICENSE（MIT）；照 Marko 加发版流程（`.github/workflows/release.yml`，`.harness/release/`，architecture.md 11.3 节），Windows、macOS 两个平台，没有 Linux 和自动更新；macOS 改成 ad-hoc 签名、关掉 hardened runtime；打包脚本带 `--publish never`。版本号 0.2.0 → 1.0.0（根目录、app、mcp）。D-1 的 macOS 最低版本从 11 改成 13（Electron 45 的要求）。删掉本地旧版的 `src-tauri/` 构建产物和 `.gitignore` 里那一行 |
 | CI 修绿 | 2026-12-01：CI 从建起就没通过过，四处都是测试在 GitHub 机器上的问题，不是功能的：Windows 上的上传测试先按系统的 `autocrlf=true` clone、再改成不转换，文件全算改过，合并时冲突（clone 时就带 `-c core.autocrlf=false`）；MCP 的测试要 Electron 本体，CI 设的 `ELECTRON_SKIP_BINARY_DOWNLOAD` 本来就不起作用，本体一直没下载（CI 里跑一次 `install.js`）；macOS 上一个测试写死了 Windows 的 hugo 路径（按本机的路径写法），一个比较了没解析链接的 `/var` 和解析过的 `/private/var`（分开比） |
+| 知识库约定 | 完成（2026-12-03），按第 2 节第 18 条（K-6）。内容仓库里加了 `CLAUDE.md`、`AGENTS.md`（`draft: true`）和正文 `.harness/agent-protocol/working-agreement.md`，第一版按真实仓库的现状写：知识库是做什么的、十个领域目录和下面的主题、文章写法、私有、AI 改仓库的规矩；dev-vault 和真实仓库各放了一份（真实仓库里只新增这三个文件，没提交）。应用内的问答、问 AI、AI 搜索、整理建议把正文放进提示词；MCP 加了只读工具 `read_guide`，服务的说明要求先读约定。维护侧加了 `.harness/ai-assistant/`（技能和不花额度的核对脚本），2026-12-03 三家核对都通过（architecture.md 7.1 节）。验证（Windows）：check、单元测试（491 过、2 跳过）、端到端（全过）。没验的：Mac 上 Hugo 不发布这几个文件（第 6 节第 21 条）；真的用 AI 问一句，看它按约定回答（要花额度） |

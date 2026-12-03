@@ -45,19 +45,19 @@ describe("M-1 标准输入输出（docs/architecture.md 第 8 节）", () => {
     expect(result.status, result.stderr).toBe(0);
   }, 60_000);
 
-  it("M-1 源码用 Node 跑：登记、调用工具；--read-only 只有读的三个", async () => {
+  it("M-1 源码用 Node 跑：登记、调用工具；--read-only 只有读的四个", async () => {
     const vault = await makeVault(FILES);
     const full = await listAndSearch(process.execPath, [mainSource, "--vault", vault], await environment());
-    expect(full.tools).toEqual(["create_note", "list_tree", "read_note", "search_notes", "update_note"]);
+    expect(full.tools).toEqual(["create_note", "list_tree", "read_guide", "read_note", "search_notes", "update_note"]);
     expect(full.text).toContain("路径：a/b.md");
     const readOnly = await listAndSearch(process.execPath, [mainSource, "--vault", vault, "--read-only"], await environment());
-    expect(readOnly.tools).toEqual(["list_tree", "read_note", "search_notes"]);
+    expect(readOnly.tools).toEqual(["list_tree", "read_guide", "read_note", "search_notes"]);
   }, 60_000);
 
   it("M-1 打出来的单文件用应用的 Electron 以 Node 方式跑（安装包里就是这样跑的）", async () => {
     const vault = await makeVault(FILES);
     const result = await listAndSearch(electronBinary, [bundle, "--vault", vault], await environment({ ELECTRON_RUN_AS_NODE: "1" }));
-    expect(result.tools).toHaveLength(5);
+    expect(result.tools).toHaveLength(6);
     expect(result.text).toContain("路径：a/b.md");
   }, 60_000);
 

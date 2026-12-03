@@ -1,5 +1,5 @@
 import type { McpServer } from "@modelcontextprotocol/server";
-import { type Core, type Doc, type DocPropsPatch, errorMessage, isAppError, type SearchHit, type TreeNode } from "@sololog/core";
+import { type Core, type Doc, type DocPropsPatch, errorMessage, GUIDE_FILE, isAppError, type SearchHit, type TreeNode } from "@sololog/core";
 import { z } from "zod";
 
 /** 工具的返回：给模型看的文本；isError 为真时是失败的原因和下一步（docs/architecture.md 4.4 节） */
@@ -227,7 +227,7 @@ function isSectionPath(docPath: string): boolean {
 const READ_ONLY = { readOnlyHint: true, openWorldHint: false } as const;
 
 /**
- * 登记 MCP 的工具（M-2、M-3，docs/architecture.md 4.4 节）。readOnly 时只登记读的三个（M-4）。
+ * 登记 MCP 的工具（M-2、M-3，docs/architecture.md 4.4 节）。readOnly 时只登记读的四个（M-4）。
  * 没有删除、移动、重命名；不能写首页、目录页；目标目录必须是目录树里已有的目录。
  */
 export function registerTools(server: McpServer, core: Core, options: { readOnly: boolean }): void {
@@ -306,6 +306,23 @@ export function registerTools(server: McpServer, core: Core, options: { readOnly
       }
       const capped = capLines(lines, (rest) => `（还有 ${rest} 行没列出：用 dir 参数列某个目录下的）`);
       return text([...header, ...(lines.length > 0 ? capped : ["（空的）"])].join("\n"));
+    }),
+  );
+
+  server.registerTool(
+    "read_guide",
+    {
+      title: "读知识库约定",
+      description: "读这个知识库的约定（用户写的）：知识库是做什么的、目录怎么分层、文章怎么写。新建、修改文章前先读，按约定做。",
+      inputSchema: z.object({}),
+      annotations: READ_ONLY,
+    },
+    guarded(async () => {
+      const guide = await core.vault.guide();
+      if (!guide) {
+        return text(`这个知识库还没有写约定（内容仓库里没有 ${GUIDE_FILE}）。按目录树里已有的目录和文章的样子来。`);
+      }
+      return text(guide.length > MAX_OUTPUT_CHARS ? `${guide.slice(0, MAX_OUTPUT_CHARS)}\n\n（约定太长，只给了前 ${MAX_OUTPUT_CHARS} 字）` : guide);
     }),
   );
 
