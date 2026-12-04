@@ -380,7 +380,7 @@ front matter 里应用会写的字段：
 - 收集箱：`docs/<收集箱>/`，目录页 `draft: true`（C-5）。
 - 图片：应用不往仓库里写新图片（E-10 传图床）；以前存的图片在移动文章时跟着走（L-9）。
 - 知识库约定（K-6）：结构同本仓库（11.1 节），根目录 `CLAUDE.md`（`@` 引用正文）、`AGENTS.md`（让工具先读正文），正文 `.harness/agent-protocol/working-agreement.md`，技能放 `.harness/<名字>/SKILL.md`。Claude Code 读 `CLAUDE.md`、展开 `@` 引用；Codex 读 `AGENTS.md`；DeepSeek Harness 两个都读（内容一样的只算一份，不展开 `@`），都是从项目根目录（有 `.git` 的那层）往下找。
-  - 不进站点：仓库根目录就是 Hugo 的 `contentDir`，没有 front matter 的 `.md` 会被当成页面（`/claude/`、`/agents/`），所以两个入口文件写 `draft: true`（构建命令不许带 `-D`，C-4）；`.harness/` 以 `.` 开头，Hugo 不读〔待验证：Mac〕。应用的目录树、索引、文件监听只管首页和 `docs/`（3.4、3.5 节），看不到它们；上传是 `git add -- .`（5.3 节），会一起提交。
+  - 不进站点：仓库根目录就是 Hugo 的 `contentDir`，没有 front matter 的 `.md` 会被当成页面（`/claude/`、`/agents/`），所以两个入口文件写 `draft: true`（构建命令不许带 `-D`，C-4）；`.harness/` 以 `.` 开头，Hugo 不读。2026-12-03 实测（Hugo 0.171.0、最新的 Book 主题、已推送的内容仓库）：`hugo list all` 里没有 `.harness/` 下的文件，两个入口文件是草稿；构建出来的站点（页面、菜单、搜索数据）里都没有它们，也没有 `.harness/` 里的脚本。应用的目录树、索引、文件监听只管首页和 `docs/`（3.4、3.5 节），看不到它们；上传是 `git add -- .`（5.3 节），会一起提交。
   - 应用只读正文（`vault/guide.ts`）：固定路径，不接受外面给的路径；真实位置不在仓库里（`.harness` 是指到外面的链接）、文件不存在时当作没有约定。不缓存，每次用时现读：AI 工具在仓库里改了约定，下一次提问就用上。
 
 ### 2.3 应用数据目录
