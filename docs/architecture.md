@@ -207,7 +207,7 @@ packages/core/src/
 │   │                       把它的流式输出翻成统一的事件（AiToolEvent，在 contract/ai.ts：文字、正在做什么、用量、结束、出错）（7.1 节）；
 │   │                       notes.ts：三家共用的，问答时接的知识库（MCP 服务的名字、放行的只读工具、调用时界面那行写什么，A-2）
 │   ├── cite.ts             回答里的引用：去掉以前的引用标记的文字（追问用）、指向文章的链接按存成的文章的位置改写（A-3、A-6，7.2 节）
-│   ├── conversations.ts    对话记录、存为文章的 Markdown（A-6、A-11，7.4 节）
+│   ├── conversations.ts    对话记录、存为文章和复制回答的 Markdown（A-6、A-11、A-12，7.4 节）
 │   ├── service.ts          AiService：问答、问 AI、AI 搜索、翻译、整理建议、测试工具、退出时收尾（7.1～7.3 节）
 │   └── prompts.ts          各流程的提示词（写成常量：core 也由 Node 直接运行）
 └── util/                   原子写（atomically 的封装）、哈希、换行符、内容仓库的跨进程写锁（vaultLock.ts，3.3 节）
@@ -254,7 +254,7 @@ packages/app/
         │   ├── editor/         编辑：冲突窗口、属性、私有（E-*）
         │   ├── search/         全文搜索（S-1）
         │   ├── jobs/           任务面板、状态、未上传的改动、私有检查的结果（J-*、P-*）
-        │   ├── assistant/      AI 助手、引用、划词菜单（浮出的菜单、问 AI 和翻译的小窗）、整理建议、存为文章（A-*）
+        │   ├── assistant/      AI 助手、引用、划词菜单（浮出的菜单、问 AI 和翻译的小窗）、整理建议、存为文章、复制问题和回答（A-*）
         │   └── settings/       设置窗口各页：内容仓库、写作、图床、AI、MCP 服务（C-*、A-1）
         ├── components/         多个功能共用、Element Plus 里没有的：差异视图（diff2html、jsdiff 的封装；textPatch 生成两段文字的补丁，
         │                       中文的名字原样写进补丁）、日志视图
@@ -603,6 +603,7 @@ front matter 里应用会写的字段：
 | `ai.organize` | `{ docPath }` → 标题、目录两项建议 | A-5 |
 | `ai.conversations`、`ai.conversation`、`ai.deleteConversation` | → 列表 / `{ id }` → 一个对话 / `{ id }` | A-11 |
 | `ai.saveAsDoc` | `{ conversationId, turnId?, title, section? }` → 路径（不给目录就放进收集箱） | A-6 |
+| `ai.answerMarkdown` | `{ conversationId, turnId }` → 这一轮回答的 Markdown（复制用，写法见 7.4 节） | A-12 |
 
 ### 4.3 事件
 
@@ -820,6 +821,7 @@ front matter 里应用会写的字段：
 - `version` 不是 2 的文件（以前调接口时存的格式）跳过，记一条日志，不在列表里显示。
 - 删除对话就是删文件。列表在内存里缓存，改动时更新。
 - 存为文章（A-6）：把整个对话或其中一轮转成 Markdown（问题作二级标题，回答原文），按 C-2 的模板经 `vault/docs.ts` 新建，私有（`draft: true`）。回答里指向文章的链接按新文章所在的目录改写（`cite.ts` 的 `rebaseNoteLinks`）：只改代码以外的行内链接，地址是相对路径、以 `.md` 结尾（`#` 后面的小节留着）、解码后不跑出 `docs/` 的；改写后每段里的 `#`、`%`、`?`、空白、括号、尖括号都编码，不用尖括号包（下面一条把代码以外的 `<` 写成 `&lt;`，所以先改链接再转义）。以前的对话照旧把引用标记写成 `[1]`，每轮后面列出处（指向文章的相对链接加小节名，编码同上）、网上的出处。回答里会自己去请求地址的东西都转成文字（X-6）：代码以外的 `<` 一律写成 `&lt;`（HTML 标签——img、svg、video、带 style 的——都只当文字显示），`![` 的感叹号转义成 `\!`（显示成「!」加链接，看到的文字不变；前面已经是奇数个反斜杠的不再转义）。代码块按 markdown-it 解析出的位置认（和阅读视图一样认 HTML），行内代码按 CommonMark 的规则配对反引号，里面的原样。不然存进仓库以后，阅读视图（认 HTML、外链图片照样加载）会去请求模型给的地址。默认标题取问题，空白合成一个空格，截到 60 字。
+- 复制回答（A-12，`ai.answerMarkdown`）：和存为文章里那一轮的回答部分是同一个函数（`conversations.ts` 的 `answerMarkdown`），引用标记、出处、X-6 的转义都一样；没有小标题，链接按 `docs/` 改写（目录给空串），地址还是相对 `docs/` 的路径，只是编码成上面那种写法（不改写的话，尖括号包着的地址会被转义的 `<` 弄断）。贴进 SoloLog、Typora 这类认 Markdown 的地方，看到的和 AI 助手里一样，也不会去请求模型给的地址。界面拿到后用 VueUse 的 `useClipboard` 写进剪贴板，只放文字。问题（连同引用的那段）由界面拼，代码块取它的文字，这两样不经过主进程。
 
 ---
 
@@ -961,6 +963,7 @@ front matter 里应用会写的字段：
 | A-6、A-11 存为文章、对话记录 | `ai/conversations.ts`、`ai/service.ts`、`vault/docs.ts`、`vault/inbox.ts` | — | `features/assistant` |
 | A-7 改动要确认 | — | — | `features/assistant`（整理建议的勾选窗口） |
 | A-10 用量 | `ai/runners/*` | — | `features/assistant` |
+| A-12 复制问题和回答 | `ai/conversations.ts`（`answerMarkdown`）、`ai/service.ts` | `router.ts`（`ai.answerMarkdown`） | `features/assistant`（`AssistantPanel.vue` 问题、`AnswerView.vue` 回答和代码块） |
 | M-1～M-5 MCP | `context.ts`（mode: 'mcp'）、`vault/*`、`index/*`；mcp 的 `main.ts`、`server.ts`、`tools.ts` | `router.ts`（`settings.mcpCommand`）、`mcpCommand.ts` | `features/settings`（MCP 服务页） |
 
 ### 设置（C）、界面（U）、桌面（D）、通用（X）
@@ -1099,11 +1102,11 @@ SoloLog/
 | 层 | 工具 | 测什么 | 怎么隔离 |
 |---|---|---|---|
 | core 单元 | Vitest | 路径规则（含改写的 5 个旧测试）、文件名整理、front matter（样本，加真实仓库副本的往返）、目录树的标题和排序、保存与冲突、目录操作、watcher 的合并和自己写入的识别、切词与搜索、片段、任务运行器（取消、互斥、日志上限）、上传（临时 git 仓库加本地裸仓库当远端，含冲突）、发布与私有检查（假 hugo）、设置的导入、图床（文件名、网址、不覆盖已有的对象、从 PicGo 的配置取值） | 临时目录；假的 SecretStore、Trash；假 hugo 是一个 Node 脚本（写文件、按参数输出 CSV）；图床用假的 OSS 客户端（照 `ali-oss` 的接口），另用真的 `ali-oss` 连本机的假服务核对发出去的内容里没有密钥（X-5） |
-| AI 流程 | Vitest | 三个工具的参数拼装（含接只读的 MCP 服务）、各自流式输出的解析（按实测时录下的样本，含查知识库、读文章）、停止（结束进程树）、出错（找不到命令、退出码不是 0、没登录的输出、超时）、提示词（正在看的文章、多轮）、存为文章时链接的改写、对话记录（以前的格式照旧读）、整理建议的 JSON 解析 | 假的 AI 工具：一个 Node 脚本按参数假装是 claude、codex 或 dsh，按脚本吐对应格式的事件（`test/fixtures/fake-ai-cli.mjs`，和假 hugo 一样的做法）；测试把工具的路径指到它；不调真工具 |
+| AI 流程 | Vitest | 三个工具的参数拼装（含接只读的 MCP 服务）、各自流式输出的解析（按实测时录下的样本，含查知识库、读文章）、停止（结束进程树）、出错（找不到命令、退出码不是 0、没登录的输出、超时）、提示词（正在看的文章、多轮）、存为文章时链接的改写、复制回答的 Markdown、对话记录（以前的格式照旧读）、整理建议的 JSON 解析 | 假的 AI 工具：一个 Node 脚本按参数假装是 claude、codex 或 dsh，按脚本吐对应格式的事件（`test/fixtures/fake-ai-cli.mjs`，和假 hugo 一样的做法）；测试把工具的路径指到它；不调真工具 |
 | mcp | Vitest | 六个工具的参数和结果、版本号冲突、只读模式、不能写首页和目录页、目标目录不存在；用标准输入输出真的起一个进程（源码）登记、调用、关掉标准输入后退出；打出来的单文件用应用的 Electron 以 Node 方式跑得起来 | 进程内的用 SDK 的 `InMemoryTransport.createLinkedPair()` 连服务端和客户端；core 用临时目录 |
 | 主进程 | Vitest | 路由：参数校验、报错的中文和错误码、外链的协议、系统菜单里点的命令推给界面；发送方校验；协议的路径检查 | 路由用 tRPC 的 `createCaller` 直接调，core 用临时目录，平台能力用假的 |
 | 界面 | Vitest | 目录树的规则（过滤时上层目录匹配、默认展开、特殊目录）、命令的可用条件、地址换算、自动保存的状态（停手、换文章前先存、失败、冲突）、划词菜单什么时候浮出、链接指到哪和在原文里的范围、AI 回答里的链接（打开哪篇、交给系统浏览器）、分列的装饰、边栏的宽窄、成功的消息自动收起 | 只测纯逻辑；Element Plus 组件本身不测 |
-| 端到端 | Playwright（Electron） | 冒烟：用示例仓库启动，浏览、设置、边读边改（自动保存）、链接（单击打开、小窗里改）、分列、边栏拖宽窄、新建、搜索、粘贴图片；AI 助手（问答时交给工具的知识库真的起得来：假工具照应用给的命令拉起 MCP 服务，只有读的三个工具、搜得到）、划词菜单（问 AI、AI 搜索、翻译、复制）、整理建议 | 示例仓库由 `e2e/launch.ts` 在临时目录里生成（目录名带中文和空格）；数据目录用临时目录；AI 工具指到假脚本（环境变量 `SOLOLOG_AI_TOOL_PATH`），图床指到测试里起的假 OSS 服务（`SOLOLOG_OSS_ENDPOINT`），PicGo 的配置指到测试自己的文件（`SOLOLOG_PICGO_CONFIG`），这几个只有没打包时认；不给时都指到不存在的地方，不会碰到真的 |
+| 端到端 | Playwright（Electron） | 冒烟：用示例仓库启动，浏览、设置、边读边改（自动保存）、链接（单击打开、小窗里改）、分列、边栏拖宽窄、新建、搜索、粘贴图片；AI 助手（问答时交给工具的知识库真的起得来：假工具照应用给的命令拉起 MCP 服务，只有读的三个工具、搜得到；复制问题、回答、代码块）、划词菜单（问 AI、AI 搜索、翻译、复制）、整理建议 | 示例仓库由 `e2e/launch.ts` 在临时目录里生成（目录名带中文和空格）；数据目录用临时目录；AI 工具指到假脚本（环境变量 `SOLOLOG_AI_TOOL_PATH`），图床指到测试里起的假 OSS 服务（`SOLOLOG_OSS_ENDPOINT`），PicGo 的配置指到测试自己的文件（`SOLOLOG_PICGO_CONFIG`），这几个只有没打包时认；不给时都指到不存在的地方，不会碰到真的 |
 | 人工 | — | 每个里程碑按 features.md 的要点逐条核对；发布和 macOS 相关的在 Mac 上 | 开发副本 |
 
 ### 12.2 约定

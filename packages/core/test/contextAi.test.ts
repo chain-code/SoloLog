@@ -109,6 +109,9 @@ describe("AI 的装配（A-1～A-11）", () => {
       expect(raw).not.toMatch(/^date:/m);
       expect(raw).toContain("## goroutine 怎么调度");
       expect(raw).toContain("[Go 并发](../go/goroutine.md#调度)");
+      // A-12 复制回答：这一轮回答的 Markdown，链接还是相对 docs/；没有这一轮时报 not_found
+      expect(await core.ai.answerMarkdown({ conversationId, turnId: turn.id })).toBe("答：调度器负责，见 [Go 并发](go/goroutine.md#调度)。");
+      await expect(core.ai.answerMarkdown({ conversationId, turnId: "没有这一轮" })).rejects.toMatchObject({ code: "not_found" });
       expect(JSON.stringify(await core.vault.tree(true))).toContain("收集箱/调度笔记.md");
       // 整段对话存进指定的目录；目录不能跑到 docs 外面
       expect((await core.ai.saveAsDoc({ conversationId, title: "放在 Go 里", section: "go" })).path).toBe("go/放在-Go-里.md");

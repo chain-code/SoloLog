@@ -158,7 +158,7 @@ describe("命令（docs/architecture.md 4.1、4.2 节）", () => {
     expect((await failure(api.image.test({ config: { ...imageHost, accessKeySecret: "x" } } as unknown as { config: typeof imageHost }))).code).toBe("BAD_REQUEST");
   });
 
-  it("A-1、A-2、A-4 AI 的命令：参数不对报 bad_request；选的工具跟着设置走，以前的模型这类项不认", async () => {
+  it("A-1、A-2、A-4、A-12 AI 的命令：参数不对报 bad_request；选的工具跟着设置走，以前的模型这类项不认", async () => {
     const api = await caller();
     expect(await api.ai.status()).toEqual({
       tool: "claude",
@@ -180,6 +180,7 @@ describe("命令（docs/architecture.md 4.1、4.2 节）", () => {
     });
     expect(await api.ai.test({ tool: "codex" })).toEqual({ ok: false, message: expect.stringContaining("没找到 Codex 的命令 codex") });
     expect((await failure(api.ai.conversation({ id: "x".repeat(41) }))).code).toBe("BAD_REQUEST");
+    expect((await failure(api.ai.answerMarkdown({ conversationId: "c", turnId: "x".repeat(41) }))).code).toBe("BAD_REQUEST");
     // 目录由 core 检查（不能跑到 docs 外面）
     expect(describeError(await failure(api.ai.saveAsDoc({ conversationId: "c", title: "t", section: "../外面" })))).toMatchObject({
       appCode: "bad_request",

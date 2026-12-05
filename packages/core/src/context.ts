@@ -204,6 +204,8 @@ export interface Core {
     deleteConversation(id: string): Promise<void>;
     /** 存为文章（A-6）：不给目录就放进收集箱 */
     saveAsDoc(input: { conversationId: string; turnId?: string; title: string; section?: string }): Promise<{ path: string }>;
+    /** 复制回答（A-12）：这一轮回答的 Markdown */
+    answerMarkdown(input: { conversationId: string; turnId: string }): Promise<string>;
   };
   /** 取消运行中的任务、停掉文件监听、写索引的缓存（退出时） */
   close(): Promise<void>;
@@ -668,6 +670,7 @@ export async function createCore(options: CoreOptions): Promise<Core> {
           title: input.title,
           section: input.section === undefined ? null : normalizeRelPath(input.section, { allowEmpty: true }),
         }),
+      answerMarkdown: (input) => ai.answerMarkdown(input),
     },
     async close() {
       // 停掉进行中的 AI 生成（等它们存好已经生成的部分）、取消任务（可能要等写 .git/index 的步骤跑完）、

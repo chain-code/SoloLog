@@ -22,7 +22,7 @@ import type { Logger } from "../logger.ts";
 import { vaultId } from "../settings/state.ts";
 import type { NewDocContent } from "../vault/docs.ts";
 import { answerText } from "./cite.ts";
-import { type ConversationFile, conversationMarkdown, conversationView, ConversationStore, newId, titleOf } from "./conversations.ts";
+import { answerMarkdown, type ConversationFile, conversationMarkdown, conversationView, ConversationStore, newId, titleOf } from "./conversations.ts";
 import { askPrompt, organizePrompt, type PromptDoc, type PromptQuote, TEST_PROMPT, translatePrompt } from "./prompts.ts";
 import { findTools, type McpServer, runTool, type ToolRunResult, toolNotFound } from "./tools.ts";
 
@@ -443,6 +443,16 @@ export class AiService {
     const body = `\n${conversationMarkdown(conversation, { ...(input.turnId ? { turnId: input.turnId } : {}), sectionPath })}\n`;
     const created = await this.#deps.createNote(root, input.section, title, { title, body, private: true });
     return { path: created.path };
+  }
+
+  /** 复制回答（A-12）：这一轮回答的 Markdown，写法同存为文章；指向文章的链接还是相对 docs/ 的 */
+  async answerMarkdown(input: { conversationId: string; turnId: string }): Promise<string> {
+    const conversation = await this.#conversation(await this.#deps.vaultRoot(), input.conversationId);
+    const turn = conversation.turns.find((item) => item.id === input.turnId);
+    if (!turn) {
+      throw new AppError("not_found", "找不到这一轮对话");
+    }
+    return answerMarkdown(turn, "");
   }
 
   // ---- 整理建议（A-5） ----

@@ -36,8 +36,8 @@ async function openAssistant(window: Page) {
 
 async function ask(window: Page, question: string) {
   const panel = await openAssistant(window);
-  await panel.getByLabel("问题").fill(question);
-  await panel.getByLabel("问题").press("Enter");
+  await panel.getByLabel("问题", { exact: true }).fill(question);
+  await panel.getByLabel("问题", { exact: true }).press("Enter");
   return panel;
 }
 
@@ -157,8 +157,8 @@ test("A-2 回答出来之前显示「思考中」；停止：已经生成的部�
     await panel.getByRole("button", { name: "停止" }).click();
     await expect(panel.locator(".stopped")).toContainText("已停止");
     ai.script({ error: "Not logged in · Please run /login" });
-    await panel.getByLabel("问题").fill("再问");
-    await panel.getByLabel("问题").press("Enter");
+    await panel.getByLabel("问题", { exact: true }).fill("再问");
+    await panel.getByLabel("问题", { exact: true }).press("Enter");
     await expect(panel.locator(".failed")).toContainText("Claude Code 出错：Not logged in · Please run /login");
     await expect(panel.locator(".failed").getByRole("button", { name: "打开设置" })).toBeVisible();
     ai.script({ text: "重试成功。" });
@@ -363,8 +363,8 @@ test("A-4 问 AI：菜单变成选区下方的小窗，问题必填、Enter 发�
     expect(ai.calls()[0]?.web).toBe(true);
     // 能接着追问：回答完了才发得出去（正在回答时按 Enter 不发）
     await expect(turn.locator(".answer")).toBeVisible();
-    await panel.getByLabel("问题").fill("再说说");
-    await panel.getByLabel("问题").press("Enter");
+    await panel.getByLabel("问题", { exact: true }).fill("再说说");
+    await panel.getByLabel("问题", { exact: true }).press("Enter");
     await expect(panel.locator(".turn")).toHaveCount(2);
     await expect.poll(() => ai.calls().length).toBe(2);
     expect(ai.calls()[1]?.prompt).toContain("（关于选中的这段：这是另一篇。）");
@@ -449,8 +449,8 @@ test("A-4 没找到 AI 工具时，三个 AI 项灰着，鼠标移上去说原�
     await expect(bubble(window)).toBeHidden();
     const panel = await openAssistant(window);
     await expect(panel.locator(".tool-name")).toHaveText("用 Claude Code 回答（没找到命令）");
-    await panel.getByLabel("问题").fill("在吗");
-    await panel.getByLabel("问题").press("Enter");
+    await panel.getByLabel("问题", { exact: true }).fill("在吗");
+    await panel.getByLabel("问题", { exact: true }).press("Enter");
     await expect(panel.locator(".failed")).toContainText("没找到 Claude Code 的命令 claude");
     expect(errors).toEqual([]);
   } finally {
@@ -525,6 +525,103 @@ test("X-6 回答里的外链图片不显示（不然模型给的地址能把问�
     await expect(answer).toContainText("再看");
     await expect(answer.locator("img")).toHaveCount(0);
     await expect(answer.getByRole("link", { name: "示意" })).toHaveAttribute("href", leak);
+    expect(errors).toEqual([]);
+  } finally {
+    await app.close();
+  }
+});
+
+test("A-12 复制问题和回答：问题的复制按钮鼠标移上去才出现、在气泡左边，问题能选中；回答页脚的「复制」是 Markdown 原文（图片写成链接、HTML 当文字，文章链接相对 docs/）；代码块右上角单独复制；点了显示「已复制」，不经过 AI", async () => {
+  const { app, window, ai, errors } = await start();
+  try {
+    const leak = "http://127.0.0.1:9/leak?q=secret";
+    ai.script({ text: ["读多写少用 `RWMutex`：", "", "- 见 [另一篇文章](<示例 demo/other.md>)", `- ![图](${leak}) 和 <b>粗</b>`, "", "```go", "ch <- 1", "```"].join("\n") });
+    const panel = await ask(window, "怎么选锁");
+    const turn = panel.locator(".turn").last();
+    // 答完才有页脚：「复制」挨着「存为文章」
+    await expect(turn.locator(".meta").getByRole("button")).toHaveText(["复制", "存为文章"]);
+    const calls = ai.calls().length;
+
+    // 问题：平时看不见复制按钮，鼠标移到问题上才出现，在气泡左边；问题能选中
+    const copyQuestion = turn.getByRole("button", { name: "复制问题" });
+    await expect(copyQuestion).toHaveCSS("opacity", "0");
+    await turn.locator(".question").hover();
+    await expect(copyQuestion).toHaveCSS("opacity", "1");
+    const bubbleBox = await turn.locator(".question").boundingBox();
+    const questionButtonBox = await copyQuestion.boundingBox();
+    expect(questionButtonBox && bubbleBox && questionButtonBox.x + questionButtonBox.width <= bubbleBox.x).toBe(true);
+    await expect(turn.locator(".question")).toHaveCSS("user-select", "text");
+    await copyQuestion.click();
+    await expect(turn.getByRole("button", { name: "已复制" })).toBeVisible();
+    await expect.poll(() => clipboardText(app)).toBe("怎么选锁");
+
+    // 回答：Markdown 原文；图片写成链接、HTML 当文字（X-6），指向文章的链接相对 docs/（编码掉空格）
+    await turn.locator(".meta").getByRole("button", { name: "复制", exact: true }).click();
+    await expect(turn.locator(".meta").getByRole("button", { name: "已复制" })).toBeVisible();
+    await expect
+      .poll(() => clipboardText(app))
+      .toBe(["读多写少用 `RWMutex`：", "", "- 见 [另一篇文章](示例%20demo/other.md)", `- \\![图](${leak}) 和 &lt;b>粗&lt;/b>`, "", "```go", "ch <- 1", "```"].join("\n"));
+    // 1.5 秒后变回「复制」
+    await expect(turn.locator(".meta").getByRole("button", { name: "复制", exact: true })).toBeVisible();
+
+    // 代码块：鼠标移上去，右上角出现复制按钮，只复制代码
+    const copyCode = turn.locator(".code-copy");
+    await expect(copyCode).toHaveCount(0);
+    await turn.locator(".markdown pre").hover();
+    await expect(copyCode).toHaveAttribute("aria-label", "复制代码");
+    const preBox = await turn.locator(".markdown pre").boundingBox();
+    const codeButtonBox = await copyCode.boundingBox();
+    if (!preBox || !codeButtonBox) {
+      throw new Error("没量到代码块或按钮的位置");
+    }
+    expect(codeButtonBox.y - preBox.y).toBeGreaterThanOrEqual(0);
+    expect(codeButtonBox.y - preBox.y).toBeLessThan(10);
+    const rightGap = preBox.x + preBox.width - (codeButtonBox.x + codeButtonBox.width);
+    expect(rightGap).toBeGreaterThanOrEqual(0);
+    expect(rightGap).toBeLessThan(10);
+    await copyCode.click();
+    await expect(copyCode).toHaveAttribute("aria-label", "已复制");
+    await expect.poll(() => clipboardText(app)).toBe("ch <- 1");
+    // 移开就收起
+    await turn.locator(".question").hover();
+    await expect(copyCode).toHaveCount(0);
+    expect(ai.calls().length).toBe(calls);
+    expect(errors).toEqual([]);
+  } finally {
+    await app.close();
+  }
+});
+
+test("A-12 复制划词的问题：「问 AI」连同引用的那段（写成引用块）一起复制，「AI 搜索」复制选中的那段；正在回答的一轮也能复制问题", async () => {
+  const { app, window, ai, errors } = await start();
+  try {
+    await treeItem(window, "另一篇文章").click();
+    await editBody(window, "select", "这是另一篇。");
+    await bubbleItem(window, "问 AI").click();
+    const small = window.getByRole("dialog", { name: "问 AI" });
+    await small.getByLabel("问 AI 的问题").fill("这是什么意思");
+    await small.getByLabel("问 AI 的问题").press("Enter");
+    const panel = window.locator(".assistant");
+    const asked = panel.locator(".turn").last();
+    await expect(asked.locator(".meta")).toBeVisible();
+    // 鼠标移到引用的那段上，按钮也出现
+    await asked.locator(".quote-ref").hover();
+    await expect(asked.getByRole("button", { name: "复制问题" })).toHaveCSS("opacity", "1");
+    await expect(asked.locator(".quote-ref")).toHaveCSS("user-select", "text");
+    await asked.getByRole("button", { name: "复制问题" }).click();
+    await expect.poll(() => clipboardText(app)).toBe("> 这是另一篇。\n\n这是什么意思");
+
+    // AI 搜索没有问题：复制选中的那段。回答还没出来时就能复制（假工具先等 3 秒再回答）
+    ai.script({ text: "它是测试用的句子。", silentMs: 3000 });
+    await editBody(window, "select", "这是另一篇。");
+    await bubbleItem(window, "AI 搜索").click();
+    await expect(panel.locator(".turn")).toHaveCount(2);
+    const searching = panel.locator(".turn").last();
+    await expect(searching.locator(".thinking")).toBeVisible();
+    await searching.locator(".question").hover();
+    await searching.getByRole("button", { name: "复制问题" }).click();
+    await expect.poll(() => clipboardText(app)).toBe("这是另一篇。");
+    await expect(searching.locator(".meta")).toBeVisible({ timeout: 10_000 });
     expect(errors).toEqual([]);
   } finally {
     await app.close();

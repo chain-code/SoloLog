@@ -161,6 +161,7 @@ export const commandInputs = {
       section: sectionPathSchema.optional(),
     })
     .strict(),
+  "ai.answerMarkdown": z.object({ conversationId: idSchema, turnId: idSchema }).strict(),
 } satisfies Record<string, z.ZodType>;
 
 export type CommandWithInput = keyof typeof commandInputs;

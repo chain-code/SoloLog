@@ -208,9 +208,33 @@ function linkTarget(url: string): string {
 }
 
 /**
- * 存为文章的正文（A-6，7.4 节）：问题作二级标题（划词引用的那段放在下面的引用块里），回答原文，里面指向文章的链接按
- * 新文章所在的目录改写。以前的对话照旧把引用标记写成 [1]，每轮后面列出处（指向文章的相对链接加小节名）、网上的出处。
- * turnId 给了就只存那一轮。
+ * 一轮回答的 Markdown（A-6 存为文章、A-12 复制，7.4 节）：回答原文，里面指向文章的链接改成相对 sectionPath（目录，相对 docs/；
+ * 复制时是空串，地址还是相对 docs/ 的），会自己去请求地址的东西转成文字（X-6）。以前的对话照旧把引用标记写成 [1]，
+ * 后面列出处（指向文章的相对链接加小节名）、网上的出处。
+ */
+export function answerMarkdown(turn: AiTurn, sectionPath: string): string {
+  const answer = turn.answer.map((part) => `${part.text}${part.cites.map((n) => `[${n}]`).join("")}`).join("").trim();
+  // 先改链接：改写后的地址不带尖括号，withoutImages 把代码以外的 < 写成 &lt; 也不影响
+  const lines = [withoutImages(rebaseNoteLinks(answer, sectionPath)) || "（没有回答）"];
+  if (turn.sources.length > 0) {
+    lines.push("", "出处：", "");
+    for (const source of turn.sources) {
+      const label = source.heading ? `${source.title} › ${source.heading}` : source.title;
+      lines.push(`${source.n}. [${linkLabel(label)}](${relativeLink(sectionPath, source.path)})`);
+    }
+  }
+  if (turn.webSources.length > 0) {
+    lines.push("", "网上的出处：", "");
+    for (const source of turn.webSources) {
+      lines.push(`- [${linkLabel(source.title)}](${linkTarget(source.url)})`);
+    }
+  }
+  return lines.join("\n");
+}
+
+/**
+ * 存为文章的正文（A-6，7.4 节）：问题作二级标题（划词引用的那段放在下面的引用块里），回答按 answerMarkdown，
+ * 里面指向文章的链接按新文章所在的目录改写。turnId 给了就只存那一轮。
  */
 export function conversationMarkdown(conversation: ConversationFile, options: { turnId?: string; sectionPath: string }): string {
   const turns = options.turnId ? conversation.turns.filter((turn) => turn.id === options.turnId) : conversation.turns;
@@ -219,27 +243,11 @@ export function conversationMarkdown(conversation: ConversationFile, options: { 
   }
   return turns
     .map((turn) => {
-      const answer = turn.answer.map((part) => `${part.text}${part.cites.map((n) => `[${n}]`).join("")}`).join("").trim();
-      // 先改链接：改写后的地址不带尖括号，withoutImages 把代码以外的 < 写成 &lt; 也不影响
-      const text = withoutImages(rebaseNoteLinks(answer, options.sectionPath));
       const lines = [`## ${headingOf(turn)}`, ""];
       if (turn.quote?.text.trim()) {
         lines.push(...withoutImages(turn.quote.text.trim()).split("\n").map((line) => `> ${line}`), "");
       }
-      lines.push(text || "（没有回答）");
-      if (turn.sources.length > 0) {
-        lines.push("", "出处：", "");
-        for (const source of turn.sources) {
-          const label = source.heading ? `${source.title} › ${source.heading}` : source.title;
-          lines.push(`${source.n}. [${linkLabel(label)}](${relativeLink(options.sectionPath, source.path)})`);
-        }
-      }
-      if (turn.webSources.length > 0) {
-        lines.push("", "网上的出处：", "");
-        for (const source of turn.webSources) {
-          lines.push(`- [${linkLabel(source.title)}](${linkTarget(source.url)})`);
-        }
-      }
+      lines.push(answerMarkdown(turn, options.sectionPath));
       return lines.join("\n");
     })
     .join("\n\n");

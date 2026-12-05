@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import type { AiSource, AiTurn } from "@sololog/core/contract";
+import { useClipboard } from "@vueuse/core";
 import { ElAlert, ElButton, ElDropdown, ElDropdownItem, ElDropdownMenu, ElInput, ElScrollbar } from "element-plus";
-import { ArrowUp, ChevronDown, LoaderCircle, Square, SquarePen, Trash2 } from "lucide-vue-next";
+import { ArrowUp, Check, ChevronDown, Copy, LoaderCircle, Square, SquarePen, Trash2 } from "lucide-vue-next";
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { confirmDanger } from "../../components/confirm.ts";
 import { messageOf } from "../../api/index.ts";
@@ -16,9 +17,9 @@ import AnswerView from "./AnswerView.vue";
 import SaveAsDocDialog from "./SaveAsDocDialog.vue";
 
 /**
- * 右边栏的「AI 助手」（A-2～A-4、A-6、A-10、A-11）：上面是对话（新建、历史、删除），中间是问答（划词的「问 AI」「AI 搜索」
+ * 右边栏的「AI 助手」（A-2～A-4、A-6、A-10～A-12）：上面是对话（新建、历史、删除），中间是问答（划词的「问 AI」「AI 搜索」
  * 也在这里新开一轮），下面是输入框，用的是哪个工具、发送都在框里。Enter 发送，Shift+Enter 换行（输入法组字时的 Enter 不算）；
- * 生成中可以停止，已经生成的部分保留。
+ * 生成中可以停止，已经生成的部分保留。鼠标移到问题上，气泡左边出现复制按钮。
  */
 const assistant = useAssistantStore();
 const vault = useVaultStore();
@@ -106,6 +107,28 @@ function openDoc(path: string, heading: string): void {
   }
   keepTab();
   void openAtSection(path, heading ? { heading, headingNo: 1 } : undefined);
+}
+
+/** 复制问题（A-12）：刚复制的是哪一轮（那一轮的按钮显示对勾，正在回答的一轮是 pending） */
+const { copy, copied } = useClipboard({ legacy: true });
+const copiedQuestion = ref<string | null>(null);
+
+/** 复制的问题：问题原文；划词「问 AI」的，引用的那段写成引用块放在前面；AI 搜索没有问题，复制选中的那段 */
+function questionText(turn: Pick<AiTurn, "question" | "quote">): string {
+  const quote = turn.quote?.text ?? "";
+  if (!turn.question) {
+    return quote;
+  }
+  return quote ? `${quote.split("\n").map((line) => `> ${line}`).join("\n")}\n\n${turn.question}` : turn.question;
+}
+
+function copyQuestion(key: string, turn: Pick<AiTurn, "question" | "quote">): void {
+  copiedQuestion.value = key;
+  void copy(questionText(turn));
+}
+
+function questionCopied(key: string): boolean {
+  return copied.value && copiedQuestion.value === key;
 }
 
 /** 存为文章的默认标题：问题；AI 搜索没有问题，取选中的文字（A-6） */
@@ -235,19 +258,41 @@ const dateFormat = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "nu
         :key="turn.id"
         class="turn"
       >
-        <blockquote
-          v-if="turn.quote"
-          class="quote-ref"
-          :title="turn.quote.title"
-        >
-          {{ turn.quote.text }}
-        </blockquote>
-        <div class="question">
-          <span
-            v-if="turn.mode === 'search'"
-            class="mode-tag"
-          >AI 搜索</span>
-          {{ turn.question }}
+        <div class="ask">
+          <blockquote
+            v-if="turn.quote"
+            class="quote-ref"
+            :title="turn.quote.title"
+          >
+            {{ turn.quote.text }}
+          </blockquote>
+          <div class="question-row">
+            <ElButton
+              text
+              size="small"
+              class="copy-question"
+              :class="{ copied: questionCopied(turn.id) }"
+              :title="questionCopied(turn.id) ? '已复制' : '复制问题'"
+              :aria-label="questionCopied(turn.id) ? '已复制' : '复制问题'"
+              @click="copyQuestion(turn.id, turn)"
+            >
+              <Check
+                v-if="questionCopied(turn.id)"
+                class="icon"
+              />
+              <Copy
+                v-else
+                class="icon"
+              />
+            </ElButton>
+            <div class="question">
+              <span
+                v-if="turn.mode === 'search'"
+                class="mode-tag"
+              >AI 搜索</span>
+              {{ turn.question }}
+            </div>
+          </div>
         </div>
         <AnswerView
           :turn="turn"
@@ -260,19 +305,41 @@ const dateFormat = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "nu
         v-if="assistant.pending"
         class="turn"
       >
-        <blockquote
-          v-if="assistant.pending.quote"
-          class="quote-ref"
-          :title="assistant.pending.quote.title"
-        >
-          {{ assistant.pending.quote.text }}
-        </blockquote>
-        <div class="question">
-          <span
-            v-if="assistant.pending.mode === 'search'"
-            class="mode-tag"
-          >AI 搜索</span>
-          {{ assistant.pending.question }}
+        <div class="ask">
+          <blockquote
+            v-if="assistant.pending.quote"
+            class="quote-ref"
+            :title="assistant.pending.quote.title"
+          >
+            {{ assistant.pending.quote.text }}
+          </blockquote>
+          <div class="question-row">
+            <ElButton
+              text
+              size="small"
+              class="copy-question"
+              :class="{ copied: questionCopied('pending') }"
+              :title="questionCopied('pending') ? '已复制' : '复制问题'"
+              :aria-label="questionCopied('pending') ? '已复制' : '复制问题'"
+              @click="copyQuestion('pending', assistant.pending)"
+            >
+              <Check
+                v-if="questionCopied('pending')"
+                class="icon"
+              />
+              <Copy
+                v-else
+                class="icon"
+              />
+            </ElButton>
+            <div class="question">
+              <span
+                v-if="assistant.pending.mode === 'search'"
+                class="mode-tag"
+              >AI 搜索</span>
+              {{ assistant.pending.question }}
+            </div>
+          </div>
         </div>
         <div
           v-if="assistant.pending.error"
@@ -468,12 +535,38 @@ const dateFormat = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "nu
   padding: 4px 0 12px;
 }
 
-/* 问题：右边的蓝色气泡 */
+/* 问题：右边的蓝色气泡，左边是复制按钮（A-12） */
+.question-row {
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+  gap: 4px;
+  margin-bottom: 10px;
+}
+
+/* 鼠标移到问题这一块（连同引用的那段）上、用 Tab 移到按钮上、刚复制完时才看得见 */
+.copy-question {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  color: var(--icon);
+  opacity: 0;
+}
+
+.ask:hover .copy-question,
+.copy-question:focus-visible,
+.copy-question.copied {
+  opacity: 1;
+}
+
+/* 问题和引用的那段能选中、复制（外壳的文字不能选） */
 .question {
   width: fit-content;
+  min-width: 0;
   max-width: 88%;
-  margin: 0 0 10px auto;
   padding: 6px 11px;
+  user-select: text;
   border-radius: var(--radius-panel) var(--radius-panel) var(--radius-small) var(--radius-panel);
   background: var(--accent);
   color: var(--text-on-accent);
@@ -500,6 +593,7 @@ const dateFormat = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "nu
   line-height: 1.5;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
+  user-select: text;
   white-space: pre-wrap;
 }
 

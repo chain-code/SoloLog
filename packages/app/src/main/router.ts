@@ -261,6 +261,8 @@ export const appRouter = t.router({
         ...(input.section !== undefined ? { section: input.section } : {}),
       }),
     ),
+    /** A-12：复制回答，这一轮回答的 Markdown */
+    answerMarkdown: procedure.input(input["ai.answerMarkdown"]).query(({ ctx, input }) => ctx.core.ai.answerMarkdown(input)),
     /** 流的事件（A-2）：新增的文字、完成、出错，按流 ID 对上 */
     onEvent: procedure.subscription(async function* ({ ctx, signal }) {
       for await (const [event] of on(ctx.core.events, "ai.event", { signal })) {

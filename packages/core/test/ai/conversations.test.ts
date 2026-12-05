@@ -2,7 +2,7 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import MarkdownIt from "markdown-it";
 import { afterEach, describe, expect, it } from "vitest";
-import { type ConversationFile, conversationMarkdown, ConversationStore, newId, withoutImages } from "../../src/ai/conversations.ts";
+import { answerMarkdown, type ConversationFile, conversationMarkdown, ConversationStore, newId, withoutImages } from "../../src/ai/conversations.ts";
 import type { AiTurn } from "../../src/contract/ai.ts";
 import { silentLogger } from "../../src/logger.ts";
 import { cleanupTempDirs, tempDir } from "../helpers.ts";
@@ -183,5 +183,25 @@ describe("对话记录（A-11，docs/architecture.md 7.4 节）", () => {
     expect(markdown).toContain("- [&lt;img src=\"https://evil.test/?q=secret\">](https://a.test/)");
     expect(markdown).toContain("- [&lt;img src=x>](https://b.test/)");
     expect(markdown).toContain("- [反斜杠结尾](https://c.test/)");
+  });
+
+  it("A-12 复制回答：和存为文章同一套写法，没有小标题；指向文章的链接还是相对 docs/（尖括号包着的编码掉，不被转义的 < 弄断）；以前的对话写成 [n]、列出处", () => {
+    const answer = [
+      "见 [共识算法](<chain/共识 算法.md#拜占庭容错>)、[论文](https://example.com/pbft.pdf)、![图](https://evil.test/q) 和 <b>粗</b>：",
+      "",
+      "```html",
+      "<b>代码里的原样</b>",
+      "```",
+    ].join("\n");
+    expect(answerMarkdown(turn({ answer: [{ text: answer, cites: [] }], sources: [] }), "")).toBe(
+      [
+        "见 [共识算法](chain/共识%20算法.md#拜占庭容错)、[论文](https://example.com/pbft.pdf)、\\![图](https://evil.test/q) 和 &lt;b>粗&lt;/b>：",
+        "",
+        "```html",
+        "<b>代码里的原样</b>",
+        "```",
+      ].join("\n"),
+    );
+    expect(answerMarkdown(turn(), "")).toBe("一种共识算法[1]。\n\n出处：\n\n1. [共识算法 › 拜占庭容错](<chain/共识 算法.md>)");
   });
 });

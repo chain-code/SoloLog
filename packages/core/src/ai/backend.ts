@@ -18,6 +18,7 @@ export type AiBackend = Pick<
   | "conversation"
   | "deleteConversation"
   | "saveAsDoc"
+  | "answerMarkdown"
   | "close"
 >;
 
@@ -45,6 +46,7 @@ export const unavailableAi: AiFactory = (deps) => {
     conversation: fail,
     deleteConversation: fail,
     saveAsDoc: fail,
+    answerMarkdown: fail,
     stop: () => undefined,
     close: async () => undefined,
   };
