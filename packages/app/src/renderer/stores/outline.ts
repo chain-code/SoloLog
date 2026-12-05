@@ -5,14 +5,32 @@ import { ref } from "vue";
 export interface TocItem {
   id: string;
   text: string;
-  level: 2 | 3 | 4;
+  /** 大纲里的第几层（R-3），不是标题的级别 */
+  depth: 1 | 2 | 3;
 }
 
-/** R-3：大纲只列二级到四级标题 */
+/** R-3：大纲最多列三层 */
+const MAX_DEPTH = 3;
+
+/**
+ * R-3：一个标题挂在它前面最近的、比它大的标题下面，前面没有比它大的就是第 1 层，所以文章里没有的级别不占层；
+ * 只有一个一级标题、而且它是第一个标题时，它是文章题目，不列；三层以下的不列
+ */
 export function toTocItems(outline: OutlineItem[]): TocItem[] {
-  return outline
-    .filter((item) => item.level >= 2 && item.level <= 4)
-    .map((item) => ({ id: item.id, text: item.title, level: item.level as TocItem["level"] }));
+  const isTitle = outline[0]?.level === 1 && outline.filter((item) => item.level === 1).length === 1;
+  /** 当前这一支从第 1 层往下各层标题的级别 */
+  const branch: number[] = [];
+  const items: TocItem[] = [];
+  for (const item of isTitle ? outline.slice(1) : outline) {
+    while ((branch.at(-1) ?? 0) >= item.level) {
+      branch.pop();
+    }
+    branch.push(item.level);
+    if (branch.length <= MAX_DEPTH) {
+      items.push({ id: item.id, text: item.title, depth: branch.length as TocItem["depth"] });
+    }
+  }
+  return items;
 }
 
 /**
@@ -33,7 +51,7 @@ function sameItems(left: TocItem[], right: TocItem[]): boolean {
     left.length === right.length &&
     left.every((item, index) => {
       const other = right[index];
-      return other !== undefined && item.id === other.id && item.text === other.text && item.level === other.level;
+      return other !== undefined && item.id === other.id && item.text === other.text && item.depth === other.depth;
     })
   );
 }

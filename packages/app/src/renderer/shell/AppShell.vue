@@ -31,7 +31,7 @@ import { useVaultStore } from "../stores/vault.ts";
 import CommandPalette from "./CommandPalette.vue";
 import { isMacPlatform, registerCommand, runCommand } from "./commands.ts";
 import Inspector from "./Inspector.vue";
-import { CONTENT_MIN, DOCK_MAX, DOCK_MIN, dockWidths, NARROW_QUERY } from "./layout.ts";
+import { CONTENT_MIN, DOCK_MIN, dockWidths, INSPECTOR_MAX, NARROW_QUERY, SIDEBAR_MAX } from "./layout.ts";
 import MessageBar from "./MessageBar.vue";
 import { useNavigation } from "./navigation.ts";
 import Sidebar from "./Sidebar.vue";
@@ -480,7 +480,7 @@ onBeforeUnmount(() => {
         v-if="sidebarDocked"
         :size="dock.sidebar"
         :min="DOCK_MIN"
-        :max="DOCK_MAX"
+        :max="SIDEBAR_MAX"
       >
         <aside class="sidebar-dock">
           <Sidebar
@@ -533,7 +533,7 @@ onBeforeUnmount(() => {
               v-if="inspectorDocked"
               :size="dock.inspector"
               :min="DOCK_MIN"
-              :max="DOCK_MAX"
+              :max="INSPECTOR_MAX"
             >
               <aside class="inspector-dock">
                 <Inspector

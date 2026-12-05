@@ -327,6 +327,7 @@ packages/mcp/src/
   - 对话框 12px 圆角、大阴影；遮罩是 0.18 的黑，命令面板不压暗。确认用警告框：窄、居中、按钮竖排（`components/confirm.ts`）。
   - 滚动条：Windows 上细、圆头、没有箭头，鼠标移进那一块才出现（`::-webkit-scrollbar`）；macOS 用系统的。
 - 目录树（L-1）：ElTree 的缩进是每层 16px，参考线由每一行自己画（按层数画几条）；行高 28px，标题不折行。选中的行是浅灰底，焦点在树里时是蓝底白字。
+- 大纲（R-3）：ElAnchor 的扁平列表，第几层在 `stores/outline.ts` 里算好，每一项按层加 class。每层缩进 12px；参考线由每一项自己画（背景渐变，第几层画几减一条，对着上一层文字的开头），当前项旁边那段用强调色。第 1 层 13px、600，第 2、3 层 12px，第 3 层用次要色。行高 18px，一项最多两行（`-webkit-line-clamp`），全文放在原生的 `title` 里。ElAnchor 只滚正文：高亮换了以后，大纲自己把那一项滚进看得见的地方（`scrollIntoView`，`block: 'nearest'`、`container: 'nearest'`）。`container` 不能省：不带它会连外面的滚动容器一起滚，`overflow: hidden` 的也算，窄窗口的抽屉正滑进来时遮罩会被横着滚。
 - 正文：Marko 的主题固定 `solo`（浅色），不另外写样式去覆盖它（R-1）；例外只有分列（R-11）和链接上的鼠标样子。`base.css` 里不写管到正文的标签样式：Marko 给标签写的样式在 `@layer marko-base` 里，不在层里的一条 `a { … }` 就会盖过它的链接色。
 - 字体用系统的：`-apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif`。正文字号由 Marko 定。
 - 图标用 lucide（`lucide-vue-next`，和 Marko 用同一个版本，不多占体积），细线条。

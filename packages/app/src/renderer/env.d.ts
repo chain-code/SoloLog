@@ -7,6 +7,11 @@ declare global {
       platform: string;
     };
   }
+
+  /** Chromium 已经支持、TypeScript 的 DOM 类型还没有的选项：`nearest` 只滚最近的那一层滚动容器 */
+  interface ScrollIntoViewOptions {
+    container?: "all" | "nearest";
+  }
 }
 
 export {};

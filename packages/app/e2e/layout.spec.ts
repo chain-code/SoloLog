@@ -91,7 +91,7 @@ test("L-1 目录树分层：每深一层往里缩进一格、有参考线；第�
   }
 });
 
-test("U-1 拖边改左右边栏的宽窄：200～380 之间，重启后还是这么宽；窗口变窄先让边栏变窄，变宽了还原", async () => {
+test("U-1 拖边改左右边栏的宽窄：左边栏 200～380、右边栏 200～600，重启后还是这么宽；窗口变窄先让边栏变窄，变宽了还原", async () => {
   const { app, window, dataDir } = await start();
   const sidebar = window.locator(".sidebar-dock");
   const inspector = window.locator(".inspector-dock");
@@ -108,13 +108,18 @@ test("U-1 拖边改左右边栏的宽窄：200～380 之间，重启后还是这
     await dragBar(window, "inspector", 1300 - 340);
     await expect.poll(() => widthOf(inspector)).toBe(340);
     await expect.poll(() => widthOf(sidebar)).toBe(320);
-    // 拖不出范围
+    // 拖不出范围：左边栏 200～380，右边栏 200～600
     await dragBar(window, "sidebar", 60);
     await expect.poll(() => widthOf(sidebar)).toBe(200);
-    await dragBar(window, "sidebar", 900);
-    await expect.poll(() => widthOf(sidebar)).toBe(380);
+    await dragBar(window, "inspector", 60);
+    await expect.poll(() => widthOf(inspector)).toBe(600);
     await dragBar(window, "inspector", 1290);
     await expect.poll(() => widthOf(inspector)).toBe(200);
+    await dragBar(window, "sidebar", 900);
+    await expect.poll(() => widthOf(sidebar)).toBe(380);
+    // 正文区至少留 400：左边栏 380 时右边栏最宽 1300 - 380 - 400
+    await dragBar(window, "inspector", 60);
+    await expect.poll(() => widthOf(inspector)).toBe(520);
     await dragBar(window, "inspector", 1300 - 340);
     await expect.poll(() => widthOf(inspector)).toBe(340);
 
@@ -329,8 +334,28 @@ test("U-5 窄窗口：工具栏上的按钮都在、看得见；左右边栏从�
     await drawer.locator(".el-tree-node__content", { hasText: "长文章" }).click();
     await expect(articleTitle(window)).toHaveText("长文章");
     await expect(drawer).toHaveCount(0);
+    // R-3 大纲跟着滚只滚大纲栏这一层：抽屉正滑进来时大纲挂上、高亮第一项，外面的遮罩不能被横着滚（抽屉会跳一下）
+    await window.evaluate(() => {
+      const sample = { maxLeft: 0, done: false };
+      Object.assign(globalThis, { overlaySample: sample });
+      const tick = (frames: number) => {
+        document.querySelectorAll(".el-overlay").forEach((overlay) => {
+          sample.maxLeft = Math.max(sample.maxLeft, overlay.scrollLeft);
+        });
+        if (frames > 0) {
+          requestAnimationFrame(() => tick(frames - 1));
+        } else {
+          sample.done = true;
+        }
+      };
+      tick(90);
+    });
     await window.getByRole("button", { name: "显示 / 隐藏右边栏" }).click();
     await expect(drawer.getByRole("tab")).toHaveText(["大纲", "属性", "AI 助手"]);
+    await expect(drawer.locator(".el-anchor__link.is-active")).toHaveText("第 1 节");
+    const overlaySample = () => window.evaluate(() => (globalThis as unknown as { overlaySample: { maxLeft: number; done: boolean } }).overlaySample);
+    await expect.poll(async () => (await overlaySample()).done).toBe(true);
+    expect((await overlaySample()).maxLeft).toBe(0);
     await window.keyboard.press("Escape");
     await expect(drawer).toHaveCount(0);
     // 变宽了：边栏回到两侧

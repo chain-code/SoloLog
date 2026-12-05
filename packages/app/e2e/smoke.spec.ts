@@ -1,8 +1,8 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 import { launch, makeDataDir, makeFixtureVault, removeDir } from "./launch.ts";
-import { articleTitle, openSettings, treeItem } from "./ui.ts";
+import { articleTitle, openSettings, resizeWindow, treeItem } from "./ui.ts";
 
 const cleanup: string[] = [];
 
@@ -52,7 +52,7 @@ test("浏览：目录树、正文渲染、大纲、导航、特殊目录、私�
     // 代码高亮：Marko 2.0 的代码块是 CodeMirror，关键字是带样式的 span
     await expect(reader.locator(".md-fences .cm-line span").first()).toBeVisible();
 
-    // R-3 大纲：二级到四级标题；点它记下锚点，这一项高亮
+    // R-3 大纲：点它记下锚点，这一项高亮
     const toc = window.locator(".inspector-dock");
     await expect(toc.getByRole("link", { name: "第一节 图片" })).toBeVisible();
     await expect(toc.getByRole("link", { name: "2.1 代码" })).toBeVisible();
@@ -222,12 +222,75 @@ test("R-2 相对路径的图片：Markdown 写的、HTML 写的（<img src>）�
   }
 });
 
-test("R-3 点大纲后正文滚到那个标题，滚动时高亮跟着走", async () => {
+/** 把正文滚到文字是 text 的标题，让它贴着正文区的顶上 */
+async function scrollToHeading(window: Page, tag: string, text: string): Promise<void> {
+  await window.locator(".content-scroll").evaluate(
+    (element, target) => {
+      const heading = Array.from(element.querySelectorAll(target.tag)).find((node) => node.textContent?.trim() === target.text);
+      element.scrollTop += (heading?.getBoundingClientRect().top ?? 0) - element.getBoundingClientRect().top;
+    },
+    { tag, text },
+  );
+}
+
+const LONG_HEADING = "一个特别特别长的小节标题，右边栏里一行放不下，两行也放不下，要在第二行的末尾显示省略号，鼠标停上去才看得到全文";
+
+test("R-3 大纲分层：按前后关系算层，没有的级别不占层；唯一的一级标题是题目；最多三层；每层缩进 12px、有参考线；长标题最多两行", async () => {
+  const vault = makeFixtureVault();
+  const filler = Array.from({ length: 12 }, () => "填充的正文，把每一节撑得比窗口还高。").join("\n\n");
+  const headings = ["### 从三级开头", "## 第一章", "#### 跳过了三级", "##### 第三层", "###### 第四层不列", `## ${LONG_HEADING}`];
+  writeFileSync(
+    path.join(vault, "docs", "示例 demo", "levels.md"),
+    ["---", "title: 标题层级", "weight: 4", "---", "", "# 文章题目", "", ...headings.flatMap((heading) => [heading, "", filler, ""])].join("\n"),
+  );
+  const dataDir = makeDataDir(vault);
+  cleanup.push(vault, dataDir);
+  const { app, window, errors } = await launch(dataDir);
+  try {
+    await treeItem(window, "标题层级").click();
+    await expect(articleTitle(window)).toHaveText("标题层级");
+    const toc = window.locator(".inspector-dock");
+    const link = (name: string) => toc.getByRole("link", { name, exact: true });
+    // 题目、第四层不列；三级开头的是第 1 层，一级下面跳过的三级不占层
+    await expect(toc.locator(".el-anchor__link")).toHaveText(["从三级开头", "第一章", "跳过了三级", "第三层", LONG_HEADING]);
+    const left = async (name: string) => Math.round((await link(name).locator(".outline-text").boundingBox())?.x ?? -1);
+    const [first, second, third] = [await left("第一章"), await left("跳过了三级"), await left("第三层")];
+    expect([await left("从三级开头"), second - first, third - second]).toEqual([first, 12, 12]);
+    // 第 1 层字大一号、加粗；第 3 层是次要色
+    await expect(link("第一章")).toHaveCSS("font-size", "13px");
+    await expect(link("第一章")).toHaveCSS("font-weight", "600");
+    await expect(link("跳过了三级")).toHaveCSS("font-size", "12px");
+    await expect(link("第三层")).toHaveCSS("color", "rgba(0, 0, 0, 0.56)");
+    // 参考线：第几层画几减一条
+    const guides = (name: string) => link(name).locator("..").evaluate((item) => getComputedStyle(item).backgroundImage);
+    expect(await guides("第一章")).toBe("none");
+    expect((await guides("跳过了三级")).match(/linear-gradient/g)).toHaveLength(1);
+    expect((await guides("第三层")).match(/linear-gradient/g)).toHaveLength(2);
+
+    // 读到不列的更深标题时，高亮它上面最近的那一项；当前项旁边那条参考线是蓝的
+    await scrollToHeading(window, "h6", "第四层不列");
+    await expect(toc.locator(".el-anchor__link.is-active")).toHaveText("第三层");
+    await expect.poll(() => guides("第三层")).toContain("rgb(0, 122, 255)");
+    expect(await guides("跳过了三级")).not.toContain("rgb(0, 122, 255)");
+
+    // 长标题：最多两行，再长省略；鼠标停上去看全文
+    const long = link(LONG_HEADING).locator(".outline-text");
+    await expect(long).toHaveAttribute("title", LONG_HEADING);
+    expect(await long.evaluate((element) => [element.clientHeight, element.scrollHeight > element.clientHeight])).toEqual([36, true]);
+    expect(errors).toEqual([]);
+  } finally {
+    await app.close();
+  }
+});
+
+test("R-3 点大纲后正文滚到那个标题，滚动时高亮跟着走；高亮的项在大纲栏里看不见时大纲跟着滚", async () => {
   const vault = makeFixtureVault();
   const dataDir = makeDataDir(vault);
   cleanup.push(vault, dataDir);
   const { app, window } = await launch(dataDir);
   try {
+    // 窗口矮一点，大纲栏放不下 30 项
+    await resizeWindow(app, window, 1300, 600);
     await treeItem(window, "长文章").click();
     const toc = window.locator(".inspector-dock");
     const scroller = window.locator(".content-scroll");
@@ -244,8 +307,18 @@ test("R-3 点大纲后正文滚到那个标题，滚动时高亮跟着走", asyn
         return settled;
       })
       .toBe(true);
+    // 滚回顶部：第 1 节高亮；它原来滚出了大纲栏，现在大纲跟着滚上去
+    const top = toc.getByRole("link", { name: "第 1 节", exact: true });
+    await expect(top).not.toBeInViewport();
     await scroller.evaluate((element) => element.scrollTo(0, 0));
     await expect(toc.locator(".el-anchor__link.is-active")).toHaveText("第 1 节");
+    await expect(top).toBeInViewport();
+    // 往下读到第 26 节：大纲跟着滚下来
+    const lower = toc.getByRole("link", { name: "第 26 节", exact: true });
+    await expect(lower).not.toBeInViewport();
+    await scrollToHeading(window, "h2", "第 26 节");
+    await expect(toc.locator(".el-anchor__link.is-active")).toHaveText("第 26 节");
+    await expect(lower).toBeInViewport();
   } finally {
     await app.close();
   }
