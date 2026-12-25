@@ -100,7 +100,7 @@ export function makeFixtureVault(): string {
 export function makeDataDir(vaultPath?: string, extra: Record<string, unknown> = {}): string {
   const dir = mkdtempSync(path.join(os.tmpdir(), "sololog-e2e-data-"));
   if (vaultPath) {
-    writeFileSync(path.join(dir, "settings.json"), JSON.stringify({ vaultPath, legacyImported: true, ...extra }));
+    writeFileSync(path.join(dir, "settings.json"), JSON.stringify({ vaultPath, ...extra }));
   }
   return dir;
 }
@@ -121,10 +121,14 @@ export async function launch(dataDir: string, env: Record<string, string> = {}):
     env: {
       ...process.env,
       SOLOLOG_DATA_DIR: dataDir,
+      CODEX_HOME: path.join(dataDir,"test-codex"),
+      CLAUDE_CONFIG_DIR: path.join(dataDir,"test-claude"),
+      DSH_HOME: path.join(dataDir,"test-dsh"),
       SOLOLOG_AI_TOOL_PATH: path.join(dataDir, "没有 AI 工具.cmd"),
       SOLOLOG_OSS_ENDPOINT: "http://127.0.0.1:1",
       SOLOLOG_PICGO_CONFIG: path.join(dataDir, "没有 PicGo.json"),
       ...env,
+      SOLOLOG_E2E: "1",
     },
   });
   const window = await app.firstWindow();

@@ -104,13 +104,13 @@ describe("M-1 标准输入输出（docs/architecture.md 第 8 节）", () => {
     const none = spawnSync(process.execPath, [mainSource], { env, encoding: "utf8" });
     expect(none.status).toBe(1);
     expect(none.stderr).toContain("--vault");
-    // --vault 给了但是空的（配置里用了没设的变量）：报错，不悄悄用设置里的仓库（M5 核查）
+    // --vault 给了但是空的（配置里用了没设的变量）：报错，不悄悄用设置里的仓库
     const empty = spawnSync(process.execPath, [mainSource, "--vault", ""], { env, encoding: "utf8" });
     expect(empty.status).toBe(1);
     expect(empty.stderr).toContain("--vault 的值是空的");
   }, 60_000);
 
-  it("M-5 两个 MCP 进程带同一个版本号同时改同一篇：只有一个成功，另一个报版本号已变（跨进程的写锁，M5 复核）", async () => {
+  it("M-5 两个 MCP 进程带同一个版本号同时改同一篇：只有一个成功，另一个报版本号已变（跨进程的写锁）", async () => {
     const vault = await makeVault(FILES);
     const connectOne = async () => {
       const transport = new StdioClientTransport({ command: process.execPath, args: [mainSource, "--vault", vault], env: await environment(), stderr: "pipe" });
@@ -156,7 +156,7 @@ describe("M-1 标准输入输出（docs/architecture.md 第 8 节）", () => {
     }
   }, 60_000);
 
-  it("M-1 索引还在建（在 worker 线程里）时关标准输入：马上退出，协议的消息不被建索引卡住（M5 核查）", async () => {
+  it("M-1 索引还在建（在 worker 线程里）时关标准输入：马上退出，协议的消息不被建索引卡住", async () => {
     const files: Record<string, string> = { "docs/a/_index.md": "---\ntitle: A\n---\n" };
     for (let index = 0; index < 1500; index += 1) {
       files[`docs/a/n${index}.md`] = `---\ntitle: 第 ${index} 篇\n---\n\n${"区块链的共识算法和分布式系统的一致性。".repeat(40)}\n`;

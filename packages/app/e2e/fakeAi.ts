@@ -32,7 +32,7 @@ export interface FakeAiTool {
  * 端到端测试用的假 AI 工具（docs/architecture.md 12.1 节）：临时目录里一个可执行文件（Windows 上是 .cmd）转给 core 的
  * fake-ai-cli.mjs，按参数假装是 claude、codex 或 dsh。不调真工具。
  */
-export function makeFakeAiTool(): FakeAiTool {
+export function makeFakeAiTool(separate=false): FakeAiTool {
   const dir = mkdtempSync(path.join(os.tmpdir(), "sololog-e2e-ai-"));
   const scriptFile = path.join(dir, "script.json");
   const logFile = path.join(dir, "calls.jsonl");
@@ -44,9 +44,15 @@ export function makeFakeAiTool(): FakeAiTool {
     shim = path.join(dir, "fake-ai");
     writeFileSync(shim, `#!/bin/sh\nexec "${process.execPath}" "${FAKE_AI_CLI}" "$@"\n`, { mode: 0o755 });
   }
+  // 与真实安装探测保持相同参数。每个客户端使用独立的隔离命令。
+  const pattern=shim.replace("fake-ai","fake-{tool}");
+  if(separate)for(const tool of ["codex","claude","dsh"]){
+    const prelude=process.platform==="win32" ? `@set "FAKE_TOOL=${tool}"\r\n` : `#!/bin/sh\nexport FAKE_TOOL=${tool}\n`;
+    writeFileSync(pattern.replace("{tool}",tool),prelude+readFileSync(shim,"utf8"),{mode:0o755});
+  }
   return {
     dir,
-    env: { SOLOLOG_AI_TOOL_PATH: shim, FAKE_AI_SCRIPT: scriptFile, FAKE_AI_LOG: logFile },
+    env: { SOLOLOG_AI_TOOL_PATH: separate?pattern:shim, FAKE_AI_SCRIPT: scriptFile, FAKE_AI_LOG: logFile },
     script: (...replies) => writeFileSync(scriptFile, JSON.stringify({ replies })),
     calls: () => {
       try {

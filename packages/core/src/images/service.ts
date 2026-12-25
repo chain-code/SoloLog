@@ -2,7 +2,8 @@ import { AppError, errorMessage } from "../contract/errors.ts";
 import type { ImageHost, ImageTestResult, Settings } from "../contract/settings.ts";
 import type { Logger } from "../logger.ts";
 import { IMAGE_HOST_SECRET, type SecretStore } from "../settings/secrets.ts";
-import { createOssClient, imageUrl, objectPrefix, type OssClient, type OssTarget, ossError, putImage, testUpload } from "./oss.ts";
+import { imageUrl, objectPrefix } from "../contract/images.ts";
+import { createOssClient, type OssClient, type OssTarget, ossError, putImage, testUpload } from "./oss.ts";
 import { picgoConfigFile, readPicgo } from "./picgo.ts";
 
 /** 图床要用的 core 里的东西（context.ts 装配时给），加上应用、测试另给的几项 */

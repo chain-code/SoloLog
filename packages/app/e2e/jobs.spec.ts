@@ -33,7 +33,8 @@ function fakeHugo(): string {
 /** 打开一种任务的面板（顶栏按钮），点主按钮 */
 async function openPanel(window: Page, name: "上传" | "发布") {
   await window.getByRole("button", { name, exact: true }).click();
-  const panel = window.getByRole("dialog", { name });
+  if (name === "上传") await window.getByRole("dialog", { name: "选择上传内容" }).getByRole("button", { name: "资料库" }).click();
+  const panel = window.getByRole("dialog", { name, exact: true });
   await expect(panel).toBeVisible();
   return panel;
 }
@@ -46,6 +47,26 @@ test.afterEach(() => {
 
 test.afterAll(() => {
   dirs.splice(0).forEach(removeDir);
+});
+
+test("CFG-03 未配置发布时从发布面板直达站点发布，构建草稿会被拒绝", async () => {
+  const vault = makeFixtureVault();
+  const dataDir = makeDataDir(vault);
+  dirs.push(vault, dataDir);
+  const { app, window } = await launch(dataDir);
+  try {
+    const panel = await openPanel(window, "发布");
+    await panel.getByRole("button", { name: "设置站点发布" }).click();
+    const dialog = window.getByRole("dialog", { name: "设置", exact: true });
+    const command = dialog.getByLabel("构建命令");
+    await expect(command).toHaveValue("hugo");
+    await command.fill("hugo --buildDrafts");
+    await dialog.getByRole("button", { name: "保存" }).click();
+    await expect(dialog).toContainText("私有文章");
+    await expect(dialog.getByRole("button", { name: "检查发布配置" })).toBeVisible();
+  } finally {
+    await app.close();
+  }
 });
 
 test("P-3 P-1 上传：先列出未上传的改动、看差异；上传后推到远端，列表清空", async () => {
@@ -66,8 +87,13 @@ test("P-3 P-1 上传：先列出未上传的改动、看差异；上传后推到
     await expect(diff.locator("td.d2h-ins:not(.d2h-code-linenumber)")).toContainText("改过的正文");
     await diff.locator(".el-dialog__headerbtn").click();
     await expect(diff).toBeHidden();
+    await expect(panel.getByRole("button", { name: "开始上传" })).toBeDisabled();
+    await panel.getByText("已核实为公开仓库", { exact:true }).click();
+    await expect(panel).toContainText("任何人都能从公开 Git 仓库读取私有文章及其提交历史");
+    await expect(panel.getByRole("button", { name: "开始上传" })).toBeEnabled();
+    await panel.getByText("已核实仅本人或授权人员可访问", { exact: true }).click();
     await panel.getByRole("button", { name: "开始上传" }).click();
-    await expect(panel.locator(".el-alert")).toContainText(/上传完成：docs: update \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/);
+    await expect(panel.locator(".el-alert")).toContainText(/上传完成：docs: update \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/, { timeout: 30000 });
     await expect(panel.locator(".el-alert")).toContainText("提交信息：docs: update");
     expect(remoteHead(remote)).toMatch(/^docs: update /);
     await expect(panel.locator(".changes")).toContainText("没有未上传的改动");

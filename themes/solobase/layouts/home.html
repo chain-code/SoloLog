@@ -1,0 +1,32 @@
+{{ define "main" }}
+  <main id="content" class="sb-home" style="background-image: url('{{ (resources.Get "sky.svg").RelPermalink }}')">
+    <h1>开发笔记与工具</h1>
+    <p>这里收录我写下的笔记、用过的工具和整理好的工作方法。</p>
+    <button class="sb-search" data-search-open>{{ partial "solobase/icon" "Search" }}搜索公开资料<kbd>Ctrl K</kbd></button>
+    <h2>资源库</h2>
+    <div class="sb-cards">
+      {{ range hugo.Data.libraries }}
+        <a class="sb-card" data-library="{{ .key }}" href="{{ (site.GetPage .key).RelPermalink }}" title="{{ .description }}">
+          <span class="sb-badge">{{ partial "solobase/icon" .icon }}</span>
+          <span class="sb-caption"><b>{{ .title }}</b><small>{{ .kind }}</small></span>
+          {{ partial "solobase/icon" "ChevronRight" }}
+        </a>
+      {{ end }}
+    </div>
+    {{ $recommended := slice }}
+    {{ range hugo.Data.libraries }}
+      {{ with site.GetPage .key }}
+        {{ $recommended = $recommended | append (first 1 (partialCached "solobase/articles" . .Section)) }}
+      {{ end }}
+    {{ end }}
+    {{ if $recommended }}<h2>推荐阅读</h2>{{ end }}
+    {{ range $recommended }}
+      <a class="sb-recommend" href="{{ .RelPermalink }}">
+        {{ partial "solobase/icon" (cond (eq .Section "docs") "FileText" (index (where hugo.Data.libraries "key" .Section) 0).icon) }}
+        <b>{{ .Title }}</b><small>{{ .Parent.Title }}</small>
+        {{ partial "solobase/icon" "ChevronRight" }}
+      </a>
+    {{ end }}
+    {{ with .Content }}<article>{{ . }}</article>{{ end }}
+  </main>
+{{ end }}

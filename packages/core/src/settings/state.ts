@@ -3,6 +3,7 @@ import path from "node:path";
 import type { VaultState } from "../contract/vault.ts";
 import { writeFileAtomic } from "../util/fsx.ts";
 import { sha256Hex } from "../util/hash.ts";
+import { KeyedLock } from "../util/locks.ts";
 import { isPlainObject } from "../util/text.ts";
 
 /** 仓库 ID：内容仓库真实路径（Windows 上转小写）的 sha256 前 12 位（docs/architecture.md 2.1 节）。 */
@@ -23,20 +24,10 @@ export async function vaultId(vaultPath: string): Promise<string> {
 export class StateStore {
   readonly #dataDir: string;
   /** 每个仓库的写入排队：连着打开两篇时，后一次在前一次写完之后再读、再写，不会互相覆盖 */
-  readonly #queues = new Map<string, Promise<unknown>>();
+  readonly #writes = new KeyedLock();
 
   constructor(dataDir: string) {
     this.#dataDir = dataDir;
-  }
-
-  #serialize<T>(key: string, task: () => Promise<T>): Promise<T> {
-    const previous = this.#queues.get(key) ?? Promise.resolve();
-    const next = previous.then(task, task);
-    this.#queues.set(
-      key,
-      next.catch(() => undefined),
-    );
-    return next;
   }
 
   async get(vaultPath: string): Promise<VaultState> {
@@ -51,9 +42,9 @@ export class StateStore {
     return { lastOpened: null };
   }
 
-  /** 打开了一篇：记成上次打开的（R-9，首页也算） */
+  /** R-9 按仓库记录最后打开的文库路径。 */
   opened(vaultPath: string, docPath: string): Promise<VaultState> {
-    return this.#serialize(vaultPath, async () => {
+    return this.#writes.run(vaultPath, async () => {
       const next: VaultState = { lastOpened: docPath };
       await writeFileAtomic(await this.#file(vaultPath), `${JSON.stringify(next, null, 2)}\n`);
       return next;

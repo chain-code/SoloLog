@@ -7,17 +7,21 @@ import { api, messageOf } from "../../api/index.ts";
 import { useDocStore } from "../../stores/doc.ts";
 import { useUiStore } from "../../stores/ui.ts";
 import { useVaultStore } from "../../stores/vault.ts";
+import { findSection, privateParent } from "../../stores/treeUtils.ts";
+import { confirmExposure } from "../../components/confirm.ts";
+import VisibilitySwitch from "../../components/VisibilitySwitch.vue";
 import { availability, runCommand } from "../../shell/commands.ts";
 
 /**
  * 文章属性（E-7、E-8）：标题、排序、私有。改一项就立即写文件，只改 front matter 里这一个字段，正文的未保存修改不受影响。
- * 目录页显示目录属性（L-12）：标题、排序、默认展开、默认折叠、私有。首页没有属性（E-12）。
+ * 目录页显示目录属性（L-12）：标题、排序、默认展开、默认折叠、私有。
  */
 const docs = useDocStore();
 const vault = useVaultStore();
 const ui = useUiStore();
 
 const isSection = computed(() => docs.doc?.kind === "section");
+const inherited = computed(() => privateParent(vault.tree, isSection.value ? sectionOf(docs.doc?.path ?? "") : docs.doc?.path ?? ""));
 const broken = computed(() => docs.doc?.frontMatterError);
 const busy = ref(false);
 
@@ -57,6 +61,13 @@ async function update(patch: DocPropsPatch, applied: Partial<DocProps>): Promise
   }
   busy.value = true;
   try {
+    if (target.kind === "section" && patch.private === false) {
+      const node = findSection(vault.tree, sectionOf(target.path));
+      if (node && !await confirmExposure(vault.tree, node)) {
+        fill();
+        return;
+      }
+    }
     await docs.writeProps(
       target.path,
       async (version) =>
@@ -77,7 +88,7 @@ async function update(patch: DocPropsPatch, applied: Partial<DocProps>): Promise
     if (patch.private === true) {
       ui.success(
         isSection.value
-          ? "目录页已设为私有。目录里的文章要各自设为私有，Hugo 才不发布它们；发布前的检查会拦下没设私有的"
+          ? "目录已设为私有，下级内容一并受限。已上线的旧版仍需撤下"
           : "已设为私有。私有文章不会发布到博客。以前发布过的，旧页面还留在部署仓库里，下次发布时会提示删除",
       );
     }
@@ -168,10 +179,11 @@ const organizeState = computed(() => availability("ai.organize"));
       <div class="form-group">
         <ElFormItem>
           <template #label>
-            私有<small>{{ isSection ? "目录页不发布；目录里的文章要各自设为私有" : "不发布到博客" }}</small>
+            可见性
           </template>
-          <ElSwitch
+          <VisibilitySwitch
             v-model="form.private"
+            :inherited="inherited"
             @change="(value) => update({ private: Boolean(value) }, { private: Boolean(value) })"
           />
         </ElFormItem>
@@ -191,6 +203,12 @@ const organizeState = computed(() => availability("ai.organize"));
         AI 建议…
       </ElButton>
       <span class="hint">建议标题和目录，逐项勾选后应用</span>
+      <ElButton
+        :disabled="Boolean(broken) || busy"
+        @click="runCommand('skill.extract')"
+      >
+        从本文提炼 Skill
+      </ElButton>
     </div>
   </div>
 </template>

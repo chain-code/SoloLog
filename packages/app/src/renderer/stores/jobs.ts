@@ -1,4 +1,4 @@
-import { JOB_NAMES, type Job, type JobKind, type JobLogEvent, type JobState } from "@sololog/core/contract";
+import { JOB_NAMES, type Job, type JobKind, type JobLogEvent, type JobState, type PublishApproval, type UploadApproval } from "@sololog/core/contract";
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 import { api } from "../api/index.ts";
@@ -119,8 +119,8 @@ export const useJobsStore = defineStore("jobs", () => {
   }
 
   /** J-1、J-2：开始一个任务；占用时由调用方按 busy 处理 */
-  async function start(kind: JobKind): Promise<JobState> {
-    const state = await api.jobs.start.mutate({ kind });
+  async function start(kind: JobKind, review?: UploadApproval, publication?: PublishApproval): Promise<JobState> {
+    const state = await api.jobs.start.mutate({ kind, review, publication });
     applyState(state);
     if (panel.value?.kind === kind) {
       panel.value = { kind, jobId: state.id };
@@ -132,5 +132,5 @@ export const useJobsStore = defineStore("jobs", () => {
     await api.jobs.cancel.mutate({ id });
   }
 
-  return { jobs, panel, indicator, connect, refresh, openPanel, openJob, start, cancel };
+  return { jobs, panel, indicator, connect, openPanel, openJob, start, cancel };
 });

@@ -1,0 +1,17 @@
+<div class="sb-relations">
+  {{- $page := . -}}
+  {{- range slice "relations" "incoming" -}}
+    {{- $reverse := eq . "incoming" -}}
+    {{- range index $page.Params . -}}
+      {{- $route := . -}}
+      {{- with site.GetPage $route -}}
+        <a href="{{ .RelPermalink }}">{{ if $reverse }}{{ if eq .Section "docs" }}被引用{{ else }}被使用{{ end }} · {{ end }}{{ .Title }}</a>
+      {{- else -}}
+        {{- errorf "缺少公开关联目标 %s" $route -}}
+      {{- end -}}
+    {{- end -}}
+  {{- end -}}
+  {{ if not (or .Params.relations .Params.incoming) }}
+    <p class="sb-empty-message">{{ if eq .Section "docs" }}暂无公开关联{{ else }}暂无关联资源{{ end }}</p>
+  {{ end }}
+</div>

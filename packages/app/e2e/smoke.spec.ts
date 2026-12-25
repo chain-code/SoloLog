@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import { launch, makeDataDir, makeFixtureVault, removeDir } from "./launch.ts";
-import { articleTitle, openSettings, resizeWindow, treeItem } from "./ui.ts";
+import { articleTitle, openSettings, reloadLibrary, resizeWindow, treeItem } from "./ui.ts";
 
 const cleanup: string[] = [];
 
@@ -15,8 +15,13 @@ test("K-2 没有内容仓库时显示首次使用", async () => {
   cleanup.push(dataDir);
   const { app, window } = await launch(dataDir);
   try {
-    await expect(window.getByRole("heading", { name: "欢迎使用 SoloLog" })).toBeVisible();
-    await expect(window.getByRole("button", { name: "选择内容仓库" })).toBeEnabled();
+    await expect(window.getByRole("heading", { name: "欢迎使用 SoloBase" })).toBeVisible();
+    await window.getByRole("button", { name: "连接资料仓库" }).click();
+    const dialog = window.getByRole("dialog", { name: "设置" });
+    await expect(dialog.getByRole("button", { name: "克隆到空目录" })).toBeVisible();
+    await dialog.getByLabel("Git 远端地址").fill("https://secret@invalid.test/wiki");
+    await dialog.getByRole("button", { name: "检查已有目录" }).click();
+    await expect(dialog).toContainText("不含密码或令牌");
   } finally {
     await app.close();
   }
@@ -24,16 +29,21 @@ test("K-2 没有内容仓库时显示首次使用", async () => {
 
 test("浏览：目录树、正文渲染、大纲、导航、特殊目录、私有标记、过滤", async () => {
   const vault = makeFixtureVault();
+  mkdirSync(path.join(vault, "docs", "special"));
+  writeFileSync(path.join(vault, "docs", "special", "_index.md"), "---\ntitle: 专题\nspecial: true\n---\n\n专题正文\n");
   const dataDir = makeDataDir(vault);
   cleanup.push(vault, dataDir);
   const { app, window, errors } = await launch(dataDir);
   try {
-    // R-6 首页：工具栏标题是「首页」；右边栏只有「AI 助手」一个页签（没有大纲，U-1）
+    // R-6 知识库直接打开首篇，关于本站独立，AI 助手从右侧滑出。
     const reader = window.locator(".reader");
-    await expect(reader).toContainText("测试首页的正文");
-    await expect(window.locator(".toolbar .title")).toHaveText("首页");
-    await expect(window.locator(".doc-footer")).toContainText("_index.md");
-    await expect(window.locator(".inspector-dock").getByRole("tab")).toHaveText(["AI 助手"]);
+    await expect(articleTitle(window)).toHaveText("图片与图表");
+    await expect(treeItem(window, "关于")).toHaveCount(0);
+    await expect(window.locator(".inspector-dock").getByRole("tab")).toHaveText(["大纲", "属性"]);
+    await window.locator(".toolbar").getByRole("button", { name: "AI 助手" }).click();
+    await expect(window.locator(".el-drawer:visible")).toContainText("AI 助手");
+    await window.keyboard.press("Escape");
+    await expect(window.locator(".el-drawer:visible")).toHaveCount(0);
 
     // L-1、L-3、L-13 目录树：bookFlatSection 默认展开，私有文章带锁
     await expect(treeItem(window, "图片与图表")).toBeVisible();
@@ -85,10 +95,10 @@ test("浏览：目录树、正文渲染、大纲、导航、特殊目录、私�
       })
       .toBe("100");
 
-    // L-5、R-7 特殊目录：直接打开目录页，没有大纲、进度条和页脚；右边栏是目录属性和「AI 助手」（U-1）
-    await treeItem(window, "关于").click();
-    await expect(reader).toContainText("联系方式");
-    await expect(window.locator(".inspector-dock").getByRole("tab")).toHaveText(["属性", "AI 助手"]);
+    // L-5、R-7 特殊目录：直接打开目录页，没有大纲、进度条和页脚；右边栏是目录属性（U-1）
+    await treeItem(window, "专题").click();
+    await expect(reader).toContainText("专题正文");
+    await expect(window.locator(".inspector-dock").getByRole("tab")).toHaveText(["属性"]);
     await expect(window.locator(".inspector-dock .properties")).toContainText("默认展开");
     await expect(window.locator(".doc-footer")).toHaveCount(0);
     await expect(window.locator(".reading-progress")).toHaveCount(0);
@@ -173,22 +183,33 @@ test("U-1 外观是 macOS 的风格：只有浅色，系统是深色也不变；
   }
 });
 
-test("C-7 设置：知识库名称不能为空，改了显示在左边栏", async () => {
+test("C-7 CFG-01 设置含个人记忆，放弃后恢复，文库名称不能为空，改了显示在左边栏", async () => {
   const vault = makeFixtureVault();
   const dataDir = makeDataDir(vault);
   cleanup.push(vault, dataDir);
   const { app, window } = await launch(dataDir);
   try {
     const dialog = await openSettings(window);
-    const name = dialog.getByLabel("知识库名称");
+    await expect(dialog.getByRole("menuitem")).toHaveText(["资料仓库", "图床", "AI 助手", "个人记忆", "站点发布"]);
+    await dialog.getByRole("button", { name: "检查已有目录" }).click();
+    await expect(dialog).toContainText("本地文库可用");
+    const name = dialog.getByLabel("文库名称");
+    const original = await name.inputValue();
+    await name.fill("未保存的名称");
+    await expect(dialog).toContainText("有未保存的更改");
+    await dialog.getByRole("button", { name: "放弃更改" }).click();
+    await expect(dialog).toBeHidden();
+    await openSettings(window);
+    await expect(name).toHaveValue(original);
     await name.fill("  ");
     await dialog.getByRole("button", { name: "保存" }).click();
-    await expect(dialog).toContainText("知识库名称不能为空");
+    await expect(dialog).toContainText("文库名称不能为空");
     await name.fill("我的笔记");
     await dialog.getByRole("button", { name: "保存" }).click();
     await expect(dialog).toBeHidden();
-    await expect(window.locator(".vault-name")).toHaveText("我的笔记");
     await expect(window.locator(".message-bar")).toContainText("设置已保存");
+    await treeItem(window, "私有笔记").click();
+    await expect(window.locator(".toolbar .subtitle")).toHaveText("我的笔记");
   } finally {
     await app.close();
   }
@@ -362,7 +383,7 @@ test("R-9 重启后打开上次最后看的文章", async () => {
   }
 });
 
-test("地址里的路径只和真实的文件差大小写：照常显示标题，地址换成真实的写法（M5 复核）", async () => {
+test("地址里的路径只和真实的文件差大小写：照常显示标题，地址换成真实的写法", async () => {
   test.skip(process.platform === "linux", "Linux 的文件系统分大小写，打开的不是同一个文件");
   const vault = makeFixtureVault();
   const dataDir = makeDataDir(vault);
@@ -392,9 +413,26 @@ test("K-5 重新加载读到外面新增的文章", async () => {
   try {
     await expect(treeItem(window, "图片与图表")).toBeVisible();
     writeFileSync(path.join(vault, "docs", "示例 demo", "new.md"), "---\ntitle: 新文章\n---\n正文\n");
-    await window.getByRole("button", { name: "重新加载" }).click();
+    await reloadLibrary(window);
     await expect(treeItem(window, "新文章")).toBeVisible();
     await expect(window.locator(".message-bar")).toContainText("已重新加载全部文章");
+  } finally {
+    await app.close();
+  }
+});
+
+test("D-2 端到端测试能操作页面，上次最大化也不显示窗口或抢焦点", async () => {
+  const dataDir = makeDataDir();
+  cleanup.push(dataDir);
+  writeFileSync(path.join(dataDir, "window-state.json"), JSON.stringify({ isMaximized: true }));
+  const { app, window } = await launch(dataDir);
+  try {
+    await window.getByRole("button", { name: "连接资料仓库" }).click();
+    await expect(window.getByRole("dialog", { name: "设置" })).toBeVisible();
+    const windows = await app.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows().map(win => ({ visible: win.isVisible(), focused: win.isFocused() })),
+    );
+    expect(windows).toEqual([{ visible: false, focused: false }]);
   } finally {
     await app.close();
   }

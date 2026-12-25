@@ -26,14 +26,14 @@ async function waitReady(core: Awaited<ReturnType<typeof createCore>>): Promise<
   throw new Error("索引一直没建好");
 }
 
-describe("MCP 模式不写数据目录（M-1，M5 核查）", () => {
+describe("MCP 模式不写数据目录（M-1）", () => {
   it("M-1 设置里的路径不规范、--vault 另给了仓库时都只在内存里；建索引、读文章、写文章后数据目录里还是只有原来的文件", async () => {
     const vault = await makeVault({ "docs/a/_index.md": "---\ntitle: A\n---\n", "docs/a/b.md": "---\ntitle: B\n---\n\n正文 goroutine\n" });
     const other = await makeVault({ "docs/x/_index.md": "---\ntitle: X\n---\n" });
     const dataDir = await tempDir("data");
     // 设置里存的路径带多余的 ..（规范后会变）
     const messy = path.join(vault, "docs", "..");
-    const settingsText = `${JSON.stringify({ vaultPath: messy, legacyImported: true })}\n`;
+    const settingsText = `${JSON.stringify({ vaultPath: messy })}\n`;
     await fs.writeFile(path.join(dataDir, "settings.json"), settingsText);
 
     const core = await createCore({ dataDir, mode: "mcp", logger: silentLogger, watch: false, index: true });
@@ -42,7 +42,7 @@ describe("MCP 模式不写数据目录（M-1，M5 核查）", () => {
     expect((await core.search.fulltext("goroutine")).map((hit) => hit.path)).toEqual(["a/b.md"]);
     await core.state.get();
     const doc = await core.vault.readDoc("a/b.md");
-    await core.vault.updateDoc("a/b.md", { body: "改过\n" }, doc.version);
+    await core.vault.saveDoc("a/b.md", "改过\n", doc.version);
     await expect(core.settings.save({ vaultName: "x" })).rejects.toThrow("MCP 服务不能改应用的设置");
     await core.close();
     expect(await filesIn(dataDir)).toEqual(["settings.json"]);
@@ -67,7 +67,7 @@ describe("MCP 模式不写数据目录（M-1，M5 核查）", () => {
   });
 });
 
-describe("和应用并存：写锁（M-5，M5 核查 L1）", () => {
+describe("和应用并存：写锁（M-5）", () => {
   it("M-5 同一个进程里的两个 core 带同一个版本号同时保存同一篇：一个成功，另一个报版本号已变（真正跨进程的见 mcp 的 stdio 测试、util/vaultLock 的测试）", async () => {
     const vault = await makeVault({ "docs/a/_index.md": "---\ntitle: A\n---\n", "docs/a/b.md": "---\ntitle: B\n---\n\n原来\n" });
     const first = await createCore({ dataDir: await tempDir("data"), mode: "mcp", logger: silentLogger, watch: false, index: false, vaultPath: vault });
@@ -77,7 +77,7 @@ describe("和应用并存：写锁（M-5，M5 核查 L1）", () => {
         const { version } = await first.vault.readDoc("a/b.md");
         const results = await Promise.allSettled([
           first.vault.saveDoc("a/b.md", `第一个 ${round}\n`, version),
-          second.vault.updateDoc("a/b.md", { body: `第二个 ${round}\n` }, version),
+          second.vault.saveDoc("a/b.md", `第二个 ${round}\n`, version),
         ]);
         const ok = results.filter((result) => result.status === "fulfilled");
         expect(ok).toHaveLength(1);
@@ -98,8 +98,8 @@ describe("和应用并存：写锁（M-5，M5 核查 L1）", () => {
       for (let round = 0; round < 5; round += 1) {
         const name = `同名 ${round}`;
         const results = await Promise.allSettled([
-          first.vault.createDoc("a", name, { title: name, body: "一\n", private: true }),
-          second.vault.createDoc("a", name, { title: name, body: "二\n", private: true }),
+          first.vault.createDoc("a", name),
+          second.vault.createDoc("a", name),
         ]);
         expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
         const rejected = results.find((result) => result.status === "rejected");
@@ -112,7 +112,7 @@ describe("和应用并存：写锁（M-5，M5 核查 L1）", () => {
   });
 });
 
-describe("M-2 搜索限定目录（M5 核查 M2）", () => {
+describe("M-2 搜索限定目录", () => {
   it("M-2 目录在排序、截断之前筛：目录外命中再多，目录里的也不会被挤掉", async () => {
     const files: Record<string, string> = { "docs/in/_index.md": "---\ntitle: 里面\n---\n", "docs/out/_index.md": "---\ntitle: 外面\n---\n" };
     for (let index = 0; index < 30; index += 1) {

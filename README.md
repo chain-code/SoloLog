@@ -15,13 +15,15 @@
 
 ## 能做什么
 
+**开发版 SoloBase 阶段 6**　六库可以分层阅读、检索、关联和查看版本。收集箱支持文章、工具、Skill、Agent 和工作流，公开 GitHub 仓库可直接收藏。首次启用前请在副本上核对，并停用各设备和脚本的旧上传、旧 Hugo 入口。新上传会核对私有资料、待办和文件原件，上传不会发布站点。本机项目支持只读提炼，预览后存入私有待办。助手可选择引用、按版本改文和撤销。MCP 客户端按登记授权，可直接投递到收集箱。可从详情或项目对话核对安装计划，在本机启用工作流。工具原件只核对与定位，网址确认后打开。使用 Skill、试用 Agent 或逐步运行工作流后可保存私有待办。项目证据、问答、安装记录和运行回执不进公开站。发布时可选择要更新的栏目，其他栏目沿用已核实的公开版本，转私有内容仍会撤下。首次接管已有站点须重审全站。请先在副本核对旧地址与站点内容。详见[阶段记录](docs/proposals/workspace/07-rollout.md)。
+
 - **阅读、写作**：左边是内容仓库的目录树，中间是正文（Marko 编辑器，Typora 式的所见即所得），右边是大纲、属性和 AI 助手。不分阅读、编辑模式，正文一直可以改，停手 1 秒自动保存；文章和目录的新建、重命名、移动、删除随时可用。front matter 只改动到的那个字段，其余一字不动。
 - **图片自动进图床**：粘贴、拖进正文的图片直接传到阿里云 OSS，正文里写网址，不存进仓库。密钥加密存在这台电脑上，配置可以从 PicGo 导入。
 - **搜索**：全文搜索标题和正文（中文不用分词），结果带小节和上下文。
 - **AI**：用这台电脑上装好、登录好的 Claude Code、Codex 或 DeepSeek Harness，不填密钥。右边栏问知识库（回答带出处）；选中一段文字可以问 AI、AI 搜索（联网）、翻译、复制；给文章建议标题和目录。
 - **MCP 服务**：在 Claude Code、Codex、DeepSeek Harness 里登记一次，它们就能搜索、读、写这个知识库。登记的写法在设置的「MCP 服务」页，一键复制。
 - **外部改动自动跟上**：在别的编辑器里改了、`git pull` 了、AI 工具经 MCP 写了，目录树和正在看的文章自动刷新；正在改的文章被外面改了时弹冲突窗口，不会覆盖。
-- **上传**：一键把内容仓库 `git add`、`commit`、`pull`、`push`，几台电脑之间靠它同步；上传前可以看「未上传的改动」和每个文件的差异。
+- **上传**　先查看未上传的差异，核对目标仓库、访问范围和待推历史，再提交核准的文件、合并远端更新并推送。
 - **发布**：在 Hugo 工程里构建，检查私有文章没有进站点，再把部署仓库提交、推送。以前发布过、后来改成私有的文章，旧页面和旧搜索数据会被找出来，可以一键删掉再发布。
 - 每个任务都有阶段条和实时日志，可以取消。
 
@@ -64,7 +66,7 @@ Document/                 内容仓库（名字随意）
 ```
 
 - `docs/` 下的每个文件夹是 Hugo 的一个 section，标题、排序写在它的 `_index.md` 里；在 SoloLog 里新建的目录都会带上这个文件。
-- front matter 只写 `title`、`weight`、`draft`、`bookFlatSection`、`bookCollapseSection`，以及文章模板里的字段（模板在设置里改）；别的字段、Hugo 的短代码原样保留。正文是标准 Markdown，文章之间用相对链接。
+- front matter 只写 `title`、`weight`、`draft`、`bookFlatSection`、`bookCollapseSection`，新建和补头使用固定文章头；别的字段、Hugo 的短代码原样保留。正文是标准 Markdown，文章之间用相对链接。
 - **私有就是 `draft: true`**：在文章属性里打开「私有」开关。文章留在内容仓库里，照常能看、能改、能搜，只是 Hugo 默认不构建草稿，博客上看不到。目录页设成私有时，Hugo 照样发布目录里没写 `draft` 的文章，所以里面的文章要各自设为私有，发布前会检查。私有文章也会跟着「上传」推到 GitHub，所以内容仓库请用 GitHub 的私有仓库。
 
 ### Hugo 工程
@@ -99,6 +101,7 @@ publishDir = "../<用户名>.github.io"   # 部署仓库
 - 做什么：[docs/features.md](docs/features.md)（功能编号如 `E-3` 都指它）
 - 怎么做：[docs/architecture.md](docs/architecture.md)
 - 重构的计划和进度：[docs/refactor-plan.md](docs/refactor-plan.md)
+- [SoloBase 重构设计与审查记录](docs/proposals/workspace/README.md)（桌面和只读主题同步到阶段 4，纯旧文库可继续使用原发布流程）
 
 Electron + TypeScript，要求 Node 24。
 
@@ -140,7 +143,8 @@ Claude Code 和 Codex 共用一份工作约定 `.harness/agent-protocol/working-
 
 - 约定只改 `working-agreement.md`，两个入口文件不复制正文。
 - 它每次会话都进上下文，只放 AI 自己推断不出、几乎每个任务都用得上的规则；做法细节写进 `docs/`，约定里只指路。新加一条前先问它是否仍然必要，过时就删。
-- 加技能（skill）：正文放 `.harness/<名字>/SKILL.md`，在 `CLAUDE.md`、`AGENTS.md` 各加一条入口（用户怎么说 → 读哪个文件），两边不复制正文。现有的：发版（`.harness/release/`）。
+- 所有代码实现自动遵循 [ub-mode](.harness/ub-mode/SKILL.md)，无需手动调用。质量工具的安装和用法见技能正文。
+- 加技能（skill）时，正文放 `.harness/<名字>/SKILL.md`，在 `CLAUDE.md`、`AGENTS.md` 各加一条入口，两边不复制正文。发版和维护应用内 AI 分别见 [release](.harness/release/SKILL.md) 和 [ai-assistant](.harness/ai-assistant/SKILL.md)。
 
 ### 目录
 
@@ -154,7 +158,6 @@ vendor/         Marko 的包
 .harness/       Claude Code、Codex 共用的工作约定和技能
 ```
 
-旧版（Tauri）的代码在 M3 删掉了，要看的话在 git 历史里（标签 `v0.1.0-tauri`）。
 
 ## 许可
 

@@ -8,27 +8,24 @@ import type { Platform } from "./router.ts";
 
 export interface PlatformOptions {
   dataDir: string;
-  isDev: boolean;
   events: EventEmitter;
   getWindow(): BrowserWindow | null;
 }
 
 /**
- * 路由用的平台能力的 Electron 实现：应用信息、系统文件夹选择器（C-1、K-2）、系统浏览器（R-5）、
+ * 路由用的平台能力的 Electron 实现：系统文件夹选择器（C-1、K-2）、系统浏览器（R-5）、
  * 原生右键菜单（L-8、L-11）、起 MCP 服务的命令（C-8）。
  */
 export function createPlatform(options: PlatformOptions): Platform {
   return {
     events: options.events,
-    appInfo: () => ({
-      version: app.getVersion(),
-      platform: process.platform,
-      dataDir: options.dataDir,
-      isDev: options.isDev,
-    }),
-    async pickFolder(title) {
+    platform: process.platform,
+    async pickFolder(title, existingOnly) {
       const window = options.getWindow();
-      const dialogOptions: Electron.OpenDialogOptions = { title, properties: ["openDirectory", "createDirectory"] };
+      const dialogOptions: Electron.OpenDialogOptions = {
+        title,
+        properties: existingOnly ? ["openDirectory"] : ["openDirectory", "createDirectory"],
+      };
       const result = window
         ? await dialog.showOpenDialog(window, dialogOptions)
         : await dialog.showOpenDialog(dialogOptions);
@@ -59,7 +56,7 @@ export function createPlatform(options: PlatformOptions): Platform {
  * 按主进程的包（packages/app/out/main/）找，不按 getAppPath（直接用 electron 跑 out/main/index.js 时它是 out/main）。
  * 问答时交给 AI 工具的也是它（A-1，7.1 节）。
  */
-export function mcpLaunch(dataDir: string): McpLaunch {
+function mcpLaunch(dataDir: string): McpLaunch {
   const script = app.isPackaged
     ? path.join(process.resourcesPath, "mcp", "sololog-mcp.mjs")
     : path.resolve(import.meta.dirname, "..", "..", "..", "mcp", "dist", "sololog-mcp.mjs");

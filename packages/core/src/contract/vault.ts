@@ -83,8 +83,20 @@ export interface VaultState {
   lastOpened: string | null;
 }
 
+export interface SaveReceipt {
+  binding: string;
+  type: "draft" | "bookmark" | "tool";
+  id: string;
+  version: string;
+}
+export interface ManagedChange {
+  workspace?: boolean;
+  scope?: "inbox" | "catalog" | "both";
+  receipts?: SaveReceipt[];
+}
+
 /** 内容仓库在外面被改了（K-3）：新的目录树，和变了、删了的文件（相对 docs/，首页是 ""）；bulk 表示整体变了 */
-export interface VaultChangedEvent {
+export interface VaultChangedEvent extends ManagedChange {
   tree: TreeNode[];
   changed: string[];
   removed: string[];

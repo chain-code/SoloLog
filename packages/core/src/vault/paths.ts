@@ -3,23 +3,16 @@ import path from "node:path";
 import isPathInside from "is-path-inside";
 import mime from "mime";
 import { AppError } from "../contract/errors.ts";
-
-/** K-4 的图片白名单（扩展名）；类型名由 mime 库查 */
-const IMAGE_EXTENSIONS = new Set(["svg", "png", "jpg", "jpeg", "gif", "webp", "bmp", "avif"]);
+import { IMAGE_EXTENSIONS } from "../contract/images.ts";
 
 /** 扩展名（小写，不含点）；没有扩展名、或只有点开头的名字时为空串 */
-export function extensionOf(relPath: string): string {
+function extensionOf(relPath: string): string {
   return path.posix.extname(relPath).slice(1).toLowerCase();
 }
 
 export function imageContentType(relPath: string): string | null {
   const extension = extensionOf(relPath);
   return IMAGE_EXTENSIONS.has(extension) ? mime.getType(extension) : null;
-}
-
-/** 应用读写的文件类型（K-4）：.md 和白名单里的图片；其余为 null */
-export function contentTypeOf(relPath: string): string | null {
-  return isMarkdownPath(relPath) ? `${mime.getType("md")}; charset=utf-8` : imageContentType(relPath);
 }
 
 export function isMarkdownPath(relPath: string): boolean {

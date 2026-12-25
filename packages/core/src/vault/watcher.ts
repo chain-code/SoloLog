@@ -1,17 +1,20 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { type FSWatcher, watch } from "chokidar";
+import type { ManagedChange, SaveReceipt } from "../contract/vault.ts";
+import { ManagedChanges, managedScope } from "./managedChanges.ts";
 import type { Logger } from "../logger.ts";
 import { isTempFile } from "../util/fsx.ts";
 import { versionOf } from "../util/hash.ts";
+import { reservedNames as managed } from "./format.ts";
 
 /** 攒一批事件的时间（K-3：变化停下约 0.3 秒后处理一次） */
-export const SETTLE_MS = 300;
+const SETTLE_MS = 300;
 /** 一批里超过这么多路径（如 git pull）就当作整体变了 */
-export const BULK_LIMIT = 200;
+const BULK_LIMIT = 200;
 
 /** 一批外部改动（docs/architecture.md 3.5 节）。路径相对 docs/，根目录的首页是 "" */
-export interface VaultChangeBatch {
+export interface VaultChangeBatch extends ManagedChange {
   changed: string[];
   removed: string[];
   /** 目录有变化或一次改了很多：整棵树都要重读 */
@@ -26,8 +29,15 @@ export function isIgnoredPath(file: string): boolean {
   return name.startsWith(".") || isTempFile(name);
 }
 
+function ignored(root: string, home: string, file: string) {
+  const resolved = path.resolve(file);
+  if (resolved === root || resolved === home || resolved === path.join(root, ".solobase")) return false;
+  const first = path.relative(root, file).split(path.sep)[0];
+  return (first !== "docs" && !managed.includes(first)) || isIgnoredPath(file);
+}
+
 /**
- * 监听内容仓库（K-3）：chokidar 监听 docs/ 和根目录的 _index.md；事件攒 0.3 秒处理一次。
+ * 监听知识库和待办、Skill 的独立区域。非文章区只发变更信号，绝不读二进制建索引。
  * 自己写的文件由 vault 记下「路径 → 哈希」，内容一样的事件跳过（只靠哈希，不靠时间窗口）。
  */
 export class VaultWatcher {
@@ -40,10 +50,23 @@ export class VaultWatcher {
   readonly #selfWrites = new Map<string, string>();
   readonly #selfRemovals = new Set<string>();
   #dirEvent = false;
+  readonly #managed = new ManagedChanges();
+  readonly #invalidate: (articles: boolean) => void;
+  #ready = false;
+  #failed = false;
   #timer: NodeJS.Timeout | undefined;
   #watcher: FSWatcher | null = null;
 
-  constructor(vaultRoot: string, onBatch: (batch: VaultChangeBatch) => void, logger: Logger) {
+  get reliable() {
+    return this.#ready && !this.#failed && !!this.#watcher;
+  }
+
+  noteSaved(receipt: SaveReceipt, edits: {key:string; after:string|null}[]) {
+    if (this.reliable) this.#managed.note(receipt,edits);
+  }
+
+  constructor(vaultRoot: string, onBatch: (batch: VaultChangeBatch) => void, logger: Logger, invalidate: (articles:boolean) => void = () => {}) {
+    this.#invalidate = invalidate;
     this.#root = path.resolve(vaultRoot);
     this.#docs = path.join(this.#root, "docs");
     this.#home = path.join(this.#root, "_index.md");
@@ -55,19 +78,34 @@ export class VaultWatcher {
     if (this.#watcher) {
       return;
     }
-    this.#watcher = watch([this.#docs, this.#home], {
+    this.#watcher = watch(this.#root, {
       ignoreInitial: true,
       atomic: true,
-      ignored: (file: string) => isIgnoredPath(file),
+      followSymlinks: false,
+      ignored: (file: string) => ignored(this.#root, this.#home, file),
     });
+    this.#watcher.on("ready", () => { this.#ready = true; });
     this.#watcher.on("all", (event, file) => {
+      const key = path.relative(this.#root,file).split(path.sep).join("/");
+      if (managed.includes(key.split("/")[0])) {
+        const scope = managedScope(key);
+        if (scope !== "inbox") this.#invalidate(scope === "both");
+        this.#managed.add(key);
+        this.#schedule();
+        return;
+      }
+      this.#invalidate(true);
       if (event === "addDir" || event === "unlinkDir") {
         this.#dirEvent = true;
       }
       this.#pending.add(path.resolve(file));
       this.#schedule();
     });
-    this.#watcher.on("error", (error) => this.#logger.warn("文件监听出错", error));
+    this.#watcher.on("error", error => {
+      this.#failed = true;
+      this.#invalidate(true);
+      this.#logger.warn("文件监听出错", error);
+    });
   }
 
   async close(): Promise<void> {
@@ -115,6 +153,7 @@ export class VaultWatcher {
   }
 
   async #flush(): Promise<void> {
+    const managed = this.#managed.take(this.#root);
     const files = [...this.#pending];
     this.#pending.clear();
     const bulk = this.#dirEvent || files.length > BULK_LIMIT;
@@ -148,8 +187,9 @@ export class VaultWatcher {
       }
       changed.push(relative);
     }
-    if (bulk || changed.length > 0 || removed.length > 0 || own.changed.length > 0 || own.removed.length > 0) {
-      this.#onBatch({ changed, removed, bulk, own });
+    const changes = await managed;
+    if (changes.workspace || bulk || changed.length > 0 || removed.length > 0 || own.changed.length > 0 || own.removed.length > 0) {
+      this.#onBatch({ changed, removed, bulk, own, ...changes });
     }
   }
 }

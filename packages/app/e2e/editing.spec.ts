@@ -152,9 +152,16 @@ test("E-6 E-4 冲突窗口不选就关掉：不再自动存，点「有冲突」
     await conflict.locator(".el-dialog__headerbtn").click();
     await expect(conflict).toBeHidden();
 
+    // WS-02：换库同样不能绕开离开前保存，取消时仍在当前文章。
+    const ask = window.locator(".el-message-box");
+    await window.locator(".sb-nav").getByRole("button", { name: "工具库" }).click();
+    await expect(ask).toContainText(LEAVE);
+    await ask.getByRole("button", { name: "取消" }).click();
+    await expect(window.locator(".reader")).toContainText("接着改的。");
+    await expect(saveStatus(window)).toHaveText("有冲突");
+
     // 换文章：存不进去，先问；默认焦点在「取消」上（U-4）
     await treeItem(window, "图片与图表").click();
-    const ask = window.locator(".el-message-box");
     await expect(ask).toContainText(LEAVE);
     await expect(ask.getByRole("button", { name: "取消" })).toBeFocused();
     await ask.getByRole("button", { name: "取消" }).click();
@@ -329,25 +336,34 @@ test("L-9 拖文章：按 Esc 取消、拖到正文区松开都不移动，目�
   }
 });
 
-test("L-7 新建文章：「＋」只在鼠标移到目录那一行时出现（通用规则 10）；按模板生成，建好后打开", async () => {
+test("L-7 新建文章：目录行＋直接在该目录按模板生成，建好后打开", async () => {
   const { app, window, vault } = await start();
   try {
     await expect(treeItem(window, "图片与图表")).toBeVisible();
     const section = treeItem(window, "第二个目录");
-    const plus = section.getByRole("button", { name: "新建文章" });
-    await expect(plus).toBeHidden();
-    // 刚启动时目录树还在展开默认展开的目录（有动画），这一行会往下挪、离开鼠标：移上去点不到就再移上去
-    await expect(async () => {
-      await section.hover();
-      await plus.click({ timeout: 1000 });
-    }).toPass();
-    const prompt = window.locator(".el-message-box");
-    await expect(prompt).toContainText("在「第二个目录」目录下新建文章");
-    await prompt.locator("input").fill("我的 新文章");
-    await prompt.getByRole("button", { name: "确定" }).click();
+    const plus = section.getByRole("button", { name: "在「第二个目录」中新建" });
+    await expect(plus).toBeVisible();
+    await plus.click();
+    const menu = window.locator(".folder-menu:visible");
+    await expect(menu.getByRole("button")).toHaveCount(2);
+    await expect(menu.getByRole("combobox")).toHaveCount(0);
+    await menu.getByRole("button", { name: "新建文章" }).click();
+    await expect(menu.getByRole("combobox")).toHaveCount(0);
+    await menu.getByRole("textbox", {name:"文章标题"}).fill("我的 新文章");
+    await menu.getByRole("button", { name: "创建" }).click();
     await expect(articleTitle(window)).toHaveText("我的-新文章");
     await expect(window.locator(".message-bar")).toContainText("文章创建成功");
     expect(readVaultFile(vault, "docs/second/我的-新文章.md")).toContain('title: "我的-新文章"');
+    await window.getByRole("button",{name:"新建到指定目录"}).click();
+    await expect(menu.getByRole("combobox",{name:"新建位置"})).toBeVisible();
+    const selectedFolder = menu.locator(".el-select__wrapper");
+    await expect(selectedFolder).toContainText("第二个目录");
+    await selectedFolder.click();
+    const root = window.getByRole("option",{name:"知识库 · 根目录"});
+    await expect(root).toBeVisible();
+    await root.click();
+    await expect(menu.getByRole("button",{name:"新建文章"})).toBeDisabled();
+    await expect(menu.getByRole("button",{name:"新建目录"})).toBeEnabled();
   } finally {
     await app.close();
   }
@@ -367,14 +383,14 @@ test("L-9 把文章拖到别的目录上移动", async () => {
   }
 });
 
-test("K-3 外面删了正在看的文章：没改过就回首页；正在改的接着保存会重新创建它，私有不丢", async () => {
+test("K-3 外面删了正在看的文章：没改过就返回知识库；正在改的接着保存会重新创建它，私有不丢", async () => {
   const { app, window, vault } = await start();
   const secret = path.join(vault, "docs", "secret.md");
   try {
     await treeItem(window, "另一篇文章").click();
     await expect(articleTitle(window)).toHaveText("另一篇文章");
     rmSync(path.join(vault, ...OTHER.split("/")));
-    await expect(window.locator(".message-bar")).toContainText("文章已在外部被删除或移走，已回到首页");
+    await expect(window.locator(".message-bar")).toContainText("文章已在外部被删除或移走，已返回知识库");
     await expect(treeItem(window, "另一篇文章")).toHaveCount(0);
 
     await treeItem(window, "私有笔记").click();
@@ -453,18 +469,20 @@ test("E-2 E-3 文件里本来就写着「## 1\\.」的标题：打开不算改�
   }
 });
 
-test("E-12 首页、目录页的正文同样直接改、自动保存", async () => {
+test("E-12 关于本站在外层编辑 Markdown，正文与原文件同步，不改动历史首页", async () => {
   const { app, window, vault } = await start();
   try {
-    await expect(window.locator(".reader")).toContainText("测试首页的正文");
-    await typeAtEnd(window, "首页加的。");
-    await expect.poll(() => readVaultFile(vault, "_index.md")).toContain("首页加的。");
-    expect(readVaultFile(vault, "_index.md").startsWith("---\ntitle: Home\n---\n")).toBe(true);
-
-    await treeItem(window, "关于").click();
+    const home = readVaultFile(vault, "_index.md");
+    await expect(treeItem(window, "图片与图表")).toBeVisible();
+    await expect(treeItem(window, "关于")).toHaveCount(0);
+    await window.locator(".sb-nav").getByRole("button", {name:"关于本站"}).click();
     await expect(window.locator(".reader")).toContainText("联系方式");
-    await typeAtEnd(window, "目录页加的。");
-    await expect.poll(() => readVaultFile(vault, "docs/about/_index.md")).toContain("目录页加的。");
+    await window.getByRole("button",{name:"Markdown",exact:true}).click();
+    await window.getByRole("textbox",{name:"关于本站 Markdown"}).fill("## 自由发挥\n\n**联系我**");
+    await expect.poll(() => readVaultFile(vault, "docs/about/_index.md")).toContain("**联系我**");
+    await window.getByRole("button",{name:"正文",exact:true}).click();
+    await expect(window.locator(".reader")).toContainText("联系我");
+    expect(readVaultFile(vault, "_index.md")).toBe(home);
     expect(readVaultFile(vault, "docs/about/_index.md").startsWith("---\ntitle: 关于\nspecial: true\nweight: 9\n---\n")).toBe(true);
   } finally {
     await app.close();

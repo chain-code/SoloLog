@@ -1,0 +1,61 @@
+{{/* RES-01、RES-07 收藏与工具的单页只读详情。旧工具页签锚点保留。 */}}
+{{ $fields := .Params.fields }}
+{{ $card := .Params.card }}
+{{ $tool := eq .Section "tools" }}
+{{ $files := and $tool .Params.files }}
+{{ $names := slice }}
+{{ range .Ancestors.Reverse }}
+  {{ if and (not .IsHome) (ne . .FirstSection) }}{{ $names = $names | append .Title }}{{ end }}
+{{ end }}
+<main id="content" class="sb-card-detail">
+  <header>
+    <a href="{{ .FirstSection.RelPermalink }}">{{ partial "solobase/icon" "ArrowLeft" }}
+      {{ if $tool }}全部工具{{ else }}全部收藏{{ end }}
+    </a>
+  </header>
+  <div class="sb-card-access">
+    <span class="sb-card-icon {{ $card.tone }}">{{ partial "solobase/icon" $card.icon }}</span>{{ $card.kind }}
+  </div>
+  <h1 {{ if and $tool (not $files) }}id="files"{{ end }}>{{ .Title }}</h1>
+  <dl class="sb-card-fields" id="usage">
+    <div><dt>所在目录</dt><dd>{{ if $names }}{{ delimit $names " / " }}{{ else }}根目录{{ end }}</dd></div>
+    {{ if $tool }}
+      {{ range $field := hugo.Data.reading.fields.tools }}
+        {{ with index $fields (lower $field.key) }}
+          <div id="{{ $field.key }}">
+            <dt>{{ $field.title }}</dt>
+            <dd>{{ if in (slice "url" "sourceUrl") $field.key }}<a href="{{ . }}" rel="noreferrer noopener" target="_blank">{{ . }}</a>{{ else }}{{ . }}{{ end }}</dd>
+          </div>
+        {{ end }}
+      {{ end }}
+    {{ else }}
+      <div><dt>原链接</dt><dd><a href="{{ $fields.url }}" rel="noreferrer noopener" target="_blank">{{ $fields.url }}</a></dd></div>
+      <div><dt>简介</dt><dd>{{ $fields.description }}</dd></div>
+    {{ end }}
+  </dl>
+  {{ if $fields.fetchedat }}
+    <section class="sb-card-facts">
+      <h2>仓库数据<small>更新于 <time datetime="{{ $fields.fetchedat }}">{{ $fields.fetchedat }}</time></small></h2>
+      <dl>
+        {{ range hugo.Data.reading.fields.bookmarks }}
+          {{ if in (slice "url" "description" "fetchedAt") .key }}{{ continue }}{{ end }}
+          {{ $value := index $fields (lower .key) }}
+          <div>
+            <dt>{{ .title }}</dt>
+            <dd>{{ if eq .key "pushedAt" }}{{ with $value }}<time datetime="{{ . }}">{{ . }}</time>{{ else }}—{{ end }}{{ else if eq $value "" }}—{{ else }}{{ $value }}{{ end }}</dd>
+          </div>
+        {{ end }}
+      </dl>
+    </section>
+  {{ end }}
+  {{ with $files }}
+    <section id="files">
+      <h2>组成文件 · {{ len . }}</h2>
+      <dl class="sb-card-fields">{{ range . }}<div><dt>{{ .displayName }}</dt><dd>{{ .purpose }}</dd></div>{{ end }}</dl>
+    </section>
+  {{ end }}
+  <section id="relations">
+    <h2>关联资源</h2>
+    {{ partial "solobase/relations" . }}
+  </section>
+</main>

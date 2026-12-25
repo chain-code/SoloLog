@@ -133,7 +133,6 @@ describe("E-3 拆分和拼回文件", () => {
 
 const vault = process.env.SOLOLOG_TEST_VAULT;
 
-/** 真实仓库副本的往返测试（M2 的完成标准）：设了 SOLOLOG_TEST_VAULT 才跑 */
 describe.skipIf(!vault)("E-3、E-7 真实仓库副本的往返", () => {
   async function markdownFiles(dir: string): Promise<string[]> {
     const entries = await fs.readdir(dir, { withFileTypes: true });

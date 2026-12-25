@@ -1,0 +1,14 @@
+{{/* RES-09 默认刷新会丢掉片段。旧地址保留公开正文供禁用脚本的读者浏览。 */}}
+<!doctype html>
+<html lang="zh-CN">
+{{ with .Page }}
+  {{ partial "head" . }}
+  <body>
+    <script>location.replace(document.querySelector('link[rel="canonical"]').href + location.hash)</script>
+    {{ partial "navbar" . }}
+    {{ if eq .Section "docs" }}{{ partial "solobase/article" . }}
+    {{ else if .Params.card }}{{ partial "solobase/bookmark" . }}
+    {{ else }}{{ partial "solobase/resource" . }}{{ end }}
+  </body>
+{{ end }}
+</html>

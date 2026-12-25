@@ -24,7 +24,7 @@ export function onAnswerLinkClick(event: MouseEvent, handlers: AnswerLinkHandler
     return;
   }
   const href = link.getAttribute("href") ?? "";
-  // 按首页的位置解析：首页按 docs/ 解析，路径就是相对 docs/ 的
+  // 回答中的文章路径以 docs/ 为基准
   const doc = resolveDocHref("", href);
   if (doc) {
     handlers.onDoc(doc.path, doc.anchor);

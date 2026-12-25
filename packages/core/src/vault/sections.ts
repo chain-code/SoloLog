@@ -1,4 +1,4 @@
-import { promises as fs } from "node:fs";
+import { type Dirent, promises as fs } from "node:fs";
 import path from "node:path";
 import { AppError } from "../contract/errors.ts";
 import { cleanName } from "../contract/names.ts";
@@ -36,7 +36,7 @@ export async function createSection(context: VaultContext, parentPath: string, n
   return { path: path.posix.join(parent.relative, folder) };
 }
 
-async function requireSection(context: VaultContext, sectionPath: string): Promise<{ dir: string; relative: string }> {
+export async function requireSection(context: VaultContext, sectionPath: string): Promise<{ dir: string; relative: string }> {
   const section = await resolveSectionDir(context.vaultRoot, sectionPath);
   if (!section.relative) {
     throw new AppError("bad_request", "docs 目录本身不能这样操作");
@@ -45,7 +45,7 @@ async function requireSection(context: VaultContext, sectionPath: string): Promi
 }
 
 /** 文件夹改名或挪地方：记下里面每个文件的新旧位置，免得监听当成外部改动；失败时收回记号 */
-async function moveFolder(context: VaultContext, from: string, to: string): Promise<void> {
+export async function moveFolder(context: VaultContext, from: string, to: string): Promise<void> {
   const files = await listFiles(from);
   const noted: string[] = [];
   for (const file of files) {
@@ -102,19 +102,17 @@ export async function moveSection(context: VaultContext, sectionPath: string, pa
 }
 
 /** 目录里有几篇文章、几个子目录（L-11 删除前的确认）；目录页不算文章，. 开头的不算 */
-export async function sectionStats(context: VaultContext, sectionPath: string): Promise<SectionStats> {
-  const section = await requireSection(context, sectionPath);
-  const entries = await fs.readdir(section.dir, { withFileTypes: true, recursive: true });
+export function countEntries(dir: string, entries: Dirent[]): SectionStats {
   let articles = 0;
   let sections = 0;
   for (const entry of entries) {
-    const relative = path.relative(section.dir, path.join(entry.parentPath, entry.name));
+    const relative = path.relative(dir, path.join(entry.parentPath, entry.name));
     if (relative.split(path.sep).some((part) => isIgnoredPath(part))) {
       continue;
     }
     if (entry.isDirectory()) {
       sections += 1;
-    } else if (entry.isFile() && entry.name.toLowerCase().endsWith(".md") && entry.name !== INDEX) {
+    } else if (entry.isFile() && entry.name.toLowerCase().endsWith(".md") && entry.name.toLowerCase() !== INDEX) {
       articles += 1;
     }
   }

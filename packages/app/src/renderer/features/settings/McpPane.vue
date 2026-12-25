@@ -1,13 +1,14 @@
 <script setup lang="ts">
-import type { McpCommand } from "@sololog/core/contract";
+import { AI_TOOLS, type AiTool, type McpCommand, type McpView } from "@sololog/core/contract";
 import { useClipboard } from "@vueuse/core";
 import { ElAlert, ElButton, ElSkeleton } from "element-plus";
 import { Check, Copy } from "lucide-vue-next";
 import { computed, onMounted, ref } from "vue";
 import { api, messageOf } from "../../api/index.ts";
+import McpClients from "./McpClients.vue";
 
 /**
- * 设置的「MCP 服务」页（C-8）：在各家 AI 工具里登记 SoloLog 的 MCP 服务（M-1）的写法，都可以一键复制。
+ * 主导航的「MCP 服务」面板（C-8）：在各家 AI 工具里登记 MCP 服务（M-1）的写法，都可以一键复制。
  * 写法由主进程按这台电脑拼好（settings.mcpCommand），这里只显示。
  * 复制用 VueUse：剪贴板接口不行时它自己退回 execCommand，不报失败；Electron 里两种都可用（权限只放开了剪贴板写入）。
  */
@@ -22,6 +23,11 @@ interface Snippet {
 }
 
 const command = ref<McpCommand | null>(null);
+const state = ref<McpView>();
+function loaded(view: McpView, config?: McpCommand) {
+  state.value = view;
+  if (view.managed) command.value = config ?? null;
+}
 const error = ref("");
 const { copy, copied } = useClipboard({ legacy: true });
 /** 刚复制的是哪一项：那一项的按钮显示对勾，读屏念出「已复制」 */
@@ -33,27 +39,30 @@ const snippets = computed<Snippet[]>(() => {
   if (!view) {
     return [];
   }
-  return [
-    {
+  const byTool:Record<AiTool,Snippet[]>={
+    claude:[{
       key: "claude",
       title: "Claude Code",
       lead: "在终端里运行一次。--scope user：所有项目里都能用；去掉就只在当前目录的项目里能用。",
       text: view.claudeAdd,
       name: "Claude Code 的登记命令",
-    },
-    { key: "codex", title: "Codex", lead: "在终端里运行一次：", text: view.codexAdd, name: "Codex 的登记命令" },
-    { key: "codex-toml", title: "", lead: "或者把这一段加进 ~/.codex/config.toml：", text: view.codexToml, name: "Codex 的配置" },
-    {
+    }],
+    codex:[{ key: "codex", title: "Codex", lead: "在终端里运行一次：", text: view.codexAdd, name: "Codex 的登记命令" },
+    { key: "codex-toml", title: "", lead: "或者把这一段加进 ~/.codex/config.toml：", text: view.codexToml, name: "Codex 的配置" }],
+    dsh:[{
       key: "dsh",
       title: "DeepSeek Harness",
       lead: "先退出它，把这一段加到 ~/.dsh/profiles/desktop/cordis.patch.yml 的最后，再打开（文件里只有 [] 时换掉它；已经有 mcp-manager 这一项的，只在它的 servers 里加 sololog）。用 dsh web 的加到 profiles/web 里的那个文件。",
       text: view.dshYaml,
       name: "DeepSeek Harness 的配置",
-    },
+    }],
+  };
+  return [
+    ...AI_TOOLS.flatMap(tool=>byTool[tool]),
     {
       key: "json",
       title: "别的工具",
-      lead: "贴进项目里的 .mcp.json，或者 Claude Desktop、Cursor 等的配置文件；里面已经有 mcpServers 的，只加 sololog 这一项。",
+      lead: "贴进 Claude Desktop、Cursor 等客户端的本机配置文件。已有 mcpServers 时只加 sololog 这一项，勿提交到项目仓库。",
       text: view.json,
       name: "通用的配置",
     },
@@ -62,7 +71,8 @@ const snippets = computed<Snippet[]>(() => {
 
 onMounted(async () => {
   try {
-    command.value = await api.settings.mcpCommand.query();
+    state.value = await api.mcp.view.query();
+    if (!state.value.managed) command.value = await api.settings.mcpCommand.query();
   } catch (failure) {
     error.value = messageOf(failure, "读取登记的写法失败");
   }
@@ -80,8 +90,16 @@ function isCopied(snippet: Snippet): boolean {
 
 <template>
   <div class="mcp-pane">
-    <p class="pane-note">
-      SoloLog 自带一个标准的 MCP 服务：在下面的 AI 工具里登记一次，它们干活时就能搜索、读、写这个知识库。用的是 SoloLog 自己的程序，不用另装 Node，SoloLog 开不开着都能用。和「AI」页选的工具不相干。
+    <McpClients
+      v-if="state"
+      :state="state"
+      @loaded="loaded"
+    />
+    <p
+      v-if="state?.managed && command"
+      class="pane-note"
+    >
+      下方五种写法共用一份登记凭据，仅在本次显示。请只复制到这个客户端的本机配置，勿发给他人或提交到 Git。配置丢失时请撤权后重新登记。
     </p>
 
     <!-- 复制以后读屏念一句 -->
@@ -152,15 +170,15 @@ function isCopied(snippet: Snippet): boolean {
       <section class="block">
         <h4>可选的参数</h4>
         <ul class="hint-list">
-          <li><code>--vault &lt;路径&gt;</code>：用这个内容仓库，不改这里的设置；不给就用「内容仓库」页设置的。</li>
-          <li><code>--read-only</code>：只给搜索、读的三个工具，不能新建、修改文章。</li>
+          <li><code>--vault &lt;路径&gt;</code> 指定本次使用的文库。省略时使用「设置」里的资料仓库。</li>
+          <li><code>--read-only</code> 只开放搜索、读文章、列目录和读约定四项工具，不能新建、修改文章。</li>
           <li>加在命令的最后（<code>--</code> 后面），或者配置文件里 <code>args</code> 的最后。Windows 的 PowerShell 里用 npm 装的 claude 会吞掉 <code>--</code>，这时参数会被当成 claude 自己的选项，请用配置文件的写法加。</li>
         </ul>
       </section>
     </template>
 
     <ElSkeleton
-      v-else-if="!error"
+      v-else-if="!error && !state?.managed"
       :rows="4"
       animated
     />

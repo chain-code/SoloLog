@@ -1,0 +1,7 @@
+{{ define "main" }}
+  <main id="content" class="sb-empty">
+    <h1>找不到页面</h1>
+    <a href="{{ site.Home.RelPermalink }}">返回首页</a>
+    <a href="{{ (site.GetPage "search").RelPermalink }}">搜索公开资料</a>
+  </main>
+{{ end }}

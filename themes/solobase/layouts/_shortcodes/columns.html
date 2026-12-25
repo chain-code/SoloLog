@@ -1,0 +1,4 @@
+{{ $ratio := .Get "ratio" | default "" }}
+<div class="sb-columns" {{ if findRE "^[0-9]+(:[0-9]+)*$" $ratio }}style="{{ range $i, $value := split $ratio ":" }}{{ printf "--column-%d:%s;" (add $i 1) $value | safeCSS }}{{ end }}"{{ end }}>
+{{ .Page.RenderString (dict "display" "block") .Inner }}
+</div>

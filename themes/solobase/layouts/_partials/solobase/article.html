@@ -1,0 +1,38 @@
+<main id="content">
+  {{ if .IsPage }}<progress class="sb-progress" aria-label="阅读进度" max="1" value="0"></progress>{{ end }}
+  <article {{ if .Params.special }}class="sb-special"{{ end }}>
+    {{ if and (not .Params.special) (not (findRE `^\s*<h1 ` .Content)) }}<h1>{{ .Title }}</h1>{{ end }}
+    {{ .Content }}
+    {{ if and .IsSection (not .Params.special) }}
+      {{ range partial "solobase/pages" . }}
+        <p><a href="{{ .RelPermalink }}">{{ .Title }}</a></p>
+      {{ else }}{{ if not .Content }}<p>暂无公开内容</p>{{ end }}{{ end }}
+    {{ end }}
+    {{ if .IsPage }}
+      {{ $articles := partialCached "solobase/articles" .FirstSection "docs" }}
+      <nav class="sb-pager" aria-label="翻篇">
+        {{ range $i, $page := $articles }}
+          {{ if eq $page $ }}
+            {{ if gt $i 0 }}{{ with index $articles (sub $i 1) }}<a rel="prev" href="{{ .RelPermalink }}">上一篇 · {{ .Title }}</a>{{ end }}{{ end }}
+            {{ if lt (add $i 1) (len $articles) }}{{ with index $articles (add $i 1) }}<a rel="next" href="{{ .RelPermalink }}">下一篇 · {{ .Title }}</a>{{ end }}{{ end }}
+          {{ end }}
+        {{ end }}
+      </nav>
+    {{ end }}
+  </article>
+</main>
+{{ if and (not .Params.special) (or (ne .Params.booktoc false) .Params.relations .Params.incoming) }}
+  <aside id="outline" class="sb-pane">
+    {{ if ne .Params.booktoc false }}
+    <h2>大纲</h2>
+    <nav aria-label="文章大纲">
+      {{ range where (partialCached "solobase/headings" . .RelPermalink).headings "depth" "in" (slice 1 2 3) }}
+        <a href="#{{ .anchor }}" data-depth="{{ .depth }}">{{ .title }}</a>
+      {{ else }}
+        <p>当前文章没有标题</p>
+      {{ end }}
+    </nav>
+    {{ end }}
+    <h2>关联资源</h2>{{ partial "solobase/relations" . }}
+  </aside>
+{{ end }}

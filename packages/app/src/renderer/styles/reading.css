@@ -1,0 +1,522 @@
+/* WS-02、WS-05。桌面和站点共用一级导航、首页。选择器不进入正文。 */
+.sb-nav {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: 222px;
+  height: 100%;
+  padding: 0 12px;
+  border-right: 1px solid var(--separator);
+  background: var(--sidebar-bg);
+}
+
+.sb-nav .sb-brand {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 7px 10px 20px;
+  color: var(--text);
+  font-size: var(--font-size-large);
+  font-weight: 680;
+  letter-spacing: -0.5px;
+  text-decoration: none;
+}
+
+.sb-brand img {
+  width: 28px;
+  height: 28px;
+}
+
+.sb-links {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.sb-nav .nav-bottom {
+  padding: 10px 0;
+  border-top: 1px solid var(--separator);
+}
+
+/* Element Plus 相邻按钮的默认左间距不能带进导航、卡片网格和推荐列表。 */
+.sb-nav .sb-link + .sb-link,
+.sb-home .sb-card + .sb-card,
+.sb-home .sb-recommend + .sb-recommend {
+  margin-left: 0;
+}
+
+.sb-label {
+  margin: 20px 12px 8px;
+  color: var(--text-secondary);
+  font-size: var(--font-size-small);
+}
+
+.sb-nav .sb-link,
+.sb-home :is(.sb-card, .sb-search, .sb-recommend) {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 12px;
+  box-sizing: border-box;
+  width: 100%;
+  margin: 0;
+  color: var(--text);
+  font-size: var(--font-size-lead);
+  line-height: 1.5;
+  text-align: left;
+  text-decoration: none;
+}
+
+/* Element Plus 给默认插槽包一层 span。 */
+.sb-nav .sb-link > span,
+.sb-home :is(.sb-card, .sb-search, .sb-recommend) > span:only-child {
+  display: contents;
+}
+
+.sb-nav .sb-link {
+  height: 37px;
+  margin-bottom: 3px;
+  padding: 0 12px;
+  border-radius: var(--radius-group);
+}
+
+.sb-nav .sb-link svg {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  color: var(--icon);
+}
+
+.sb-nav .sb-link small {
+  margin-left: auto;
+  color: var(--text-secondary);
+  font-size: var(--font-size-small);
+}
+
+.sb-nav .sb-link:hover,
+.sb-home .sb-recommend:hover {
+  background: var(--hover);
+}
+
+.sb-nav .sb-link[aria-current="page"] {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.sb-link[aria-current="page"] svg {
+  color: var(--accent);
+}
+
+.sb-nav .sb-link:focus-visible,
+.sb-home :is(.sb-card, .sb-search, .sb-recommend):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.sb-home {
+  padding: 48px 5% 40px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.sb-home h1 {
+  margin: 0;
+  font-size: var(--font-size-hero);
+}
+
+.sb-home p {
+  margin: 9px 0 22px;
+  color: var(--text-secondary);
+}
+
+.sb-home h2 {
+  margin: 32px 0 14px;
+  font-size: var(--font-size-large);
+}
+
+.sb-home .sb-search,
+.sb-home .sb-cards .sb-card {
+  padding: 0 15px;
+  border: 1px solid var(--separator);
+  border-radius: var(--radius-popover);
+  background: var(--window-bg);
+}
+
+.sb-home .sb-search {
+  width: min(64%, 620px);
+  height: 48px;
+  color: var(--text-secondary);
+}
+
+.sb-search kbd {
+  margin-left: auto;
+  padding: 2px 6px;
+  border-radius: var(--radius);
+  background: var(--group-bg);
+  font-size: var(--font-size-small);
+}
+
+.sb-home .sb-card:hover,
+.sb-home .sb-search:hover {
+  border-color: var(--accent);
+}
+
+.sb-home .sb-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.sb-home .sb-cards .sb-card {
+  min-height: 80px;
+  height: 100%;
+  padding-block: 14px;
+  white-space: normal;
+}
+
+.sb-caption,
+.sb-recommend b {
+  flex: 1;
+  min-width: 0;
+}
+
+.sb-home small {
+  display: block;
+  margin-top: 3px;
+  color: var(--text-secondary);
+  font-size: var(--font-size-small);
+  font-weight: 400;
+}
+
+.sb-home .sb-badge {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border-radius: var(--radius-popover);
+  background: linear-gradient(155deg, color-mix(in srgb, var(--tone) 77%, white), var(--tone));
+  color: var(--text-on-accent);
+}
+
+.sb-card { --tone: var(--tile-blue); }
+.sb-card[data-library="bookmarks"] { --tone: color-mix(in srgb, var(--tile-blue), var(--tile-purple)); }
+.sb-card[data-library="tools"] { --tone: color-mix(in srgb, var(--tile-green) 70%, var(--tile-blue)); }
+.sb-card[data-library="skills"] { --tone: var(--tile-purple); }
+.sb-card[data-library="agents"] { --tone: var(--tile-orange); }
+
+.sb-home .sb-recommend {
+  height: auto;
+  padding: 14px 5px;
+  border-bottom: 1px solid var(--separator);
+  white-space: normal;
+}
+
+@media (max-width: 1199px) {
+  .sb-nav { width: 200px; }
+}
+
+@media (max-width: 1110px) {
+  .sb-home .sb-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 600px) {
+  .sb-home .sb-cards { grid-template-columns: minmax(0, 1fr); }
+  .sb-home .sb-search { width: 100%; }
+}
+
+@media (max-height: 795px) {
+  .sb-nav .sb-link { height: 33px; margin-bottom: 2px; }
+  .sb-nav .sb-brand { padding-block: 2px 12px; }
+  .sb-label { margin-block: 11px 6px; }
+}
+
+/* RES-08 阅读区只约束共用正文和页签，不影响桌面的操作控件。 */
+.sb-skill {
+  box-sizing: border-box;
+  width: min(calc(100% - 56px), var(--resource-width));
+  margin: 36px auto;
+  overflow-wrap: anywhere;
+  color: var(--text);
+  line-height: 1.6;
+}
+
+.sb-skill h1 {
+  margin: 0;
+  font-size: var(--resource-title-size);
+  font-weight: 650;
+  line-height: 1.4;
+}
+
+.sb-skill .sb-lead {
+  margin: 10px 0;
+  color: var(--text-secondary);
+  font-size: var(--font-size-title);
+}
+
+.sb-skill-tabs {
+  display: flex;
+  gap: 24px;
+  margin-top: 22px;
+  border-bottom: 1px solid var(--separator);
+}
+
+.sb-skill .sb-skill-tabs > :is(a, button) {
+  box-sizing: border-box;
+  height: auto;
+  padding: 8px 0;
+  margin: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  color: var(--text-secondary);
+  font-size: var(--font-size-lead);
+  font-weight: 500;
+  line-height: 1.5;
+  text-decoration: none;
+}
+
+.sb-skill .sb-skill-tabs > [aria-current="page"] {
+  border-color: var(--accent);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.sb-skill .sb-skill-tabs > :is(a, button):hover {
+  background: transparent;
+  color: var(--accent-text);
+}
+
+.sb-skill-tabs > :is(a, button):focus-visible {
+  outline: 2px solid var(--accent);
+}
+
+.sb-skill-panel {
+  font-size: var(--font-size-title);
+  line-height: 1.75;
+}
+
+.sb-skill-panel h2 {
+  margin: 24px 0 6px;
+  font-size: var(--font-size-title);
+  font-weight: 650;
+}
+
+.sb-skill-panel :is(p, ol, dl, dd) {
+  margin: 0;
+}
+
+.sb-skill-panel :is(p, li, dd) {
+  white-space: pre-wrap;
+}
+
+.sb-skill-panel ol {
+  padding-left: 1.6em;
+  list-style: decimal;
+}
+
+.sb-skill-panel li + li {
+  margin-top: 4px;
+}
+
+.sb-skill-panel dt {
+  margin-top: 12px;
+  font-weight: 600;
+}
+
+.sb-skill .sb-empty-message,
+.sb-skill-panel dd {
+  color: var(--text-secondary);
+}
+
+@media (max-width: 600px) {
+  .sb-skill { width: calc(100% - 32px); }
+  .sb-skill-tabs { gap: 14px; }
+}
+
+/* RES-07、RES-01 详情、外链和本机操作分开，卡片不受文章栏宽度限制。 */
+.sb-gallery, .sb-card-detail {
+  width: min(calc(100% - 64px), 1330px);
+  margin: 32px auto;
+  color: var(--text);
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+  font-size: var(--font-size-lead);
+}
+
+.sb-gallery > header, .sb-card-detail > header, .sb-card-head, .sb-card-kind,
+.sb-card-access, .sb-bookmark-meta, .sb-bookmark-meta > span, .sb-card-facts h2 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.sb-gallery > header, .sb-card-detail > header, .sb-card-access { flex-wrap: wrap; }
+.sb-gallery > header { margin-bottom: 20px; }
+.sb-gallery h1, .sb-card-detail h1 {
+  margin: 0;
+  font-size: var(--resource-title-size);
+  font-weight: 650;
+  line-height: 1.3;
+}
+
+.sb-card-total, .sb-card-kind > span:first-child {
+  padding: 2px 7px;
+  border-radius: var(--radius-small);
+  font-size: var(--font-size-small);
+  background: var(--group-bg);
+}
+
+.sb-gallery small, .sb-card-detail small {
+  font-size: var(--font-size-small);
+  color: var(--text-secondary);
+  font-weight: 400;
+}
+
+.sb-bookmarks {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 268px), 1fr));
+  gap: 16px;
+}
+
+.sb-bookmark {
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  box-sizing: border-box;
+  min-width: 0;
+  padding: 18px 18px 12px;
+  border: 1px solid var(--separator);
+  border-radius: var(--radius-dialog);
+  background: var(--window-bg);
+  box-shadow: 0 2px 4px var(--hover);
+}
+
+.sb-bookmark:hover, .sb-bookmark:focus-within {
+  border-color: var(--selection);
+  box-shadow: 0 4px 14px var(--accent-soft);
+}
+
+.sb-card-head { gap: 11px; }
+.sb-card-head > div { flex: 1; min-width: 0; }
+.sb-card-icon {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 42px;
+  height: 42px;
+  border-radius: var(--radius-dialog);
+  color: var(--tile-blue);
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+
+.sb-card-icon.rose { color: var(--danger); }
+.sb-card-icon.purple { color: var(--tile-purple); }
+.sb-card-icon.green { color: var(--tile-green); }
+.sb-card-icon.orange { color: var(--warning); }
+
+.sb-bookmark .sb-bookmark-title,
+.sb-bookmark .sb-bookmark-link {
+  height: auto;
+  padding: 0;
+  margin: 0;
+  font-size: var(--font-size-title);
+  color: var(--text);
+  text-decoration: none;
+  font-weight: 650;
+  line-height: 1.5;
+}
+
+.sb-bookmark .sb-bookmark-title,
+.sb-bookmark .sb-bookmark-title > span,
+.sb-card-source, .sb-bookmark-meta > span:first-child {
+  display: block;
+  max-width: 100%;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sb-bookmark a.sb-bookmark-title::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: var(--radius-dialog);
+}
+
+.sb-bookmark .sb-bookmark-link {
+  position: relative;
+  align-self: flex-start;
+  color: var(--text-secondary);
+  display: inline-flex;
+  padding: 4px;
+}
+
+.sb-bookmark .sb-bookmark-title:hover,
+.sb-bookmark .sb-bookmark-link:hover { color: var(--accent-text); }
+.sb-bookmark p {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  height: 3.3em;
+  margin: 14px 0 12px;
+  font-size: var(--font-size-lead);
+  line-height: 1.65;
+}
+
+.sb-card-kind { min-height: 24px; gap: 7px; }
+.sb-card-source, .sb-bookmark-meta, .sb-card-kind {
+  color: var(--text-secondary);
+  font-size: var(--font-size-small);
+}
+
+.sb-bookmark-meta {
+  gap: 8px;
+  padding-top: 10px;
+  margin-top: 10px;
+  border-top: 1px solid var(--separator);
+}
+
+.sb-bookmark-meta > span { gap: 4px; white-space: nowrap; }
+.sb-bookmark-meta > span:first-child { margin-right: auto; }
+.sb-bookmark-meta svg { vertical-align: middle; }
+.sb-card-stars svg { color: var(--warning); fill: var(--tile-orange); }
+.sb-card-lang::before {
+  content: "";
+  background: var(--tile-blue);
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-pill);
+}
+
+.sb-card-detail { max-width: var(--resource-width); }
+.sb-card-detail > header { justify-content: space-between; margin-bottom: 24px; }
+.sb-card-access { margin-bottom: 16px; color: var(--text-secondary); font-size: var(--font-size-ui); }
+.sb-card-access .sb-card-icon { width: 36px; height: 36px; }
+.sb-card-detail h2 { margin: 22px 0 10px; font-size: var(--font-size-title); }
+.sb-card-fields {
+  display: grid;
+  gap: 12px;
+  margin: 24px 0;
+  padding-bottom: 20px;
+  border-bottom: 1px solid var(--separator);
+}
+.sb-card-fields > div { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 8px; }
+.sb-card-detail dt { color: var(--text-secondary); font-weight: 400; }
+.sb-card-detail dd { margin: 0; white-space: pre-wrap; }
+.sb-card-detail dd a { color: var(--accent-text); }
+.sb-card-facts h2 small { margin-left: auto; }
+.sb-card-facts dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(90px, 1fr)); gap: 14px; }
+.sb-card-facts dt { font-size: var(--font-size-small); margin-bottom: 3px; }
+
+@media (max-width: 740px) {
+  .sb-gallery, .sb-card-detail { width: calc(100% - 28px); margin: 18px auto; }
+  .sb-gallery h1, .sb-card-detail h1 { font-size: var(--column-heading-size); }
+  .sb-gallery > header > small { display: none; }
+  .sb-bookmark { padding: 14px 16px 10px; }
+  .sb-bookmarks { gap: 12px; }
+  .sb-card-fields > div { grid-template-columns: 68px minmax(0, 1fr); }
+}

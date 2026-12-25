@@ -74,6 +74,8 @@ const rendered = computed(() =>
 /* 内容都折行，用不着横向滚动条（diff2html 并排时总是留着） */
 .diff-view :deep(.d2h-file-side-diff) {
   overflow-x: auto;
+  min-width: 0;
+  width:50%;
 }
 
 /* 前缀（+ -）和内容排在一行；只有内容保留空白、折行（diff2html 的模板里标签之间有换行和缩进，不能整行 pre-wrap） */
@@ -89,6 +91,17 @@ const rendered = computed(() =>
   width: 100%;
   padding: 0 0.5em 0 8em;
 }
+
+.diff-view :deep(.d2h-code-side-line) {
+  box-sizing:border-box;
+  width:100%;
+  padding:0 .6em 0 4.5em;
+}
+.diff-view :deep(.d2h-diff-table) {
+  table-layout:auto;
+  width:100%;
+}
+.diff-view :deep(.d2h-code-line-ctn) {overflow-wrap:anywhere;}
 
 /* 改动的词随文字一起折行（diff2html 默认是 inline-block，整段改动成一个盒子） */
 .diff-view :deep(.d2h-code-line ins),

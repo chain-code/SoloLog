@@ -1,8 +1,12 @@
 import {
   AI_TOOL_INFO,
+  aiModel,
   type AiActivity,
+  type AiMaterials,
+  type DraftInput,
   type AiConversationSummary,
   type AiConversationView,
+  type AiEffort,
   type AiMode,
   type AiQuote,
   type AiStatus,
@@ -14,13 +18,15 @@ import {
   type ErrorCode,
 } from "@sololog/core/contract";
 import { defineStore } from "pinia";
-import { computed, ref } from "vue";
+import { computed, reactive, ref, watch, toRaw, type Ref } from "vue";
+import { useAssistantMaterials } from "./assistantMaterials.ts";
 import { api, errorCode, messageOf } from "../api/index.ts";
 import { useDocStore } from "./doc.ts";
+import { useVaultStore } from "./vault.ts";
 
 /** 划词的「问 AI」「AI 搜索」交给主进程的那段：选中的文字、前后文、文章标题（A-4） */
 export type QuoteInput = NonNullable<CommandInput<"ai.ask">["quote"]>;
-/** 提问时正在看的文章（A-2）：路径（首页是空串）和标题 */
+/** A-2 提问时正在看的文章或目录页。 */
 type AskDoc = NonNullable<CommandInput<"ai.ask">["doc"]>;
 
 /** 正在回答的一轮：问题、已经收到的文字；出错时带原因（可以重试） */
@@ -30,6 +36,7 @@ interface PendingTurn {
   mode: AiMode;
   /** 提问时正在看的文章（重试时照样交这一篇）；没打开文章是 null */
   doc: AskDoc | null;
+  materials?:AiMaterials;
   /** 划词引用的那段（显示用的是 quote，重试时把整个 quoteInput 再交一次） */
   quote?: AiQuote;
   quoteInput?: QuoteInput;
@@ -51,6 +58,23 @@ export interface Translation {
   stopRequested?: boolean;
 }
 
+/** AI-03 右栏和项目共用已选模型的档位。清单刷新只剔除失效项，偏好改变则重置全部对话。 */
+function useEffortLevels(status: Ref<AiStatus | null>, efforts: Map<string, AiEffort>) {
+  const vault = useVaultStore();
+  const ai = computed(() => vault.view?.settings.ai);
+  const levels = computed(() => {
+    const selected = ai.value && aiModel(status.value, ai.value.tool, ai.value.model);
+    return selected ? selected.efforts : [];
+  });
+  watch(status, () => {
+    for (const [id, level] of efforts) {
+      if (!levels.value.includes(level)) efforts.delete(id);
+    }
+  }, { flush: "sync" });
+  watch([() => ai.value?.tool, () => ai.value?.model, () => ai.value?.effort], () => efforts.clear(), { flush: "sync" });
+  return levels;
+}
+
 /**
  * AI 助手（A-2～A-4、A-6、A-10、A-11）：主进程推来的流事件（ai.onEvent）按流 ID 对上正在回答的一轮或翻译；
  * 当前对话（还没问过就是新对话）、对话列表、正在回答的一轮、AI 工具的状态（A-1）都收在这里。
@@ -62,9 +86,25 @@ export const useAssistantStore = defineStore("assistant", () => {
   const pending = ref<PendingTurn | null>(null);
   const translation = ref<Translation | null>(null);
 
-  const busy = computed(() => pending.value !== null && pending.value.error === null);
+  const attachments = useAssistantMaterials();
+  const extraction = ref<DraftInput | null>(null);
+  const busy = computed(() => attachments.saving || (pending.value !== null && pending.value.error === null));
   const docs = useDocStore();
   const turns = computed<AiTurn[]>(() => conversation.value?.turns ?? []);
+  /** 新对话首轮出错时，重试、接着问都用主进程已经给的对话 ID */
+  const pendingConversationId = ref<string | null>(null);
+  const conversationId = computed(() => conversation.value?.id ?? pendingConversationId.value);
+  /** AI-03 尚未分配编号的新对话用空串，临时选择不写回设置。 */
+  const efforts = reactive(new Map<string, AiEffort>());
+  const effort = computed<AiEffort | "">({
+    get: () => efforts.get(conversationId.value ?? "") ?? "",
+    set(value) {
+      const key = conversationId.value ?? "";
+      if (value) efforts.set(key, value);
+      else efforts.delete(key);
+    },
+  });
+  const levels = useEffortLevels(status, efforts);
   /** 设置里选的工具的名字（A-2：输入框下面写着用的是哪个） */
   const toolName = computed(() => (status.value ? AI_TOOL_INFO[status.value.tool].name : ""));
   /** 选的工具没找到时的原因（A-4：划词菜单的三个 AI 项灰着，鼠标移上去说原因）；还不知道时是 null */
@@ -74,7 +114,7 @@ export const useAssistantStore = defineStore("assistant", () => {
       return null;
     }
     const { name, command } = AI_TOOL_INFO[current.tool];
-    return `没找到 ${name} 的命令 ${command}：装好、登录以后，在设置的「AI」页点「测试」`;
+    return `没找到 ${name} 的命令 ${command}：装好、登录以后，在设置的「AI 助手」页点「测试」`;
   });
 
   function applyEvent(event: AiStreamEvent): void {
@@ -109,6 +149,8 @@ export const useAssistantStore = defineStore("assistant", () => {
         const title = done.question || `AI 搜索：${done.quote?.text ?? ""}`;
         conversation.value = { id: conversationId, title, createdAt: done.at, updatedAt: done.at, turns: [done] };
       }
+      if (event.result.change && !turn.stopRequested) void attachments.commit(done.id,event.result.change);
+      if (event.result.review && !turn.stopRequested) attachments.reviews.set(done.id,event.result.review);
       pending.value = null;
       pendingConversationId.value = null;
       void loadConversations();
@@ -151,6 +193,8 @@ export const useAssistantStore = defineStore("assistant", () => {
       return;
     }
     conversation.value = await api.ai.conversation.query({ id });
+    attachments.clear();
+    efforts.delete("");
     pending.value = null;
     pendingConversationId.value = null;
   }
@@ -159,6 +203,8 @@ export const useAssistantStore = defineStore("assistant", () => {
     if (busy.value) {
       return;
     }
+    efforts.delete("");
+    attachments.clear();
     conversation.value = null;
     pending.value = null;
     pendingConversationId.value = null;
@@ -166,27 +212,25 @@ export const useAssistantStore = defineStore("assistant", () => {
 
   async function remove(id: string): Promise<void> {
     await api.ai.deleteConversation.mutate({ id });
+    efforts.delete(id);
     if (conversation.value?.id === id) {
+      attachments.clear();
       conversation.value = null;
       pending.value = null;
     }
     await loadConversations();
   }
 
-  /**
-   * 问一个问题（A-2）；划词的「问 AI」带上 quote，AI 搜索是 mode: search（没有问题，A-4）。交给 AI 的还有正在看的文章
-   * （doc 不给就取现在打开的；重试时给原来的），读不读、查不查知识库由 AI 定。提问前先把正在看的文章存好，
-   * AI 读到的就是眼前的正文；存不进去也照样问。都接着当前对话新开一轮；出错（没找到工具、没登录等）时这一轮显示原因，可以重试
-   */
-  async function ask(question: string, extra: { quote?: QuoteInput; mode?: AiMode; doc?: AskDoc | null } = {}): Promise<void> {
+  /** AI-01 只带本轮明确选中的资料，划词沿用原文上下文。失败时保留问题供重试。 */
+  async function ask(question: string, extra: { quote?: QuoteInput; mode?: AiMode; doc?: AskDoc | null; materials?:AiMaterials } = {}): Promise<boolean> {
     const text = question.trim();
     const mode = extra.mode ?? "ask";
     // 交给主进程的是普通对象（传进来的可能是响应式的代理，IPC 克隆不了）
     const quote = extra.quote ? { text: extra.quote.text, before: extra.quote.before, after: extra.quote.after, title: extra.quote.title } : undefined;
     if ((mode === "ask" && !text) || (mode === "search" && !quote) || busy.value) {
-      return;
+      return false;
     }
-    const opened = docs.doc;
+    const opened = quote ? docs.doc : null;
     const doc = extra.doc !== undefined ? extra.doc : opened ? { path: opened.path, title: opened.title } : null;
     pending.value = {
       streamId: null,
@@ -200,13 +244,20 @@ export const useAssistantStore = defineStore("assistant", () => {
     };
     // 读回来的是响应式的代理：之后拿它比「还是不是这一轮」，改它的字段界面才会跟着变
     const turn = pending.value;
+    const selected = effort.value;
     try {
-      // 存不进去（保存失败、有冲突没处理）也照样问，AI 读到的是文件里的（A-2）
-      await docs.saveNow();
+      const materials = extra.materials ? structuredClone(toRaw(extra.materials)) : await attachments.prepare(text,!!quote);
+      if (turn.stopRequested || turn !== pending.value) {
+        if (turn === pending.value) pending.value = null;
+        return false;
+      }
+      turn.materials = materials;
       const started = await api.ai.ask.mutate({
         question: text,
         mode,
-        ...(conversation.value ? { conversationId: conversation.value.id } : pendingConversationId.value ? { conversationId: pendingConversationId.value } : {}),
+        ...(materials ? { materials } : {}),
+        ...(conversationId.value ? { conversationId: conversationId.value } : {}),
+        ...(selected ? { effort: selected } : {}),
         ...(doc ? { doc: { path: doc.path, title: doc.title } } : {}),
         ...(quote ? { quote } : {}),
       });
@@ -218,18 +269,20 @@ export const useAssistantStore = defineStore("assistant", () => {
       if (current !== turn || turn.stopRequested) {
         void api.ai.stop.mutate({ streamId: started.streamId }).catch(() => undefined);
       }
-      if (!conversation.value && started.conversationId && current === turn) {
+      if (!conversationId.value && started.conversationId && current === turn) {
+        if (effort.value) efforts.set(started.conversationId, effort.value);
+        efforts.delete("");
         pendingConversationId.value = started.conversationId;
       }
+      if (materials?.target) attachments.target = undefined;
+      return true;
     } catch (error) {
       if (pending.value === turn) {
         turn.error = { code: errorCode(error), message: messageOf(error, "提问失败") };
       }
+      return false;
     }
   }
-
-  /** 新对话第一轮出错时，主进程已经给了对话 ID（还没存盘）：重试、接着问都用它 */
-  const pendingConversationId = ref<string | null>(null);
 
   async function retry(): Promise<void> {
     const turn = pending.value;
@@ -237,7 +290,7 @@ export const useAssistantStore = defineStore("assistant", () => {
       return;
     }
     pending.value = null;
-    await ask(turn.question, { mode: turn.mode, doc: turn.doc, ...(turn.quoteInput ? { quote: turn.quoteInput } : {}) });
+    await ask(turn.question, { mode: turn.mode, doc: turn.doc, materials:turn.materials, ...(turn.quoteInput ? { quote: turn.quoteInput } : {}) });
   }
 
   function dismissError(): void {
@@ -251,6 +304,11 @@ export const useAssistantStore = defineStore("assistant", () => {
    */
   async function switchVault(): Promise<void> {
     await stop();
+    attachments.clear();
+    attachments.outcomes.clear();
+    attachments.reviews.clear();
+    extraction.value = null;
+    efforts.clear();
     conversation.value = null;
     pending.value = null;
     pendingConversationId.value = null;
@@ -267,6 +325,7 @@ export const useAssistantStore = defineStore("assistant", () => {
       turn.stopRequested = true;
       return;
     }
+    turn.stopRequested = true;
     await api.ai.stop.mutate({ streamId: turn.streamId }).catch(() => undefined);
   }
 
@@ -311,6 +370,8 @@ export const useAssistantStore = defineStore("assistant", () => {
     translation,
     busy,
     turns,
+    effort,
+    levels,
     toolName,
     toolProblem,
     connect,
@@ -326,6 +387,6 @@ export const useAssistantStore = defineStore("assistant", () => {
     switchVault,
     translate,
     closeTranslation,
-    pendingConversationId,
+    extraction,
   };
 });

@@ -1,0 +1,49 @@
+{{/* 只索引已生成的公开正文。先渲染再取 H1-H6 的最终锚点，重复标题也能定位。 */}}
+{{- $records := slice -}}
+{{- range site.Pages -}}
+  {{- if .Params.booksearchexclude }}{{ continue }}{{ end -}}
+  {{- $resource := and .IsPage (isset hugo.Data.reading.fields .Section) -}}
+  {{- if or $resource (and (eq .Section "docs") (or .IsPage .Content)) -}}
+    {{- $crumbs := slice -}}
+    {{- $section := .Section -}}
+    {{- if eq .Params.sbstandalone "links" -}}
+      {{- $section = "bookmarks" -}}
+      {{- $crumbs = slice (site.GetPage $section).Title -}}
+    {{- else if eq .Params.sbstandalone "about" -}}
+      {{- $section = "about" -}}
+    {{- else -}}
+      {{- range .Ancestors.Reverse }}{{ if not .IsHome }}{{ $crumbs = $crumbs | append .Title }}{{ end }}{{ end -}}
+    {{- end -}}
+    {{- $headings := slice -}}
+    {{- $text := .Plain -}}
+    {{- if $resource -}}
+      {{/* 搜索字段单独准入，步骤仅索引说明。公开组成文件只取展示名。 */}}
+      {{- $values := slice -}}
+      {{- $fields := .Params.fields -}}
+      {{- range $name := slice "scenario" "inputs" "result" "example" "description" "language" "license" "role" "dependencies" "purpose" "platform" "usage" "output" "goal" "input" -}}
+        {{- with index $fields $name }}{{ $values = $values | append . }}{{ end -}}
+      {{- end -}}
+      {{- $flow := eq .Section "workflows" -}}
+      {{- range $fields.steps -}}
+        {{- if $flow -}}
+          {{- $values = $values | append .action .output -}}
+        {{- else -}}
+          {{- $values = $values | append . -}}
+        {{- end -}}
+      {{- end -}}
+      {{- range .Params.files -}}
+        {{- $values = $values | append .displayName -}}
+        {{- $headings = $headings | append (dict "anchor" "files" "title" .displayName) -}}
+      {{- end -}}
+      {{- $text = delimit $values "\n" -}}
+    {{- else -}}
+      {{- $sections := partialCached "solobase/headings" . .RelPermalink -}}
+      {{- $text = $sections.lead -}}
+      {{- range $sections.headings -}}
+        {{- $headings = $headings | append (dict "anchor" .anchor "title" .title "text" .text) -}}
+      {{- end -}}
+    {{- end -}}
+    {{- $records = $records | append (dict "route" .RelPermalink "section" $section "title" .Title "breadcrumbs" $crumbs "content" $text "headings" $headings) -}}
+  {{- end -}}
+{{- end -}}
+{{- return (resources.FromString "search.json" (jsonify $records) | fingerprint) -}}

@@ -16,7 +16,7 @@ const KILL_OPTIONS = { killDescendants: true, killSignal: "SIGTERM", forceKillAf
 
 /**
  * 开始结束命令（取消、超时）以后，最多再等它这么久。Windows 上 git 钩子、脚本里拉起的程序（MSYS2 的 sleep 这类）
- * 会脱离命令的进程树，taskkill /T 够不着它；它一直占着输出管道，命令就一直不算结束（M3 复核发现的）。
+ * 会脱离命令的进程树，taskkill /T 够不着它；它一直占着输出管道，命令就一直不算结束。
  * 过了就不等了：关掉我们这头的管道，按结束处理。
  */
 export const ABANDON_AFTER_KILL_MS = FORCE_KILL_AFTER_MS + 2000;

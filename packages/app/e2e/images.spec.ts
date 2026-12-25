@@ -207,6 +207,9 @@ test("C-3 设置的「图床」页：密钥点「保存密钥」马上加密存�
     await expect(dialog.locator(".preview")).toHaveText(/^https:\/\/test-bucket\.oss-cn-hangzhou\.aliyuncs\.com\/blog\/\d{14}\.png$/);
     await dialog.getByLabel("自定义域名").fill("img.example.com");
     await expect(dialog.locator(".preview")).toHaveText(/^https:\/\/img\.example\.com\/blog\/\d{14}\.png$/);
+    await dialog.getByLabel("存储路径").fill("/图 #1");
+    await expect(dialog.locator(".preview")).toHaveText(/^https:\/\/img\.example\.com\/%E5%9B%BE%20%231\/\d{14}\.png$/);
+    await dialog.getByLabel("存储路径").fill("/blog");
 
     // 没有密钥时「测试」说明原因，不发请求
     await dialog.getByRole("button", { name: "测试", exact: true }).click();

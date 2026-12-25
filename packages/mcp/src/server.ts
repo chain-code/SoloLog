@@ -25,7 +25,13 @@ function instructions(readOnly: boolean): string {
 }
 
 /** MCP 服务（M-1，docs/architecture.md 第 8 节）：按只读与否登记工具（M-4） */
-export function createServer(core: Core, options: { readOnly: boolean; version: string }): McpServer {
+type Options={readOnly:boolean;version:string;token?:string};
+export async function connectedServer(core:Core, options:Options) {
+  await core.mcp.connect(options)();
+  return createServer(core,options);
+}
+
+export function createServer(core: Core, options: Options): McpServer {
   const server = new McpServer({ name: "sololog", version: options.version }, { capabilities: { tools: {} }, instructions: instructions(options.readOnly) });
   registerTools(server, core, options);
   return server;

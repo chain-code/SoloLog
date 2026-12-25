@@ -17,6 +17,19 @@ on:
       - packages/app/build/**
       - packages/app/scripts/pack.mjs
       - packages/app/package.json
+      - themes/solobase/**
+      - vendor/hextra-*
+      - scripts/*-site.mjs
+      - packages/app/src/renderer/styles/reading*.css
+      - packages/app/src/renderer/public/**
+      - packages/core/src/site/**
+      - packages/core/src/contract/libraries.ts
+      - packages/core/src/contract/skillFields.ts
+      - packages/core/src/contract/resourceFields.ts
+      - packages/core/src/contract/resources.ts
+      - packages/core/src/contract/workspace.ts
+      - packages/core/src/policy/visibility.ts
+      - packages/core/src/index/tokenize.ts
   workflow_dispatch:
 
 permissions:

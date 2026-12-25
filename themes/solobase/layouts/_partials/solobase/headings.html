@@ -1,0 +1,20 @@
+{{/* R-3 以最终 HTML 的锚点为准。跳级时按实际父级计层，不把唯一的起始一级标题列进大纲。 */}}
+{{- $headings := slice -}}
+{{- $pattern := `<h([1-6]) id="([^"]+)">(.+?)</h[1-6]>` -}}
+{{- $matches := findRESubmatch $pattern .Content -}}
+{{- $parts := split (replaceRE $pattern "\x00" .Content) "\x00" -}}
+{{- $onlyTitle := eq (len (findRE `<h1 id=` .Content)) 1 -}}
+{{- $branch := slice -}}
+{{- range $i, $match := $matches -}}
+  {{- $level := int (index $match 1) -}}
+  {{- $isTitle := and $onlyTitle (eq $i 0) (eq $level 1) -}}
+  {{- $parents := slice -}}
+  {{- range $branch -}}
+    {{- if lt . $level }}{{ $parents = $parents | append . }}{{ end -}}
+  {{- end -}}
+  {{- if not $isTitle }}{{ $branch = $parents | append $level }}{{ end -}}
+  {{- $title := index $match 3 | plainify | htmlUnescape -}}
+  {{- $body := index $parts (add $i 1) | plainify | htmlUnescape -}}
+  {{- $headings = $headings | append (dict "anchor" (index $match 2) "title" $title "depth" (len $branch) "text" $body) -}}
+{{- end -}}
+{{- return (dict "lead" (index $parts 0 | plainify | htmlUnescape) "headings" $headings) -}}

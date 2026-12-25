@@ -2,7 +2,6 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { articleFileName, cleanName } from "../../src/contract/names.ts";
-import { defaultSettings, type Settings } from "../../src/contract/settings.ts";
 import {
   createDoc,
   moveDoc,
@@ -14,19 +13,19 @@ import {
   updateDoc,
   type VaultContext,
 } from "../../src/vault/docs.ts";
-import { createSection, moveSection, renameSection, sectionStats, setSectionProps, trashSection } from "../../src/vault/sections.ts";
+import { sectionImpact } from "../../src/vault/sectionRemoval.ts";
+import { createSection, moveSection, renameSection, setSectionProps, trashSection } from "../../src/vault/sections.ts";
 import { renderTemplate } from "../../src/vault/template.ts";
 import { cleanupTempDirs, makeVault, tempDir } from "../helpers.ts";
 
 afterEach(cleanupTempDirs);
 
-async function setup(files: Record<string, string> = {}, settings: Partial<Settings> = {}) {
+async function setup(files: Record<string, string> = {}) {
   const vaultRoot = await makeVault(files);
   const trashed: string[] = [];
   const trashDir = await tempDir("trash");
   const context: VaultContext = {
     vaultRoot,
-    settings: { ...defaultSettings(), ...settings },
     watcher: null,
     platform: {
       async trash(file) {
@@ -51,18 +50,25 @@ describe("通用规则 5 文件名整理", () => {
   });
 });
 
-describe("C-2 文章模板", () => {
-  it("C-2 替换标题和日期，标题里的 \\ 和 \" 转义", () => {
-    const text = renderTemplate('---\ntitle: "{{title}}"\ndate: {{date}}\n---', 'a"b\\c', new Date(2026, 10, 23, 9, 5, 7));
-    expect(text).toBe('---\ntitle: "a\\"b\\\\c"\ndate: 2026-11-23 09:05:07\n---\n');
+describe("C-2 RES-06 固定文章头", () => {
+  it("C-2 只填标题，不二次解析占位符", () => {
+    const text = renderTemplate('a"b\\c {{date}} $&\n---');
+    expect(text).toContain('title: "a\\"b\\\\c {{date}} $&\\n---"\nweight: 1\n# bookFlatSection: false');
+    expect(text.endsWith("# bookSearchExclude: false\n---\n")).toBe(true);
+    expect(text).not.toContain("draft:");
   });
 
-  it("C-2 模板里的 {{title}} 不在引号里时，不安全的标题加双引号；在单引号里时单引号写两个（M5 复核）", () => {
-    expect(renderTemplate("title: {{title}}", "新-文章")).toBe("title: 新-文章\n");
-    expect(renderTemplate("title: {{title}}", "Go: 并发")).toBe('title: "Go: 并发"\n');
-    expect(renderTemplate("title: {{title}}", "[笔记] 一")).toBe('title: "[笔记] 一"\n');
-    expect(renderTemplate("title: {{title}}", "C# 入门")).toBe('title: "C# 入门"\n');
-    expect(renderTemplate("title: '{{title}}'", "It's")).toBe("title: 'It''s'\n");
+  it.each(["新-文章", "Go: 并发", "[笔记] 一", "C# 入门", "It's"])("C-2 特殊标题 %s 也用双引号", (title) => {
+    expect(renderTemplate(title)).toContain('title: "' + title + '"\n');
+  });
+
+  it("E-3 RES-06 无头文章沿用固定头，不改动其他文章", async () => {
+    const old = "---\r\ntitle: 原标题\r\nunknown: true\r\n---\r\n旧文";
+    const { context, read } = await setup({ "docs/a/x.md": "无头", "docs/a/y.md": old });
+    const doc = await readDoc(context.vaultRoot, "a/x.md");
+    await saveDoc(context, "a/x.md", "修改", doc.version);
+    expect(await read("a/x.md")).toContain('title: "x"\nweight: 1');
+    expect(await read("a/y.md")).toBe(old);
   });
 });
 
@@ -109,11 +115,11 @@ describe("E-3 保存", () => {
     expect(await read("a/b.md")).toContain("还在");
   });
 
-  it("E-12 首页也能保存", async () => {
+  it("E-12 根首页可读，空路径不能用于保存文章", async () => {
     const { context, vaultRoot } = await setup();
     const home = await readDoc(vaultRoot, "");
-    await saveDoc(context, "", "新首页\n", home.version);
-    expect(await fs.readFile(path.join(vaultRoot, "_index.md"), "utf8")).toBe("---\ntitle: Home\n---\n新首页\n");
+    for (const target of ["", "  "]) await expect(saveDoc(context, target, "新首页\n", home.version)).rejects.toMatchObject({ code: "bad_request" });
+    expect(await readDoc(vaultRoot, "")).toEqual(home);
   });
 });
 
@@ -144,7 +150,7 @@ describe("E-7、E-8 文章属性", () => {
   });
 });
 
-describe("M5 核查：目录页的大小写、一次写完", () => {
+describe("目录页的大小写、一次写完", () => {
   const supportsCase = process.platform === "win32" || process.platform === "darwin";
 
   it.runIf(supportsCase)("H1 路径写成 _INDEX.md、_Index.MD 打开的仍是目录页（文件系统不分大小写）；路径换成真实的写法", async () => {
@@ -187,7 +193,7 @@ describe("L-7～L-10 文章的新建、重命名、移动、删除", () => {
     await expect(createDoc(context, "a", " .. ")).rejects.toMatchObject({ code: "bad_request", message: expect.stringContaining("整理后是空的") });
   });
 
-  it("通用规则 5 index 不能当文章名（Hugo 会把整个目录当成一篇文章）；_index 的各种大小写也不行（M5 核查）", async () => {
+  it("通用规则 5 index 不能当文章名（Hugo 会把整个目录当成一篇文章）；_index 的各种大小写也不行", async () => {
     const { context } = await setup({ "docs/a/_index.md": "---\ntitle: A\n---\n", "docs/a/x.md": "---\ntitle: X\n---\n" });
     await expect(createDoc(context, "a", "index")).rejects.toThrow(/index 不能当文章名/);
     await expect(createDoc(context, "a", "INDEX")).rejects.toThrow(/index 不能当文章名/);
@@ -195,24 +201,17 @@ describe("L-7～L-10 文章的新建、重命名、移动、删除", () => {
     await expect(renameDoc(context, "a/x.md", "Index")).rejects.toThrow(/index 不能当文章名/);
   });
 
-  it("M-3 新建时标题、私有、正文一次写好；private 为 false 时模板里的 draft 也去掉；改不了 front matter 时什么都不写（M5 核查）", async () => {
+  it("M-3 RES-06 新建时标题、私有、正文一次写好", async () => {
     const { context, read, vaultRoot } = await setup({ "docs/a/_index.md": "---\ntitle: A\n---\n" });
-    const withDraft = { ...context, settings: { ...context.settings, articleTemplate: '---\ntitle: "{{title}}"\ndraft: true\n---\n' } };
-    const created = await createDoc(withDraft, "a", "新的 想法/一", { title: "新的 想法/一", body: "正文\n", private: false });
+    const created = await createDoc(context, "a", "新的 想法/一", { title: "新的 想法/一", body: "正文\n", private: false });
     expect(created.path).toBe("a/新的-想法-一.md");
     const raw = await read(created.path);
     expect(raw).not.toContain("draft");
     expect(raw).toMatch(/title: "?新的 想法\/一"?/);
     expect(raw.endsWith("---\n正文\n")).toBe(true);
     expect((await readDoc(vaultRoot, created.path)).version).toBe(created.version);
-    // 模板写成一行的 {…}：改字段做不了，文件不建
-    const inline = { ...context, settings: { ...context.settings, articleTemplate: "---\n{title: x}\n---\n" } };
-    await expect(createDoc(inline, "a", "半成品", { title: "半成品", private: false })).rejects.toThrow();
-    await expect(fs.stat(path.join(vaultRoot, "docs", "a", "半成品.md"))).rejects.toThrow();
-    // 模板里没有 front matter：补上一段再写字段
-    const bare = { ...context, settings: { ...context.settings, articleTemplate: "" } };
-    await createDoc(bare, "a", "无模板", { title: "无模板", private: true });
-    expect(await read("a/无模板.md")).toMatch(/^---\n[\s\S]*draft: true[\s\S]*---\n/);
+    await createDoc(context, "a", "手建");
+    expect(await read("a/手建.md")).toContain('title: "手建"\nweight: 1');
   });
 
   it("通用规则 8 新建私有文章时写上 draft: true", async () => {
@@ -261,7 +260,7 @@ describe("L-11、L-12 目录", () => {
       "docs/a/sub/.hidden.md": "h",
       "docs/b/_index.md": "y",
     });
-    expect(await sectionStats(context, "a")).toEqual({ articles: 2, sections: 1 });
+    expect(await sectionImpact(context, "a")).toMatchObject({ resources: 2, folders: 1 });
     await expect(moveSection(context, "a", "a/sub")).rejects.toMatchObject({ code: "bad_request" });
     expect(await moveSection(context, "a", "b")).toEqual({ path: "b/a" });
     expect(await renameSection(context, "b/a", "甲")).toEqual({ path: "b/甲" });

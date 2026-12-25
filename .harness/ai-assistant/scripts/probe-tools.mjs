@@ -89,8 +89,13 @@ const run = (command, args, cwd, env, input) => runStreaming(command, args, { cw
 /** 三家各自怎么指到假服务、怎么登记探针（写进临时的配置目录）；返回拉起它用的环境变量 */
 const SETUP = {
   /** Claude Code：用户级的 MCP 服务在 $CLAUDE_CONFIG_DIR/.claude.json 的 mcpServers 里（claude mcp add -s user 写的位置） */
-  async claude(home, baseUrl, probe) {
-    await fs.writeFile(path.join(home, ".claude.json"), JSON.stringify({ mcpServers: { probe: { type: "stdio", command: probe.command, args: probe.args } } }));
+  async claude(home, baseUrl, probe, _command, cwd) {
+    // 2.1.355 不检查未信任目录的 stdio。仅给本次生成的空工作目录写临时测试信任。
+    const paths=[cwd,await fs.realpath(cwd)];
+    await fs.writeFile(path.join(home, ".claude.json"), JSON.stringify({
+      projects: Object.fromEntries(paths.map(dir=>[dir.replaceAll("\\","/"),{hasTrustDialogAccepted:true}])),
+      mcpServers: { probe: { type: "stdio", command: probe.command, args: probe.args } },
+    }));
     return cleanEnv({ CLAUDE_CONFIG_DIR: home, ANTHROPIC_BASE_URL: baseUrl, ANTHROPIC_API_KEY: "sk-ant-probe-fake" });
   },
   /** Codex：$CODEX_HOME/config.toml 里写 openai_base_url 和 [mcp_servers.probe]；密钥用 CODEX_API_KEY（exec 认它） */

@@ -1,7 +1,6 @@
 import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { defaultSettings } from "../../src/contract/settings.ts";
 import { localImageRefs } from "../../src/vault/docAssets.ts";
 import {
   createDoc,
@@ -27,7 +26,6 @@ async function setup(files: Record<string, string | Uint8Array> = {}) {
   const watcher = { noteWrite: vi.fn(), noteRemoval: vi.fn(), forget: vi.fn() };
   const context: VaultContext = {
     vaultRoot,
-    settings: defaultSettings(),
     watcher: watcher as unknown as VaultWatcher,
     platform: {
       async trash(file) {
@@ -292,7 +290,7 @@ describe("别的情况", () => {
     await expect(setSectionProps(context, "a", { weight: 2 }, version)).resolves.toMatchObject({ version: expect.any(String) });
   });
 
-  it("首页是指到外面的链接时不读也不写（建不了文件链接的环境跳过）", async () => {
+  it("根首页链接指向仓库外时拒绝读取（建不了文件链接的环境跳过）", async () => {
     const outside = await tempDir("outside");
     const target = path.join(outside, "home.md");
     await fs.writeFile(target, "外面的首页\n");

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { PrivateCheckResult } from "@sololog/core/contract";
+import { staleFiles, type PrivateCheckResult } from "@sololog/core/contract";
 import { ElButton, ElTag } from "element-plus";
 import { computed } from "vue";
 
@@ -18,9 +18,7 @@ const inPrivateSection = computed(() =>
 const draftsBuilt = computed(() =>
   props.check.findings.some((finding) => finding.reason === "draft" && finding.files.some((file) => file.fresh)),
 );
-const staleFiles = computed(() => [
-  ...new Set(props.check.findings.flatMap((finding) => finding.files.filter((file) => !file.fresh).map((file) => file.file))),
-]);
+const stale = computed(() => staleFiles(props.check));
 </script>
 
 <template>
@@ -84,7 +82,7 @@ const staleFiles = computed(() => [
       <ElButton
         type="danger"
         :loading="busy"
-        @click="emit('deleteStale', staleFiles)"
+        @click="emit('deleteStale', stale)"
       >
         删除这些旧文件后重新发布
       </ElButton>

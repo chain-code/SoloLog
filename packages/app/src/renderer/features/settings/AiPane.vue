@@ -1,19 +1,28 @@
 <script setup lang="ts">
-import { AI_TOOL_INFO, AI_TOOLS, type AiTestResult, type AiTool } from "@sololog/core/contract";
-import { ElButton, ElRadio, ElRadioGroup, ElTag } from "element-plus";
+import { aiEffortName, AI_TOOL_INFO, AI_TOOLS, aiModel, supportsAiOptions, type AiEffort, type AiTestResult, type AiTool, type Settings } from "@sololog/core/contract";
+import { ElAlert, ElButton, ElFormItem, ElOption, ElRadio, ElRadioGroup, ElSelect, ElTag } from "element-plus";
 import { computed, onMounted, reactive, ref } from "vue";
 import { api, messageOf } from "../../api/index.ts";
 import { useAssistantStore } from "../../stores/assistant.ts";
-import type { AiForm } from "./aiForm.ts";
 
 /**
- * 设置的「AI」页（A-1）：三个命令行工具各一张卡片（名字、出品方、命令、找没找到和版本），选一个，跟着设置窗口的「保存」走；
+ * 设置的「AI 助手」页（A-1、AI-03）：三个命令行工具各一张卡片（名字、出品方、命令、找没找到和版本），选一个，跟着设置窗口的「保存」走；
  * 每个都能「测试」（发一句最短的话，会用掉一点额度）。打开这一页时重新找一遍命令（docs/architecture.md 7.1 节）。
  */
-const form = defineModel<AiForm>("form", { required: true });
-defineProps<{ errors: Partial<Record<keyof AiForm, string>> }>();
-
+const form = defineModel<Settings["ai"]>("form", { required: true });
 const assistant = useAssistantStore();
+const models = computed(() => assistant.status?.tools.find(item => item.tool === form.value.tool)?.models ?? []);
+const efforts = computed(() => aiModel(assistant.status, form.value.tool, form.value.model)?.efforts ?? []);
+
+function selectModel(model: string): void {
+  form.value = model ? { tool: form.value.tool, model } : { tool: form.value.tool };
+}
+
+function selectEffort(effort: AiEffort | ""): void {
+  if (effort) form.value.effort = effort;
+  else delete form.value.effort;
+}
+
 const finding = ref(true);
 const testing = reactive<Record<AiTool, boolean>>({ claude: false, codex: false, dsh: false });
 const results = reactive<Record<AiTool, AiTestResult | null>>({ claude: null, codex: null, dsh: null });
@@ -32,11 +41,11 @@ async function test(tool: AiTool): Promise<void> {
   testing[tool] = true;
   results[tool] = null;
   try {
-    results[tool] = await api.ai.test.mutate({ tool });
-    await assistant.refreshStatus();
+    results[tool] = await api.ai.test.mutate(tool === form.value.tool ? { ...form.value } : { tool });
   } catch (failure) {
     results[tool] = { ok: false, message: messageOf(failure, "测试失败") };
   } finally {
+    await assistant.refreshStatus();
     testing[tool] = false;
   }
 }
@@ -44,12 +53,13 @@ async function test(tool: AiTool): Promise<void> {
 
 <template>
   <p class="pane-note">
-    应用里的 AI 由这台电脑上装好、登录好的命令行工具来答：不填密钥、不选模型，用工具自己的登录和它设置里的默认模型，额度算在工具登录的账号上；想换模型，在工具自己的设置里换。只有用到 AI 时，才把问题、检索到的片段、选中的文字交给选的工具。
+    使用本机客户端的登录和额度。调用 AI 时，问题、选中文字和查到的笔记（含私有文章）会发送给所选客户端的服务。
   </p>
   <ElRadioGroup
-    v-model="form.aiTool"
+    v-model="form.tool"
     class="form-group tool-list"
     aria-label="AI 工具"
+    @change="selectModel('')"
   >
     <div
       v-for="item in tools"
@@ -117,14 +127,56 @@ async function test(tool: AiTool): Promise<void> {
       </p>
     </div>
   </ElRadioGroup>
+  <ElAlert
+    v-if="!finding && !supportsAiOptions(form, assistant.status)"
+    type="warning"
+    title="本机无法确认当前模型或思考强度，请重新选择模型或默认思考强度。"
+    :closable="false"
+    show-icon
+  />
+  <div class="form-group">
+    <ElFormItem label="模型">
+      <ElSelect
+        :model-value="form.model ?? ''"
+        aria-label="模型"
+        placeholder="客户端默认"
+        :disabled="finding"
+        @update:model-value="selectModel"
+      >
+        <ElOption
+          value=""
+          label="客户端默认"
+        />
+        <ElOption
+          v-for="model in models"
+          :key="model.id"
+          :value="model.id"
+        />
+      </ElSelect>
+    </ElFormItem>
+    <ElFormItem label="默认思考强度">
+      <ElSelect
+        :model-value="form.effort ?? ''"
+        aria-label="默认思考强度"
+        placeholder="客户端默认"
+        :disabled="finding || !efforts.length"
+        @update:model-value="selectEffort"
+      >
+        <ElOption
+          value=""
+          label="客户端默认"
+        />
+        <ElOption
+          v-for="effort in efforts"
+          :key="effort"
+          :value="effort"
+          :label="aiEffortName(effort)"
+        />
+      </ElSelect>
+    </ElFormItem>
+  </div>
   <p class="pane-note">
     「测试」会发一句最短的话，用掉一点额度。
-  </p>
-  <p
-    v-if="errors.aiTool"
-    class="result bad"
-  >
-    {{ errors.aiTool }}
   </p>
 </template>
 

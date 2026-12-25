@@ -1,3 +1,4 @@
+import { FAVORITES, FAVORITES_TEXT } from "./readingSample.ts";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { type ElectronApplication, expect, type Page, test } from "@playwright/test";
@@ -70,9 +71,13 @@ async function start(extra: Record<string, string> = {}) {
 
 async function openLinks(window: Page): Promise<void> {
   await treeItem(window, "链接种类").click();
+  await expectLinksReady(window);
+}
+
+async function expectLinksReady(window: Page): Promise<void> {
   await expect(articleTitle(window)).toHaveText("链接种类");
   await expect(bodyLink(window, "设计模式")).toBeVisible();
-  // 等正文淡入完：还在动的时候 Playwright 会换着位置滚动再试，滚动会收起小窗
+  // 打开和后退都要等正文淡入完，避免 Playwright 点击重试时自动滚动，改变阅读位置、收起小窗。
   await expect(window.locator(".reader .fade-content-enter-active")).toHaveCount(0);
 }
 
@@ -174,12 +179,12 @@ test("R-5 单击打开别的文章（带锚点的定位到那个标题）、滚�
     await expect(articleTitle(window)).toHaveText("另一篇文章");
     expect(await anchor(window)).toBeNull();
     await window.goBack();
-    await expect(articleTitle(window)).toHaveText("链接种类");
+    await expectLinksReady(window);
     await bodyLink(window, "小节").click();
     await expect(articleTitle(window)).toHaveText("另一篇文章");
     await expect.poll(() => anchor(window)).toBe("另一篇的小节");
     await window.goBack();
-    await expect(articleTitle(window)).toHaveText("链接种类");
+    await expectLinksReady(window);
 
     // 打不开的：提示原因，地址不变
     const before = await window.evaluate(() => location.hash);
@@ -459,37 +464,6 @@ test("R-5 引用式的、<a href> 标签、HTML 块里的点「编辑」：光�
     await app.close();
   }
 });
-
-const FAVORITES = "docs/fav/_index.md";
-const FAVORITES_TEXT = [
-  "---",
-  "title: 收藏",
-  "special: true",
-  "weight: 8",
-  "---",
-  "",
-  "这里收集一些链接。",
-  "",
-  '{{% columns ratio="1:2:1" %}}',
-  "",
-  "- ### 图书 {anchor=false}",
-  "",
-  "  - [甲](https://example.com/1)",
-  "  - [乙](https://example.com/2)",
-  "",
-  "- ### 工具 {anchor=false}",
-  "",
-  "  - [丙](https://example.com/3)",
-  "",
-  "- ### 其他 {anchor=false}",
-  "",
-  "  - [丁](https://example.com/4)",
-  "",
-  "{{% /columns %}}",
-  "",
-  "后面的正文。",
-  "",
-].join("\n");
 
 test("R-11 R-7 分列：成对的 columns 之间的列表排成几列，按比例分宽；短代码的两行、标题的属性平时不显示；文件不变", async () => {
   const { app, window, vault, errors } = await start({ [FAVORITES]: FAVORITES_TEXT });

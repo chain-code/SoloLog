@@ -1,0 +1,14 @@
+{{ define "main" }}
+  {{ if eq .Section "search" }}
+    <main id="content" class="sb-empty sb-results">
+      <h1>{{ .Title }}</h1>
+      <input id="query" type="search" placeholder="搜索公开资料" aria-label="搜索公开资料">
+      <div id="search-hits" aria-live="polite"></div>
+      <a href="{{ site.Home.RelPermalink }}">浏览资源库</a>
+    </main>
+  {{ else if eq .Section "tools" }}
+    {{ partial "solobase/cards" . }}
+  {{ else }}
+    {{ partial "solobase/list" . }}
+  {{ end }}
+{{ end }}

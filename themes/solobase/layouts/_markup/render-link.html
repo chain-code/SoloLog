@@ -1,0 +1,16 @@
+{{- $link := .Destination -}}
+{{- /* 日志中的 Unix 套接字常被自动识别为网址。原样显示，不生成无效链接。 */ -}}
+{{- if findRE "(?i)^https?://%2f" $link -}}
+  {{- .Text -}}
+{{- else -}}
+{{- $url := urls.Parse $link -}}
+{{- if and (not $url.IsAbs) $url.Path -}}
+  {{- with .Page.GetPage $url.Path -}}
+    {{- $link = .RelPermalink -}}
+    {{- with $url.Fragment }}{{ $link = printf "%s#%s" $link . }}{{ end -}}
+  {{- else -}}
+    {{- errorf "%s：链接没有公开目标 %s" $.Page.RelPermalink $link -}}
+  {{- end -}}
+{{- end -}}
+<a href="{{ $link }}" {{ with .Title }}title="{{ . }}"{{ end }}>{{ .Text }}</a>
+{{- end }}

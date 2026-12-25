@@ -7,7 +7,7 @@ import { api, errorCode, messageOf } from "../../api/index.ts";
 import { useDocStore } from "../../stores/doc.ts";
 import { useUiStore } from "../../stores/ui.ts";
 import { useVaultStore } from "../../stores/vault.ts";
-import { useLibraryActions } from "../../shell/useLibraryActions.ts";
+import { useArticleActions } from "../../shell/useLibraryActions.ts";
 
 /**
  * 整理建议（A-5）：为这篇文章建议标题和目录；两项各列现在的值和建议的值，逐项勾选，「应用」后
@@ -18,7 +18,7 @@ const docPath = defineModel<string | null>("docPath", { required: true });
 const docs = useDocStore();
 const ui = useUiStore();
 const vault = useVaultStore();
-const library = useLibraryActions({ move: ref(null), sectionProps: ref(null) });
+const { moveDoc } = useArticleActions();
 
 const loading = ref(false);
 const applying = ref(false);
@@ -117,8 +117,7 @@ async function apply(): Promise<void> {
     docPath.value = null;
     if (section !== null && section !== value.section.current) {
       const node: TreeNode = { key: path, type: "article", title: patch.title ?? value.title.current, path };
-      const target: TreeNode = { key: section, type: "section", title: section, path: section };
-      await library.moveDoc(node, target);
+      await moveDoc(node, section);
     } else if (Object.keys(patch).length > 0) {
       await vault.loadTree(true);
       ui.success("已应用整理建议");

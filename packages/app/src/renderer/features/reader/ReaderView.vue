@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import HistoryButton from "../../components/HistoryButton.vue";
 import type { Editor } from "@tiptap/core";
 import { ElResult, ElSkeleton } from "element-plus";
 import {
@@ -14,6 +15,7 @@ import { api, errorCode, messageOf } from "../../api/index.ts";
 import { runCommand } from "../../shell/commands.ts";
 import { useNavigation } from "../../shell/navigation.ts";
 import { useDocStore } from "../../stores/doc.ts";
+import { useWorkspaceStore } from "../../stores/workspace.ts";
 import { type UiMessage, useUiStore } from "../../stores/ui.ts";
 import { toTocItems, useOutlineStore } from "../../stores/outline.ts";
 import LinkCard from "./LinkCard.vue";
@@ -33,12 +35,21 @@ const props = defineProps<{
   title: string;
   special: boolean;
   scroller: HTMLElement | null;
+  pending?: boolean;
 }>();
 /** editor：正文的编辑器建好、重建、拿掉时给出（划词菜单用，A-4） */
 const emit = defineEmits<{ navigate: []; editor: [instance: Editor | null] }>();
 
 const nav = useNavigation();
 const docs = useDocStore();
+const workspace = useWorkspaceStore();
+const body = computed({
+  get: () => props.pending ? workspace.form?.body ?? "" : docs.draft,
+  set: (value: string) => {
+    if (!props.pending) docs.setDraft(value);
+    else if (workspace.form?.type === "article") workspace.form.body = value;
+  },
+});
 const ui = useUiStore();
 const outline = useOutlineStore();
 /** Marko 2.0 的组件另外给出编辑器实例（Tiptap；类型声明里是 unknown，docs/architecture.md 11.4 节） */
@@ -46,7 +57,7 @@ const marko = ref<(MarkoMarkdownBodyHandle & { editor(): unknown }) | null>(null
 
 const footerPath = computed(() => props.path || "_index.md");
 /** 只按文章换编辑器：保存、外部重新载入时不重建，免得丢掉光标 */
-const bodyKey = computed(() => docs.doc?.path ?? "");
+const bodyKey = computed(() => props.pending ? workspace.form?.id : docs.doc?.path ?? "");
 /** 正文用 Marko 自带的浅色主题，不覆盖它的样式（R-1、U-1） */
 const markoSettings = {
   theme: "solo" as const,
@@ -65,7 +76,13 @@ const markoSettings = {
 const markoHost = computed<Partial<MarkoEditorHost>>(() => {
   const docPath = docs.doc?.path ?? props.path;
   return {
-    resolveUrl: (url, kind) => (kind === "link" ? url : resolveResourceUrl(docPath, url)),
+    resolveUrl: (url, kind) => {
+      if (kind === "link") return url;
+      if (!props.pending) return resolveResourceUrl(docPath, url);
+      if (/^https?:\/\//i.test(url)) return url;
+      return /^assets\/[^/\\]+$/.test(url)
+        ? `/draft/${workspace.list.binding}/${bodyKey.value}/${url}` : "";
+    },
     openLink,
     reportError: (message) => ui.error(message),
   };
@@ -148,7 +165,7 @@ watch(
 /** 已经滚到了某个标题（点大纲时由 ElAnchor 滚）：地址里记下锚点（R-3、R-9） */
 function recordAnchor(id: string): void {
   scrolledAnchor = id;
-  void nav.setAnchor(id);
+  if (!props.pending) void nav.setAnchor(id);
   emit("navigate");
 }
 
@@ -266,6 +283,12 @@ async function onImage(request: ImageInsertRequest): Promise<void> {
     ui.error("图片不能超过 20MB");
     return;
   }
+  if (props.pending) {
+    const name = file.name.replace(/[^\w.\u4e00-\u9fa5-]/g, "_");
+    const path = `assets/${crypto.randomUUID()}-${name}`;
+    replace(await workspace.upload(file, path, "文章图片") ? path : null);
+    return;
+  }
   try {
     const { url } = await api.image.upload.mutate({ bytes: new Uint8Array(await file.arrayBuffer()), type: file.type });
     replace(url);
@@ -283,7 +306,7 @@ async function onImage(request: ImageInsertRequest): Promise<void> {
   }
 }
 
-defineExpose({ recordAnchor });
+defineExpose({ recordAnchor, root });
 </script>
 
 <template>
@@ -294,19 +317,25 @@ defineExpose({ recordAnchor });
     @mousedown.capture="onMousedownCapture"
     @click.capture="onClickCapture"
   >
+    <div
+      v-if="!pending && !special && docs.doc && !docs.loading"
+      class="article-history chrome"
+    >
+      <HistoryButton />
+    </div>
     <Transition
       name="fade-content"
       mode="out-in"
     >
       <ElSkeleton
-        v-if="docs.loading"
+        v-if="!pending && docs.loading"
         key="loading"
         class="reader-loading"
         :rows="6"
         animated
       />
       <ElResult
-        v-else-if="docs.error"
+        v-else-if="!pending && docs.error"
         key="error"
         class="reader-error"
         icon="error"
@@ -314,15 +343,14 @@ defineExpose({ recordAnchor });
         :sub-title="docs.error"
       />
       <MarkoMarkdownBody
-        v-else-if="docs.doc"
+        v-else-if="pending || docs.doc"
         ref="marko"
         :key="bodyKey"
+        v-model="body"
         class="reader-body"
-        :model-value="docs.draft"
         :read-only="false"
         :settings="markoSettings"
         :host="markoHost"
-        @update:model-value="docs.setDraft"
         @save="runCommand('doc.save')"
         @image-data="onImage"
         @outline-change="onOutline"
@@ -331,7 +359,7 @@ defineExpose({ recordAnchor });
 
     <!-- R-8 页脚：标题和相对 docs/ 的路径 -->
     <footer
-      v-if="!special && docs.doc && !docs.loading"
+      v-if="!pending && !special && docs.doc && !docs.loading"
       class="doc-footer chrome"
     >
       <span class="footer-title">{{ title }}</span>
@@ -350,6 +378,7 @@ defineExpose({ recordAnchor });
 </template>
 
 <style scoped>
+.article-history { display:flex; justify-content:flex-end; margin:8px 0 0; }
 .reader {
   max-width: var(--reading-width);
   margin: 0 auto;

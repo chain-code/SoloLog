@@ -56,6 +56,11 @@ export interface PrivateCheckResult {
   deployRoot: string;
 }
 
+/** 私有检查找到的「以前留下的」文件 */
+export function staleFiles(check: PrivateCheckResult): string[] {
+  return [...new Set(check.findings.flatMap((finding) => finding.files.filter((file) => !file.fresh).map((file) => file.file)))];
+}
+
 /** 任务的结果：各种任务只填自己的那几项 */
 export interface JobResult {
   /** 上传、发布：这次的提交信息（P-1、P-4） */
@@ -106,6 +111,7 @@ export interface JobLogEvent {
 
 /** P-3 未上传的改动的一项 */
 export interface ChangeEntry {
+  scope?: "worktree" | "index";
   /** 相对内容仓库所在的 git 仓库根目录，用 / 分隔 */
   path: string;
   /** 改名前的路径 */
@@ -120,6 +126,27 @@ export interface ChangesView {
   ahead: number;
 }
 
+export interface UploadReview extends ChangesView {
+  branch: string;
+  destination: string;
+  remote: string;
+  token: string;
+  problems: string[];
+  sensitive: string[];
+  pending: { commit: string; paths: string[] }[];
+}
+
+export interface UploadApproval {
+  token: string;
+  access: "private" | "public";
+}
+
+export interface BinaryVersion {
+  version: string;
+  size: number;
+  digest: string;
+}
+
 /** git.diff 的返回：已跟踪的文件给补丁；新增的给全文 */
 export interface FileDiff {
   path: string;
@@ -129,6 +156,8 @@ export interface FileDiff {
   content?: string;
   /** 二进制文件（图片等），不显示差异 */
   binary?: boolean;
+  before?: BinaryVersion;
+  after?: BinaryVersion;
   /** 太大，不显示 */
   tooLarge?: boolean;
 }

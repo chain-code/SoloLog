@@ -3,7 +3,7 @@ import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { createCore, errorMessage, type IndexWorkerData, type Logger, resolveDataDir, serveIndexInWorker, WorkerIndex } from "@sololog/core";
 import packageJson from "../package.json" with { type: "json" };
 import { parseMcpArgs, USAGE } from "./args.ts";
-import { createServer } from "./server.ts";
+import { connectedServer } from "./server.ts";
 import { waitForPendingWrites } from "./tools.ts";
 
 /**
@@ -41,7 +41,7 @@ async function runServer(): Promise<void> {
     mode: "mcp",
     logger,
     ...(args.vault ? { vaultPath: args.vault } : {}),
-    // 索引放进 worker 线程（M5 核查：146MB 的缓存在主线程上 JSON.parse，协议的消息要等好几秒）；MCP 不写缓存
+    // 索引放进 worker 线程（146MB 的缓存在主线程上 JSON.parse，协议的消息要等好几秒）；MCP 不写缓存
     searchIndex: (onProgress) => new WorkerIndex(() => new Worker(new URL(import.meta.url), { workerData }), onProgress),
   });
   const vault = await core.vault.status();
@@ -51,7 +51,8 @@ async function runServer(): Promise<void> {
   }
 
   const readOnly = args.readOnly;
-  serveStdio(() => createServer(core, { readOnly, version: packageJson.version }), {
+  const token = process.env.SOLOBASE_MCP_TOKEN;
+  serveStdio(() => connectedServer(core, { readOnly, token, version: packageJson.version }), {
     onerror: (error) => logger.warn("MCP 连接出错", error),
   });
   logger.info(`SoloLog MCP 已启动：内容仓库 ${vault.path}${readOnly ? "（只读）" : ""}`);

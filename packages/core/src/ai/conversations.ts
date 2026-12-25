@@ -1,13 +1,12 @@
 import { randomBytes } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import MarkdownIt from "markdown-it";
 import type { AiConversationSummary, AiConversationView, AiTurn } from "../contract/ai.ts";
 import { AppError } from "../contract/errors.ts";
 import type { Logger } from "../logger.ts";
 import { writeFileAtomic } from "../util/fsx.ts";
 import { isPlainObject } from "../util/text.ts";
-import { rebaseNoteLinks } from "./cite.ts";
+import { mapPlainText, rebasePlainLinks } from "../vault/noteLinks.ts";
 
 /** 对话记录的格式版本（docs/architecture.md 7.4 节）：别的版本（以前调接口时存的）跳过 */
 const VERSION = 2;
@@ -55,133 +54,29 @@ export function conversationView(conversation: ConversationFile): AiConversation
 }
 
 /**
- * 相对 from 目录（docs/ 下的路径）指向 to 文章的链接：每段里的 #、%、? 编码（不然「C# 笔记」会被当成锚点）；
+ * 相对 docs/ 指向出处文章的链接：每段里的 #、%、? 编码（不然「C# 笔记」会被当成锚点）；
  * 有空格、括号时用尖括号包起来（CommonMark 认）
  */
-function relativeLink(fromDir: string, to: string): string {
-  const relative = path.posix.relative(fromDir || ".", to) || path.posix.basename(to);
-  const link = relative
+function sourceLink(to: string): string {
+  const link = to
     .split("/")
     .map((segment) => segment.replace(/[%#?]/g, (char) => encodeURIComponent(char)))
     .join("/");
   return /[\s()<>]/.test(link) ? `<${link}>` : link;
 }
 
-/**
- * 存为文章的正文（A-6，7.4 节）：问题作二级标题，回答原文（引用标记写成 [1]），每轮后面列出处——
- * 指向文章的相对链接（相对新文章所在的目录）加小节名。turnId 给了就只存那一轮。
- */
-/** 和阅读视图（Marko）一样认 HTML 的解析器：只用来找出代码块在哪几行 */
-const blockParser = new MarkdownIt({ html: true });
-
-/**
- * 回答存进文章之前，去掉会自己去请求地址的东西（X-6）。不然存进仓库以后，阅读视图（认 HTML、外链图片照样加载）
- * 会去请求模型给的地址，地址里能带上问题、片段。代码块、行内代码里的原样留着，别处：
- * - `<` 一律写成 `&lt;`：回答本该是 Markdown，HTML 标签（img、svg、video、带 style 的……）都只当文字显示；
- * - `![` 的感叹号转义（`\![说明](地址)` 显示成「!」加一个链接，看到的文字不变）；前面已经是奇数个反斜杠的不再转义。
- * 代码块按 markdown-it 解析出来的位置认（缩进的、反引号个数不同的都和阅读视图一样），行内代码按 CommonMark 的规则配对反引号
- */
+/** X-6 将 HTML 和图片标记转成文字，避免阅读时自动请求模型给出的地址。代码示例保留原文。 */
 export function withoutImages(markdown: string): string {
-  const lines = markdown.split("\n");
-  const inCode = new Array<boolean>(lines.length).fill(false);
-  for (const token of blockParser.parse(markdown, {})) {
-    if ((token.type === "fence" || token.type === "code_block") && token.map) {
-      for (let line = token.map[0]; line < token.map[1]; line += 1) {
-        inCode[line] = true;
-      }
-    }
-  }
-  const result: string[] = [];
-  let text: string[] = [];
-  const flush = () => {
-    if (text.length > 0) {
-      result.push(neutralizeText(text.join("\n")));
-      text = [];
-    }
-  };
-  lines.forEach((line, index) => {
-    if (inCode[index]) {
-      flush();
-      result.push(line);
-    } else {
-      text.push(line);
-    }
-  });
-  flush();
-  return result.join("\n");
+  return mapPlainText(markdown, escapeMedia);
 }
 
-/** 代码块以外的一段：行内代码原样，别处转义 `<` 和图片的感叹号 */
-function neutralizeText(text: string): string {
-  let result = "";
-  let index = 0;
-  let plainStart = 0;
-  const escapePlain = (end: number) => {
-    const plain = text.slice(plainStart, end);
-    /** 前面连着几个反斜杠：奇数个说明这个字符已经转义过了 */
-    const escaped = (at: number) => {
-      let slashes = 0;
-      for (let back = at - 1; back >= 0 && plain[back] === "\\"; back -= 1) {
-        slashes += 1;
-      }
-      return slashes % 2 === 1;
-    };
-    for (let at = 0; at < plain.length; at += 1) {
-      const char = plain[at] ?? "";
-      if (char === "<" && !escaped(at)) {
-        result += "&lt;";
-        continue;
-      }
-      if (char === "!" && plain[at + 1] === "[" && !escaped(at)) {
-        result += "\\!";
-        continue;
-      }
-      result += char;
-    }
-  };
-  while (index < text.length) {
-    const char = text[index];
-    if (char === "\\") {
-      index += 2;
-      continue;
-    }
-    if (char !== "`") {
-      index += 1;
-      continue;
-    }
-    // 行内代码：一串反引号开头，要有一样长的一串反引号收尾（CommonMark）；找不到就只是普通的反引号
-    let open = index;
-    while (text[open] === "`") {
-      open += 1;
-    }
-    const length = open - index;
-    let close = -1;
-    for (let at = open; at < text.length; ) {
-      if (text[at] !== "`") {
-        at += 1;
-        continue;
-      }
-      let end = at;
-      while (text[end] === "`") {
-        end += 1;
-      }
-      if (end - at === length) {
-        close = at;
-        break;
-      }
-      at = end;
-    }
-    if (close < 0) {
-      index = open;
-      continue;
-    }
-    escapePlain(index);
-    result += text.slice(index, close + length);
-    index = close + length;
-    plainStart = index;
-  }
-  escapePlain(text.length);
-  return result;
+function escapeMedia(plain: string): string {
+  // 先消费已转义的字符对，奇数个反斜杠后的标签或图片无需再次转义。
+  return plain.replace(/\\[\s\S]|<|!(?=\[)/g, token => {
+    if (token === "<") return "&lt;";
+    if (token === "!") return "\\!";
+    return token;
+  });
 }
 
 /** 存为文章时一轮的小标题：问题；AI 搜索没有问题，用选中的文字（里面的 HTML、图片和回答一样只当文字） */
@@ -207,20 +102,16 @@ function linkTarget(url: string): string {
   return /[\s()<>]/.test(url) ? `<${url.replace(/[<>]/g, encodeURIComponent)}>` : url;
 }
 
-/**
- * 一轮回答的 Markdown（A-6 存为文章、A-12 复制，7.4 节）：回答原文，里面指向文章的链接改成相对 sectionPath（目录，相对 docs/；
- * 复制时是空串，地址还是相对 docs/ 的），会自己去请求地址的东西转成文字（X-6）。以前的对话照旧把引用标记写成 [1]，
- * 后面列出处（指向文章的相对链接加小节名）、网上的出处。
- */
-export function answerMarkdown(turn: AiTurn, sectionPath: string): string {
+/** A-6、A-12 私有待办与复制回答都按 docs/ 编码文章链接，并保留引用标记和出处。 */
+export function answerMarkdown(turn: AiTurn): string {
   const answer = turn.answer.map((part) => `${part.text}${part.cites.map((n) => `[${n}]`).join("")}`).join("").trim();
-  // 先改链接：改写后的地址不带尖括号，withoutImages 把代码以外的 < 写成 &lt; 也不影响
-  const lines = [withoutImages(rebaseNoteLinks(answer, sectionPath)) || "（没有回答）"];
+  // 链接先编码尖括号内的文章路径，再转义模型给出的图片和 HTML。
+  const lines = [mapPlainText(answer, plain => escapeMedia(rebasePlainLinks(plain, ""))) || "（没有回答）"];
   if (turn.sources.length > 0) {
     lines.push("", "出处：", "");
     for (const source of turn.sources) {
       const label = source.heading ? `${source.title} › ${source.heading}` : source.title;
-      lines.push(`${source.n}. [${linkLabel(label)}](${relativeLink(sectionPath, source.path)})`);
+      lines.push(`${source.n}. [${linkLabel(label)}](${sourceLink(source.path)})`);
     }
   }
   if (turn.webSources.length > 0) {
@@ -234,10 +125,10 @@ export function answerMarkdown(turn: AiTurn, sectionPath: string): string {
 
 /**
  * 存为文章的正文（A-6，7.4 节）：问题作二级标题（划词引用的那段放在下面的引用块里），回答按 answerMarkdown，
- * 里面指向文章的链接按新文章所在的目录改写。turnId 给了就只存那一轮。
+ * 传入 turnId 时仅保留该轮。
  */
-export function conversationMarkdown(conversation: ConversationFile, options: { turnId?: string; sectionPath: string }): string {
-  const turns = options.turnId ? conversation.turns.filter((turn) => turn.id === options.turnId) : conversation.turns;
+export function conversationMarkdown(conversation: ConversationFile, turnId?: string): string {
+  const turns = turnId ? conversation.turns.filter((turn) => turn.id === turnId) : conversation.turns;
   if (turns.length === 0) {
     throw new AppError("not_found", "找不到这一轮对话");
   }
@@ -247,7 +138,7 @@ export function conversationMarkdown(conversation: ConversationFile, options: { 
       if (turn.quote?.text.trim()) {
         lines.push(...withoutImages(turn.quote.text.trim()).split("\n").map((line) => `> ${line}`), "");
       }
-      lines.push(answerMarkdown(turn, options.sectionPath));
+      lines.push(answerMarkdown(turn));
       return lines.join("\n");
     })
     .join("\n\n");

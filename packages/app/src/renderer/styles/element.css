@@ -105,6 +105,7 @@
 }
 
 .el-button--primary,
+.el-button--danger.confirm-remove,
 .el-message-box .el-button--danger {
   --el-button-text-color: var(--text-on-accent);
   --el-button-hover-text-color: var(--text-on-accent);
@@ -124,6 +125,7 @@
   --el-button-active-text-color: var(--danger-text);
 }
 
+.el-button--danger.confirm-remove,
 .el-message-box .el-button--danger {
   --el-button-bg-color: var(--danger);
   --el-button-hover-bg-color: color-mix(in srgb, var(--danger) 90%, #000);

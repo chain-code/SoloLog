@@ -5,18 +5,19 @@ import { isAllowedExternalUrl } from "./externalUrl.ts";
 export interface MainWindowOptions {
   dataDir: string;
   isDev: boolean;
+  isE2E: boolean;
   url: string;
   preload: string;
 }
 
 /** D-2：第一次打开的大小、最小大小 */
-export const DEFAULT_SIZE = { width: 1440, height: 920 };
-export const MIN_SIZE = { width: 800, height: 560 };
+const DEFAULT_SIZE = { width: 1440, height: 920 };
+const MIN_SIZE = { width: 800, height: 560 };
 /** 工具栏的高度（px），和界面 tokens.css 的 --toolbar-height 一致；窗口按钮按它对齐 */
-export const TOOLBAR_HEIGHT = 52;
+const TOOLBAR_HEIGHT = 52;
 
 /** 标题栏和工具栏合一（docs/architecture.md 1.7 节）；只有浅色，颜色固定，不跟随系统（U-1） */
-export function windowChrome(platform: NodeJS.Platform = process.platform): BrowserWindowConstructorOptions {
+function windowChrome(platform: NodeJS.Platform = process.platform): BrowserWindowConstructorOptions {
   if (platform === "darwin") {
     // 左边栏是系统的毛玻璃：不设 backgroundColor，设了页面就不透明了
     return {
@@ -59,6 +60,9 @@ export async function createMainWindow(options: MainWindowOptions): Promise<Brow
     defaultHeight: DEFAULT_SIZE.height,
     path: options.dataDir,
     file: "window-state.json",
+    // 恢复最大化或全屏也会让隐藏的窗口显示出来。
+    maximize: !options.isE2E,
+    fullScreen: !options.isE2E,
   });
   const window = new BrowserWindow({
     title: "SoloLog",
@@ -73,6 +77,9 @@ export async function createMainWindow(options: MainWindowOptions): Promise<Brow
     ...windowChrome(),
     webPreferences: {
       preload: options.preload,
+      // 隐藏窗口在 Windows 上每秒只绘制一帧，离屏渲染让 Playwright 能正常等待动画和点击。
+      offscreen: options.isE2E,
+      backgroundThrottling: !options.isE2E,
       contextIsolation: true,
       sandbox: true,
       nodeIntegration: false,
@@ -81,7 +88,9 @@ export async function createMainWindow(options: MainWindowOptions): Promise<Brow
     },
   });
   state.manage(window);
-  window.once("ready-to-show", () => window.show());
+  if (!options.isE2E) {
+    window.once("ready-to-show", () => window.show());
+  }
 
   // E-4 关窗口、退出应用（docs/architecture.md 第 9 节）：界面在 beforeunload 里拦下还没存好的关闭，存好（或在应用内问过）
   // 再自己 window.close()。will-prevent-unload 里不调 preventDefault：关闭照样被拦下，也不弹系统对话框。

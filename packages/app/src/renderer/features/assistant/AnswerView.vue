@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { AI_TOOL_INFO, type AiSource, type AiTurn } from "@sololog/core/contract";
+import { aiEffortName, AI_TOOL_INFO, type AiSource, type AiTurn } from "@sololog/core/contract";
 import { useClipboard } from "@vueuse/core";
 import { ElButton } from "element-plus";
 import { Check, Copy, Lock } from "lucide-vue-next";
@@ -16,7 +16,7 @@ import { onAnswerLinkClick, openWebLink } from "./answerLinks.ts";
  * 被引用的原文、私有标记）和网上的出处，照旧能点。鼠标所在的代码块右上角浮出复制按钮。
  */
 const props = defineProps<{ turn: AiTurn }>();
-const emit = defineEmits<{ openSource: [source: AiSource]; openDoc: [path: string, heading: string]; save: [] }>();
+const emit = defineEmits<{ openSource: [source: AiSource]; openDoc: [path: string, heading: string]; save: []; skill:[] }>();
 
 const assistant = useAssistantStore();
 const ui = useUiStore();
@@ -183,6 +183,7 @@ function onClick(event: MouseEvent): void {
       </ul>
     </template>
     <footer class="meta">
+      <span v-if="turn.model">{{ turn.model }}{{ turn.effort ? ` · ${aiEffortName(turn.effort)}` : "" }}</span>
       <span class="usage">
         <span
           v-for="(part, index) in usage"
@@ -207,6 +208,14 @@ function onClick(event: MouseEvent): void {
           @click="emit('save')"
         >
           存为文章
+        </ElButton>
+        <ElButton
+          size="small"
+          type="primary"
+          link
+          @click="emit('skill')"
+        >
+          提炼 Skill
         </ElButton>
       </span>
     </footer>

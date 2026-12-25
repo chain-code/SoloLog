@@ -1,0 +1,16 @@
+{{/* 与文库同序，先目录后文章，零权重有别于未设置。 */}}
+{{- $rows := slice -}}
+{{- range .Pages.ByTitle -}}
+  {{- if or .Params.bookhidden .Params.sbstandalone }}{{ continue }}{{ end -}}
+  {{- $weight := 9007199254740991 -}}
+  {{- if isset .Params "weight" }}{{ $weight = .Weight }}{{ end -}}
+  {{- $rows = $rows | append (dict "page" . "weight" $weight "rank" (.Params.sbrank | default 0)) -}}
+{{- end -}}
+{{- $rows = sort $rows "rank" -}}
+{{- $ordered := slice -}}
+{{- range slice "section" "page" -}}
+  {{- range sort (where $rows "page.Kind" .) "weight" -}}
+    {{- $ordered = $ordered | append .page -}}
+  {{- end -}}
+{{- end -}}
+{{- return $ordered -}}

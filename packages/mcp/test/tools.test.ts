@@ -180,7 +180,7 @@ describe("M-3 写入规则", () => {
     }
   });
 
-  it("H1 路径写成 _INDEX.md、_Index.MD 也拦得住：读出来是目录页，改不了，文件不变（M5 核查）", async () => {
+  it("H1 路径写成 _INDEX.md、_Index.MD 也拦得住：读出来是目录页，改不了，文件不变", async () => {
     const files = { ...FILES, "docs/收集箱/_index.md": "---\ntitle: 收集箱\ndraft: true\n---\n\n目录页正文\n" };
     const { call, close, vault } = await open(files);
     try {
@@ -210,7 +210,7 @@ describe("M-3 写入规则", () => {
       const { version } = await core.vault.readDoc("go/inline.md");
       const result = await call("update_note", { path: "go/inline.md", version, body: "不该写进去\n", title: "新标题" });
       expect(result.isError).toBe(true);
-      // 说清楚 AI 工具能做什么（M5 复核）
+      // 说清楚 AI 工具能做什么
       expect(result.text).toContain("AI 工具改不了这篇的 front matter");
       expect(result.text).toContain("只改正文可以");
       expect(await fs.readFile(file, "utf8")).toBe(before);
@@ -221,10 +221,9 @@ describe("M-3 写入规则", () => {
     }
   });
 
-  it("L3 模板里带 draft 时 private:false 照样公开；L7 只能建在目录树里的目录（不分大小写）、index 不能当标题", async () => {
+  it("M-3 显式公开文章，只能建在目录树里的目录，index 不能当标题", async () => {
     const vault = await makeVault({ ...FILES, "docs/.hidden/_index.md": "---\ntitle: 隐藏\n---\n", "docs/go/assets/x.png": "png" });
-    // 文章模板里带 draft: true
-    const session = await connect(vault, { settings: { articleTemplate: '---\ntitle: "{{title}}"\ndraft: true\n---\n' } });
+    const session = await connect(vault);
     try {
       const { core } = session;
       const created = await session.call("create_note", { dir: "GO", title: "公开的", body: "正文\n", private: false });
@@ -242,9 +241,9 @@ describe("M-3 写入规则", () => {
     }
   });
 
-  it("N2 模板写成不带引号的 title: {{title}} 时，标题里有「: 」「[」也建得了，标题原样（M5 复核）", async () => {
+  it("M-3 标题里的冒号、方括号原样保留", async () => {
     const vault = await makeVault(FILES);
-    const session = await connect(vault, { settings: { articleTemplate: "---\ntitle: {{title}}\n---\n" } });
+    const session = await connect(vault);
     try {
       for (const title of ["Go: 并发", "[笔记] 一"]) {
         const created = await session.call("create_note", { dir: "go", title, body: "正文\n" });
@@ -257,7 +256,7 @@ describe("M-3 写入规则", () => {
     }
   });
 
-  it("N5 外面刚建的目录（内存里的目录树还没有）：重扫一次就找得到（M5 复核）", async () => {
+  it("N5 外面刚建的目录（内存里的目录树还没有）：重扫一次就找得到", async () => {
     const { call, close, vault } = await open();
     try {
       // 先让目录树进内存（测试里监听关着，相当于监听漏了事件）

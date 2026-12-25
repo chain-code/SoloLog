@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { ImageHost, ImageTestResult, SecretStatus } from "@sololog/core/contract";
+import { imageFileName, imageUrl, objectPrefix, type ImageHost, type ImageTestResult, type SecretStatus } from "@sololog/core/contract";
 import { ElButton, ElFormItem, ElInput, ElOption, ElSelect, ElTag } from "element-plus";
 import { computed, onMounted, ref } from "vue";
 import { api, messageOf } from "../../api/index.ts";
@@ -19,25 +19,10 @@ const busy = ref<"" | "save" | "clear" | "import" | "test">("");
 /** 「从 PicGo 导入」「测试」的结果 */
 const result = ref<ImageTestResult | null>(null);
 
-/** 打开这一页时的本地时间，网址样子里的文件名用（E-10） */
-const now = new Date();
-const pad = (value: number) => String(value).padStart(2, "0");
-const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
-
-/**
- * 图片网址的样子（3.7 节）：<自定义域名（没写 http(s):// 的按 https），或 https://<bucket>.<地域>.aliyuncs.com>/<存储路径><年月日时分秒>.png；
- * 存储路径去掉开头的 /，不以 / 结尾的补上
- */
+const example = imageFileName(new Date(), "png", 1);
 const preview = computed(() => {
-  const domain = form.value.domain.trim().replace(/\/+$/, "");
-  const base = domain
-    ? /^https?:\/\//i.test(domain)
-      ? domain
-      : `https://${domain}`
-    : `https://${form.value.bucket.trim() || "<bucket>"}.${form.value.region.trim() || "<地域>"}.aliyuncs.com`;
-  const storagePath = form.value.path.trim().replace(/^\/+/, "");
-  const prefix = !storagePath || storagePath.endsWith("/") ? storagePath : `${storagePath}/`;
-  return `${base}/${prefix}${stamp}.png`;
+  const { bucket, region, domain, path } = form.value;
+  return imageUrl({ bucket: bucket.trim() || "<bucket>", region: region.trim() || "<地域>", domain }, objectPrefix(path) + example);
 });
 
 async function refreshStatus(): Promise<void> {

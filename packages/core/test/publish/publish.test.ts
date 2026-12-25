@@ -1,6 +1,7 @@
+import { staleFiles } from "../../src/contract/jobs.ts";
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fakeHugoBin, cleanupTempDirs, tempDir, writeFiles } from "../helpers.ts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { runPublish } from "../../src/publish/deploy.ts";
 import {
@@ -15,15 +16,12 @@ import {
   parsePages,
   type PrivatePage,
   privatePages,
-  staleFiles,
   staticDirsOf,
   urlForms,
 } from "../../src/publish/privateCheck.ts";
 import { git, makeRepoPair, remoteHeadMessage } from "../gitHelpers.ts";
-import { cleanupTempDirs, tempDir, writeFiles } from "../helpers.ts";
 import { logText, runJob } from "../jobRun.ts";
 
-const FAKE_HUGO = fileURLToPath(new URL("../fixtures/fake-hugo.mjs", import.meta.url));
 const FIXED = new Date(2026, 10, 23, 9, 8, 7);
 const PRIVATE = { path: "content/docs/private.md", title: "私有文章", permalink: "https://example.com/docs/private/" };
 const ENV_KEYS = ["FAKE_HUGO_DEST", "FAKE_HUGO_DRAFTS", "FAKE_HUGO_PAGES", "FAKE_HUGO_BUILD_DRAFTS", "FAKE_HUGO_HASH", "FAKE_HUGO_BASEURL"];
@@ -51,18 +49,6 @@ const draft = (page: { path: string; title: string; permalink: string }, reason:
   reason,
 });
 
-/** 在临时目录里放一个叫 hugo 的可执行文件（Windows 上是 hugo.cmd），转给 fake-hugo.mjs */
-async function fakeHugoBin(): Promise<string> {
-  const bin = await tempDir("bin");
-  if (process.platform === "win32") {
-    const shim = path.join(bin, "hugo.cmd");
-    await fs.writeFile(shim, `@"${process.execPath}" "${FAKE_HUGO}" %*\r\n`);
-    return shim;
-  }
-  const shim = path.join(bin, "hugo");
-  await fs.writeFile(shim, `#!/bin/sh\nexec "${process.execPath}" "${FAKE_HUGO}" "$@"\n`, { mode: 0o755 });
-  return shim;
-}
 
 async function age(root: string, files: string[]): Promise<void> {
   for (const file of files) {
@@ -80,6 +66,35 @@ async function setup(drafts = [PRIVATE], deployFiles: Record<string, string> = {
     runJob("publish", (context) => runPublish(context, { hugoRoot, deployRoot, buildCommand, now: () => FIXED }));
   return { hugoRoot, deployRoot, remote, hugo, publish };
 }
+
+it("P-4 IN-01 另一台电脑取回新目录后，未发现默认挂载也不能启动旧构建", async () => {
+  const { hugoRoot, deployRoot, remote, hugo } = await setup();
+  const { work: vaultRoot } = await makeRepoPair({
+    "_index.md": "首页",
+    "docs/a.md": "公开文章",
+    "inbox/new/draft.json": "PRIVATE_DRAFT",
+  });
+  const head = git(remote, "rev-parse", "main");
+  const input = { vaultRoot, hugoRoot, deployRoot, buildCommand: `"${hugo}" --minify` };
+  const job = await runJob("publish", context => runPublish(context, input));
+  expect(job).toMatchObject({ status: "failed", message: expect.stringContaining("旧发布") });
+  expect(logText(job).join("\n")).not.toContain("--minify");
+  expect(git(remote, "rev-parse", "main")).toBe(head);
+  expect(git(deployRoot, "status", "--porcelain")).toBe("");
+});
+
+it("P-4 IN-01 已切换到纯旧文库，Hugo 仍挂载含待办的上一个仓库时也须暂停旧发布", async () => {
+  const { hugoRoot, deployRoot, hugo } = await setup();
+  const vaultRoot = await tempDir();
+  const previous = await tempDir();
+  await writeFiles(vaultRoot, { "_index.md": "当前" });
+  await writeFiles(previous, { "inbox/draft.json": "PRIVATE_DRAFT" });
+  await fs.symlink(previous, path.join(hugoRoot, "content"), "junction");
+  const input = { vaultRoot, hugoRoot, deployRoot, buildCommand: `"${hugo}" --minify` };
+  const job = await runJob("publish", context => runPublish(context, input));
+  expect(job).toMatchObject({ status: "failed", message: expect.stringContaining("旧发布") });
+  expect(logText(job).join("\n")).not.toContain("--minify");
+});
 
 describe("P-5 私有检查的规则", () => {
   it("P-5 构建命令会不会构建草稿：按 pflag 的规则认", () => {

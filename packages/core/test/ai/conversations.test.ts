@@ -38,7 +38,7 @@ describe("存为文章（A-6、X-6）", () => {
     expect(withoutImages("1 \\< 2")).toBe("1 \\< 2");
   });
 
-  it("X-6 各种会自己加载的写法都挡住（M6 复核找出来的）", () => {
+  it("X-6 各种会自己加载的写法都挡住", () => {
     const cases = [
       "看图 ![x](http://evil.test/0.png)",
       // 前面是转义过的反斜杠：! 没被转义
@@ -102,7 +102,7 @@ describe("对话记录（A-11，docs/architecture.md 7.4 节）", () => {
     await expect(store.get("../外面")).rejects.toMatchObject({ code: "bad_request" });
   });
 
-  it("A-6 存为文章的正文：问题作二级标题、引用的那段放引用块；回答里指向文章的链接按存到的目录改写，网址不动，不另列出处", () => {
+  it("A-6 存为文章的正文：问题作二级标题、引用的那段放引用块；回答里指向文章的链接按 docs/ 编码，网址不动，不另列出处", () => {
     const now = Date.now();
     const conversation: ConversationFile = {
       version: 2,
@@ -120,9 +120,9 @@ describe("对话记录（A-11，docs/architecture.md 7.4 节）", () => {
         }),
       ],
     };
-    const markdown = conversationMarkdown(conversation, { sectionPath: "收集箱" });
+    const markdown = conversationMarkdown(conversation);
     expect(markdown).toContain(
-      "## PBFT 能容忍多少\n\n> 拜占庭\n\n三分之一，见 [共识算法](../chain/共识%20算法.md#拜占庭容错)和 [论文](https://example.com/pbft.pdf)。",
+      "## PBFT 能容忍多少\n\n> 拜占庭\n\n三分之一，见 [共识算法](chain/共识%20算法.md#拜占庭容错)和 [论文](https://example.com/pbft.pdf)。",
     );
     expect(markdown).not.toContain("出处");
   });
@@ -147,12 +147,12 @@ describe("对话记录（A-11，docs/architecture.md 7.4 节）", () => {
         }),
       ],
     };
-    const markdown = conversationMarkdown(conversation, { sectionPath: "收集箱" });
+    const markdown = conversationMarkdown(conversation);
     expect(markdown).toContain("## 它是什么\n\n> 拜占庭\n> 将军\n\n一种共识算法[1]。");
-    expect(markdown).toContain("1. [共识算法 › 拜占庭容错](<../chain/共识 算法.md>)");
+    expect(markdown).toContain("1. [共识算法 › 拜占庭容错](<chain/共识 算法.md>)");
     expect(markdown).toContain("## AI 搜索：TCP 三次握手\n\n> TCP 三次握手\n\n见 [RFC 9293](https://www.rfc-editor.org/rfc/rfc9293)。");
     expect(markdown).toContain("网上的出处：\n\n- [Handshake wiki](<https://en.wikipedia.org/wiki/Handshake_(computing)>)");
-    expect(() => conversationMarkdown(conversation, { turnId: "没有", sectionPath: "" })).toThrow("找不到这一轮对话");
+    expect(() => conversationMarkdown(conversation, "没有")).toThrow("找不到这一轮对话");
   });
 
   it("X-6 小标题、出处的文字里的 HTML、图片只当文字：打开存成的文章不会去请求模型给的地址", () => {
@@ -178,7 +178,7 @@ describe("对话记录（A-11，docs/architecture.md 7.4 节）", () => {
         }),
       ],
     };
-    const markdown = conversationMarkdown(conversation, { sectionPath: "" });
+    const markdown = conversationMarkdown(conversation);
     expect(markdown).not.toMatch(/<img|<b>|(^|[^\\])!\[/);
     expect(markdown).toContain("- [&lt;img src=\"https://evil.test/?q=secret\">](https://a.test/)");
     expect(markdown).toContain("- [&lt;img src=x>](https://b.test/)");
@@ -193,7 +193,7 @@ describe("对话记录（A-11，docs/architecture.md 7.4 节）", () => {
       "<b>代码里的原样</b>",
       "```",
     ].join("\n");
-    expect(answerMarkdown(turn({ answer: [{ text: answer, cites: [] }], sources: [] }), "")).toBe(
+    expect(answerMarkdown(turn({ answer: [{ text: answer, cites: [] }], sources: [] }))).toBe(
       [
         "见 [共识算法](chain/共识%20算法.md#拜占庭容错)、[论文](https://example.com/pbft.pdf)、\\![图](https://evil.test/q) 和 &lt;b>粗&lt;/b>：",
         "",
@@ -202,6 +202,6 @@ describe("对话记录（A-11，docs/architecture.md 7.4 节）", () => {
         "```",
       ].join("\n"),
     );
-    expect(answerMarkdown(turn(), "")).toBe("一种共识算法[1]。\n\n出处：\n\n1. [共识算法 › 拜占庭容错](<chain/共识 算法.md>)");
+    expect(answerMarkdown(turn())).toBe("一种共识算法[1]。\n\n出处：\n\n1. [共识算法 › 拜占庭容错](<chain/共识 算法.md>)");
   });
 });

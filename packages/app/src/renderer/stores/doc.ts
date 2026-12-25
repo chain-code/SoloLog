@@ -1,4 +1,4 @@
-import type { Doc, DocProps } from "@sololog/core/contract";
+import { isStandalonePage, type Doc, type DocProps } from "@sololog/core/contract";
 import { useDebounceFn, useTimeoutFn } from "@vueuse/core";
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
@@ -107,7 +107,7 @@ export const useDocStore = defineStore("doc", () => {
       }
       load(result);
       // 记真实的写法（地址里的可能只是大小写不同）
-      void api.state.opened.mutate({ path: result.path }).catch(() => undefined);
+      if (!isStandalonePage(result.path)) void api.state.opened.mutate({ path: result.path }).catch(() => undefined);
       return true;
     } catch (failure) {
       if (current !== sequence) {
@@ -286,8 +286,10 @@ export const useDocStore = defineStore("doc", () => {
     load(doc.value);
   }
 
-  /** 关掉当前文章：换了内容仓库以后（C-1），新首页打开之前不能再改、再存旧仓库的那篇（会写进新仓库） */
+  /** 换仓或离开文库（C-1、WS-02）：取消尚未返回的读取，不让旧文章重新出现。 */
   function close(): void {
+    sequence += 1;
+    loading.value = false;
     load(null);
   }
 

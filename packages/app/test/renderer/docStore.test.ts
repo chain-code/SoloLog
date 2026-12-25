@@ -53,6 +53,18 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+it("WS-02 离开文库后迟到的读取结果不能复活旧文章", async () => {
+  const docs = useDocStore();
+  const pending = slow<Doc>();
+  mocks.read.mockReturnValueOnce(pending.task);
+  const loading = docs.open("a.md");
+  docs.close();
+  expect(docs.loading).toBe(false);
+  pending.release(docOf("a.md"));
+  expect(await loading).toBe(false);
+  expect(docs.doc).toBeNull();
+});
+
 describe("E-3、E-7 当前文章的保存和改属性排成一队（docs/architecture.md 3.3 节）", () => {
   it("E-7 改属性还没写完就按 Ctrl+S：保存排在后面，用改属性写完后的版本号", async () => {
     const docs = useDocStore();

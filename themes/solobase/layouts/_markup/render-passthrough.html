@@ -1,0 +1,8 @@
+{{- $display := eq .Type "block" -}}
+{{- with try (transform.ToMath .Inner (dict "displayMode" $display)) -}}
+  {{- with .Err -}}
+    {{- errorf "%s 数学公式无法离线显示 %v" $.Position . -}}
+  {{- else -}}
+    {{- .Value -}}
+  {{- end -}}
+{{- end -}}

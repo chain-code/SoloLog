@@ -1,0 +1,16 @@
+{{ if eq (lower .Type) "mermaid" }}
+  {{ $key := crypto.SHA256 (strings.TrimSpace .Inner) }}
+  {{ with index .Page.Params.sbdiagrams $key }}
+    <figure class="sb-diagram">
+      <img alt="Mermaid 图表" src="{{ printf "data:image/svg+xml;base64,%s" (. | base64Encode) | safeURL }}">
+      <details><summary>图表原文</summary><pre><code>{{ $.Inner }}</code></pre></details>
+    </figure>
+  {{ else }}
+    {{ errorf "%s 缺少对应的离线图表" .Position }}
+  {{ end }}
+{{ else }}
+<div class="hextra-code-block hx:relative hx:group/code">
+  {{ partial "components/codeblock" (dict "lang" .Type "content" .Inner) }}
+  {{ partialCached "components/codeblock-copy-button" (dict) }}
+</div>
+{{ end }}

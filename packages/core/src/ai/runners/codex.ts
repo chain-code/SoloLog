@@ -1,4 +1,5 @@
-import type { AiActivity, AiToolEvent } from "../../contract/ai.ts";
+import { z } from "zod";
+import { type AiActivity, type AiModel, type AiModelOptions, type AiToolEvent, allowedCodexEffort } from "../../contract/ai.ts";
 import { jsonObjectOf } from "../../util/text.ts";
 import { type McpServer, noteActivity, NOTES_SERVER } from "./notes.ts";
 
@@ -31,15 +32,21 @@ const FEATURES_OFF = [
  * 实测办法同 DeepSeek Harness（接口指到本机的假服务，看它给模型哪些工具）：新的模型走 code mode，工具藏在 exec 里，另外假装
  * 模型去调——没有命令、看图、别的 MCP 的工具，改文件的 apply_patch 被沙箱拒绝，网页搜索只有联网时有。
  */
-export function args(web: boolean, _scratch: string, servers: readonly string[], mcp?: McpServer): string[] {
+export function args(web: boolean, _scratch: string, servers: readonly string[], mcp?: McpServer, options: AiModelOptions = {}): string[] {
   const overrides = [
+    ...(options.effort ? [`model_reasoning_effort=${options.effort}`] : []),
     ...FEATURES_OFF.map((name) => `features.${name}=false`),
     "agents.enabled=false",
     ...servers.map((name) => `mcp_servers.${name}.enabled=false`),
     ...(mcp ? notesServer(mcp, servers) : []),
     `web_search=${web ? "live" : "disabled"}`,
   ];
-  return ["exec", "--json", "--sandbox", "read-only", "--skip-git-repo-check", "--ephemeral", ...overrides.flatMap((value) => ["-c", value]), "-"];
+  return [
+    "exec", "--json", "--sandbox", "read-only", "--skip-git-repo-check", "--ephemeral",
+    ...(options.model ? ["--model", options.model] : []),
+    ...overrides.flatMap((value) => ["-c", value]),
+    "-",
+  ];
 }
 
 /**
@@ -72,6 +79,24 @@ function notesServer(mcp: McpServer, servers: readonly string[]): string[] {
 }
 
 export const versionArgs = ["--version"];
+
+const visibleModel = z.object({
+  slug: z.string(),
+  visibility: z.literal("list"),
+  supported_reasoning_levels: z.array(z.object({ effort: z.string() })).catch([]),
+});
+
+/** AI-03 只列出本机 Codex 标为 list 的模型。 */
+export function models(stdout: string): AiModel[] {
+  const rows = jsonObjectOf(stdout)?.models;
+  if (!Array.isArray(rows)) return [];
+  return rows.flatMap((row: unknown) => {
+    const model = visibleModel.safeParse(row).data;
+    if (!model) return [];
+    const efforts = model.supported_reasoning_levels.map(({ effort }) => effort).filter(allowedCodexEffort);
+    return [{ id: model.slug, efforts }];
+  });
+}
 
 /** 插件带的服务不用列（插件已经关了）：它们不在配置文件里，按名字去关 Codex 会报配置错误 */
 export const listServersArgs = ["mcp", "list", "--json", "-c", "features.plugins=false"];

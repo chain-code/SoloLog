@@ -3,7 +3,7 @@ import { ElAlert, ElButton } from "element-plus";
 import { useUiStore } from "../stores/ui.ts";
 
 /**
- * U-3：操作的结果浮在正文上方，新的替换旧的；有的带一个操作（如存为文章后的「打开」）。
+ * U-3：操作的结果浮在正文上方，新的替换旧的；有的带一个操作（如「打开待办」）。
  * 成功的 4 秒后收起（stores/ui.ts），失败的一直留着。
  */
 const ui = useUiStore();

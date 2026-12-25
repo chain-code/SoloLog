@@ -1,0 +1,64 @@
+{{ $tabs := index hugo.Data.reading.tabs .Section }}
+{{ $fields := .Params.fields }}
+  <main id="content" class="sb-skill">
+    <h1>{{ .Title }}</h1>
+    {{ $ids := slice "usage" "files" "relations" }}
+    <nav class="sb-skill-tabs" aria-label="{{ .FirstSection.Title }} 详情">
+      {{ range $i, $title := $tabs }}
+        <a href="#{{ index $ids $i }}">{{ $title }}</a>
+      {{ end }}
+    </nav>
+    <section id="usage" class="sb-skill-panel">
+      {{ range $field := index hugo.Data.reading.fields .Section }}
+        {{ with index $fields (lower $field.key) }}
+          <h2 id="{{ $field.key }}">{{ $field.title }}</h2>
+          {{ if and (eq $.Section "workflows") (eq $field.key "steps") }}
+            <ol class="sb-steps">
+              {{ range . }}
+                <li>
+                  <details open>
+                    <summary>{{ .action }}</summary>
+                    {{ with .performerRoute }}{{ with site.GetPage . }}<p>执行者　<a href="{{ .RelPermalink }}">{{ .Title }}</a></p>{{ end }}{{ end }}
+                    {{ if .manual }}<p>人工确认</p>{{ end }}
+                    <p>输入　{{ .input }}</p>
+                    <p>输出　{{ .output }}</p>
+                  </details>
+                </li>
+              {{ end }}
+            </ol>
+          {{ else if eq $field.key "steps" }}
+            <ol>{{ range . }}<li>{{ . }}</li>{{ end }}</ol>
+          {{ else if eq $field.key "dependencies" }}
+            <ul>
+              {{ range $label := . }}
+                {{ $linked := false }}
+                {{ range $.Params.relations }}
+                  {{ with site.GetPage . }}
+                    {{ if eq .Title $label }}
+                      <li><a href="{{ .RelPermalink }}">{{ .Title }}</a></li>
+                      {{ $linked = true }}
+                    {{ end }}
+                  {{ end }}
+                {{ end }}
+                {{ if not $linked }}<li>{{ $label }}</li>{{ end }}
+              {{ end }}
+            </ul>
+          {{ else }}
+            <p>{{ . }}</p>
+          {{ end }}
+        {{ end }}
+      {{ end }}
+    </section>
+    <section id="files" class="sb-skill-panel">
+      <h2>{{ index $tabs 1 }} · {{ len .Params.files }}</h2>
+      {{ with .Params.files }}
+        <dl>{{ range . }}<dt>{{ .displayName }}</dt><dd>{{ .purpose }}</dd>{{ end }}</dl>
+      {{ else }}
+        <p class="sb-empty-message">暂无组成文件</p>
+      {{ end }}
+    </section>
+    <section id="relations" class="sb-skill-panel">
+      <h2>{{ index $tabs 2 }}</h2>
+      {{ partial "solobase/relations" . }}
+    </section>
+  </main>

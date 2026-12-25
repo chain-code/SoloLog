@@ -1,8 +1,7 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import type { ImageHost } from "../../src/contract/settings.ts";
-import { defaultSettings } from "../../src/contract/settings.ts";
+import { type ImageHost, defaultSettings } from "../../src/contract/settings.ts";
 import { createCore } from "../../src/context.ts";
 import type { OssClient, OssTarget } from "../../src/images/oss.ts";
 import { ImageService } from "../../src/images/service.ts";
@@ -137,7 +136,6 @@ describe("图床的装配（createCore）", () => {
       dataDir,
       mode: "test",
       logger: silentLogger,
-      legacyFile: "none",
       cipher,
       images: (deps) => new ImageService({ ...deps, now: () => NOW, client: () => ({ put: async () => undefined, delete: async () => undefined }) }),
     });

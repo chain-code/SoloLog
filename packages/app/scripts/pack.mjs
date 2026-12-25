@@ -34,9 +34,12 @@ function remove(dir) {
 remove(release);
 // MCP 服务打成单文件，electron-builder 把它放进 resources/mcp/（M-1）
 run("npm run build -w @sololog/mcp");
-run("electron-vite build");
+// WEB-01 同开发态组装离线主题，打包不运行 Hugo 或部署。
+run("npm run build");
 // --publish never：GitHub Actions 上推标签时 electron-builder 默认要自己发到 GitHub，发布由 release.yml 做
 run(`electron-builder ${mac ? "--mac dmg --arm64" : "--win nsis --x64"} --publish never`);
+const resources = mac ? "mac-arm64/SoloLog.app/Contents/Resources" : "win-unpacked/resources";
+run(`node ../../scripts/check-site.mjs release/${resources}`);
 
 // 打好了才换掉「安装包」里的：安装包，加上免安装的程序（win-unpacked 整个目录，exe 离不开同目录的文件；macOS 的程序在 dmg 里）
 remove(target);

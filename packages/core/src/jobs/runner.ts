@@ -17,6 +17,12 @@ import {
 } from "../contract/jobs.ts";
 import { type CommandOutput, formatCommand, runStreaming, tail, UNKILLABLE_GRACE_MS } from "./process.ts";
 
+import { credential } from "../util/credential.ts";
+export { credential };
+export function safeJobText(text: string) {
+  return credential(text) ? "检测到可能含凭据的内容，已隐藏" : text;
+}
+
 /** 每个任务最多留的日志行数（J-3） */
 export const MAX_LOG_LINES = 600;
 /** 日志攒这么久推一次，免得一行一个事件 */
@@ -258,7 +264,7 @@ export class JobRunner {
     }
     this.log(record, FINAL_LEVEL[status], message);
     record.job.status = status;
-    record.job.message = message;
+    record.job.message = safeJobText(message);
     record.job.updatedAt = Date.now();
     for (const resource of record.resources) {
       if (this.holders.get(resource) === record.job.id) {
@@ -342,7 +348,7 @@ export class JobRunner {
         continue;
       }
       record.seq += 1;
-      const line: JobLogLine = { seq: record.seq, time: Date.now(), level, text: piece };
+      const line: JobLogLine = { seq: record.seq, time: Date.now(), level, text: safeJobText(piece) };
       record.job.logs.push(line);
       record.pending.push(line);
     }

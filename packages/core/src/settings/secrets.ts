@@ -1,8 +1,8 @@
+import pLimit from "p-limit";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { AppError } from "../contract/errors.ts";
-import type { Logger } from "../logger.ts";
-import { silentLogger } from "../logger.ts";
+import { type Logger, silentLogger } from "../logger.ts";
 import { writeFileAtomic } from "../util/fsx.ts";
 import { isPlainObject } from "../util/text.ts";
 
@@ -32,7 +32,7 @@ export class SecretStore {
   /** 解不开、已经记过日志的密文（状态常被查：同一个值只记一次） */
   readonly #warned = new Map<string, string>();
   /** 写入排队：同时改两个密钥时后一次在前一次写完之后再读、再写 */
-  #queue: Promise<unknown> = Promise.resolve();
+  readonly #serialize = pLimit(1);
 
   constructor(dataDir: string, cipher: SecretCipher | undefined, logger: Logger = silentLogger) {
     this.#file = path.join(dataDir, FILE_NAME);
@@ -58,12 +58,6 @@ export class SecretStore {
     } catch {
       return {};
     }
-  }
-
-  #serialize<T>(task: () => Promise<T>): Promise<T> {
-    const next = this.#queue.then(task, task);
-    this.#queue = next.catch(() => undefined);
-    return next;
   }
 
   /** 解出明文；没填、解不开（换了电脑、钥匙串变了）时是 null，界面提示重新填 */

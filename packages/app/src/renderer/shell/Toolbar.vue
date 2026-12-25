@@ -1,17 +1,18 @@
 <script setup lang="ts">
-import { ElProgress, ElTag } from "element-plus";
+import { ElButton, ElProgress, ElTag } from "element-plus";
+import { keysOf, runCommand } from "./commands.ts";
+import { useNavigation } from "./navigation.ts";
 import {
   ChevronLeft,
   ChevronRight,
   CircleAlert,
   CloudUpload,
-  Command,
   LoaderCircle,
   PanelLeft,
   PanelRight,
   Rocket,
-  RotateCw,
-  Settings,
+  Search,
+  Sparkles,
   TriangleAlert,
 } from "lucide-vue-next";
 import { type Component, computed } from "vue";
@@ -20,20 +21,23 @@ import { useJobsStore } from "../stores/jobs.ts";
 import ToolbarButton from "./ToolbarButton.vue";
 
 /**
- * 工具栏（U-2），和标题栏合一：左边是（左边栏收着时的）边栏开关、后退、前进，然后是文章标题，下面一行小字是所在的目录
- * 和保存状态；右边是保存失败 / 有冲突、任务状态（平时都不显示），再是三组按钮：上传、发布、重新加载；命令面板、设置；
- * 右边栏开关。窄窗口（U-5）时按钮也都在。空白处能拖动窗口。
+ * WS-02、U-2：统一导航与命令。文章保留目录、保存、冲突和进度，任务状态始终可见。
  */
+
 defineProps<{
   title: string;
   subtitle: string;
   progress: number | null;
+  navigationDocked: boolean;
+  hasSidebar: boolean;
+  inDocs: boolean;
   /** 左边栏固定在左边（不是收着、也不是抽屉）：它的开关在它自己的右上角 */
   sidebarDocked: boolean;
 }>();
 
 const docs = useDocStore();
 const jobs = useJobsStore();
+const { inProjects } = useNavigation();
 
 /** E-3：正在写、刚写完，在标题下面的小字里；「已保存」2 秒后消失（stores/doc.ts） */
 const savingText = computed(() => (docs.status === "saving" ? "保存中…" : docs.status === "saved" ? "已保存" : ""));
@@ -63,7 +67,13 @@ const saveProblem = computed<SaveProblem | null>(() => {
   <header class="toolbar drag-region chrome">
     <div class="toolbar-group">
       <ToolbarButton
-        v-if="!sidebarDocked"
+        v-if="!navigationDocked"
+        command="view.navigation"
+        :icon="PanelLeft"
+        label="显示 / 隐藏主导航"
+      />
+      <ToolbarButton
+        v-if="hasSidebar && !sidebarDocked"
         command="view.sidebar"
         :icon="PanelLeft"
         label="显示 / 隐藏左边栏"
@@ -85,8 +95,14 @@ const saveProblem = computed<SaveProblem | null>(() => {
         class="title"
         :title="title"
       >{{ title }}</span>
-      <span class="subtitle">
-        <span class="folder">{{ subtitle }}</span>
+      <span
+        v-if="subtitle || savingText"
+        class="subtitle"
+      >
+        <span
+          v-if="subtitle"
+          class="folder"
+        >{{ subtitle }}</span>
         <span
           v-if="savingText"
           class="save-status"
@@ -123,40 +139,38 @@ const saveProblem = computed<SaveProblem | null>(() => {
     </ElTag>
 
     <div class="toolbar-group">
+      <ElButton
+        class="global-search no-drag"
+        aria-label="全局搜索"
+        @click="runCommand('search.global')"
+      >
+        <Search :size="15" /><span>全局搜索</span><kbd>{{ keysOf('search.global') }}</kbd>
+      </ElButton>
+      <ToolbarButton
+        v-if="inDocs"
+        command="view.inspector"
+        :icon="PanelRight"
+        label="显示 / 隐藏右边栏"
+      />
+      <span class="divider" />
       <ToolbarButton
         command="job.upload"
         :icon="CloudUpload"
         label="上传"
-        hint="上传：把内容仓库的改动推送到远端"
+        caption
       />
       <ToolbarButton
         command="job.publish"
         :icon="Rocket"
         label="发布"
-        hint="发布：构建博客并推送部署仓库"
+        caption
       />
       <ToolbarButton
-        command="app.reload"
-        :icon="RotateCw"
-        label="重新加载"
-        hint="重新读取设置、目录和当前文章"
-      />
-      <span class="divider" />
-      <ToolbarButton
-        command="command.palette"
-        :icon="Command"
-        label="命令面板"
-      />
-      <ToolbarButton
-        command="app.settings"
-        :icon="Settings"
-        label="设置"
-      />
-      <span class="divider" />
-      <ToolbarButton
-        command="view.inspector"
-        :icon="PanelRight"
-        label="显示 / 隐藏右边栏"
+        v-if="!inProjects"
+        command="ai.assistant"
+        :icon="Sparkles"
+        label="AI 助手"
+        caption
       />
     </div>
 
@@ -186,6 +200,26 @@ const saveProblem = computed<SaveProblem | null>(() => {
   background: var(--window-bg);
 }
 
+.global-search {
+  width: clamp(140px, 17vw, 242px);
+  padding: 0 10px;
+  height: 30px;
+  border-radius: var(--radius-group);
+  margin-right: 6px;
+  background: var(--group-bg);
+  color: var(--text);
+}
+.global-search :deep(> span) { width: 100%; gap: 7px; }
+.global-search kbd { margin-left: auto; font: inherit; font-size: var(--font-size-small); opacity: .65; }
+@media (max-width: 1100px) {
+  .global-search { width: auto; }
+  .global-search kbd { display: none; }
+}
+@media (max-width: 800px) {
+  .global-search span { display: none; }
+  .global-search { padding: 0 7px; margin: 0; }
+}
+
 .toolbar-group {
   display: flex;
   align-items: center;
@@ -198,6 +232,12 @@ const saveProblem = computed<SaveProblem | null>(() => {
   height: 18px;
   margin: 0 6px;
   background: var(--separator);
+}
+
+@media (max-width: 1150px) {
+  .toolbar { gap: 4px; }
+  .toolbar-group { gap: 0; }
+  .divider { display: none; }
 }
 
 .toolbar-title {

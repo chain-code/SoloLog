@@ -1,8 +1,17 @@
 import { z } from "zod";
-import { AI_MODES, AI_TOOLS, MAX_SELECTION_CHARS } from "./ai.ts";
+import { aiEffort, AI_MODES, aiMaterials, MAX_SELECTION_CHARS } from "./ai.ts";
 import { JOB_KINDS } from "./jobs.ts";
-import { IMAGE_PROVIDERS } from "./settings.ts";
+import { aiSettingsSchema, IMAGE_PROVIDERS, remoteAddress } from "./settings.ts";
 import { docPathSchema } from "./vault.ts";
+import { workspaceInputs } from "./workspace.ts";
+import { projectInputs } from "./projects.ts";
+import { installInputs } from "./install.ts";
+import { runInputs } from "./runs.ts";
+import { libraryActions } from "./libraryActions.ts";
+import { libraryInputs } from "./library.ts";
+import { memoryInputs } from "./memory.ts";
+import { mcpInputs } from "./mcp.ts";
+import { publicationInputs, publishApproval } from "./publication.ts";
 
 // 参数校验的报错用中文（X-4）
 z.config(z.locales.zhCN());
@@ -11,6 +20,13 @@ z.config(z.locales.zhCN());
 export const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 
 const pathSetting = z.string().max(4096);
+const vaultConnection = z.object({ vaultPath: pathSetting, vaultUrl: remoteAddress }).strict();
+const siteConnection = vaultConnection.extend({
+  deployRepoPath: pathSetting,
+  deployRepoUrl: remoteAddress,
+  hugoProjectPath: pathSetting,
+  buildCommand: z.string().trim().min(1, "构建命令不能为空").max(4000),
+});
 /** 目录的路径：相对 docs/，"" 是 docs/ 本身 */
 const sectionPathSchema = z.string().max(2048);
 const nameSchema = z.string().max(200);
@@ -19,8 +35,6 @@ const versionSchema = z.string().max(64);
 const jobIdSchema = z.string().max(100);
 /** 对话、一轮、流的 ID（core 生成的「时间-随机」） */
 const idSchema = z.string().min(1).max(40);
-
-const aiSettingsSchema = z.object({ tool: z.enum(AI_TOOLS) }).strict();
 
 /** 图床的设置（C-3）：设置窗口的「保存」和「测试」都用；AccessKey Secret 不在这里（secrets.set，X-5） */
 const imageHostSchema = z
@@ -54,41 +68,49 @@ const propsPatchSchema = z
   })
   .strict();
 
+const articlePath = docPathSchema.refine(path => !!path.trim(), "文章路径不能为空");
+
 /**
  * 命令的参数（docs/architecture.md 4.2 节）。命令是主进程 tRPC 路由里的过程（app/src/main/router.ts），
  * 由 tRPC 用这里的 schema 校验参数；界面的表单也可以拿它先校验。没有参数的命令不在这里。
  */
 export const commandInputs = {
+  ...workspaceInputs,
+  ...projectInputs,
+  ...installInputs,
+  ...runInputs,
+  ...libraryInputs,
+  ...libraryActions,
+  ...mcpInputs,
+  ...memoryInputs,
+  ...publicationInputs,
+  "settings.checkVault": vaultConnection,
+  "settings.clone": vaultConnection.extend({ vaultUrl: remoteAddress.min(1, "请填写资料仓库地址") }),
+  "settings.checkSite": siteConnection,
   "settings.save": z
     .object({
-      vaultPath: pathSetting.optional(),
-      vaultName: z.string().trim().min(1, "知识库名称不能为空").max(60, "知识库名称最多 60 个字").optional(),
-      deployRepoPath: pathSetting.optional(),
-      hugoProjectPath: pathSetting.optional(),
-      buildCommand: z.string().trim().min(1, "构建命令不能为空").max(4000).optional(),
-      inboxDir: z.string().trim().min(1, "收集箱的目录不能为空").max(200).optional(),
-      articleTemplate: z.string().max(20000).optional(),
+      ...siteConnection.partial().shape,
+      vaultName: z.string().trim().min(1, "文库名称不能为空").max(60, "文库名称最多 60 个字").optional(),
       imageHost: imageHostSchema.optional(),
-      ai: aiSettingsSchema.optional(),
+      ai: aiSettingsSchema.strict().optional(),
     })
     .strict(),
   "settings.pickFolder": z.object({ title: z.string().max(200) }).strict(),
+  "vault.reread": z.union([z.object({path:docPathSchema}).strict(), z.object({folder:sectionPathSchema}).strict()]).optional(),
   "vault.tree": z
     .object({ refresh: z.boolean().optional() })
     .strict()
     .default({}),
-  "doc.read": z.object({ path: docPathSchema }).strict(),
-  "doc.save": z.object({ path: docPathSchema, body: z.string().max(20_000_000), version: versionSchema }).strict(),
-  "doc.setProps": z.object({ path: docPathSchema, patch: propsPatchSchema, version: versionSchema }).strict(),
+  "doc.read": z.object({ path: articlePath }).strict(),
+  "doc.save": z.object({ path: articlePath, body: z.string().max(20_000_000), version: versionSchema }).strict(),
+  "doc.setProps": z.object({ path: articlePath, patch: propsPatchSchema, version: versionSchema }).strict(),
   "doc.create": z.object({ section: sectionPathSchema, name: nameSchema }).strict(),
-  "doc.rename": z.object({ path: docPathSchema, name: nameSchema }).strict(),
-  "doc.move": z.object({ path: docPathSchema, section: sectionPathSchema }).strict(),
-  "doc.trash": z.object({ path: docPathSchema }).strict(),
+  "doc.rename": z.object({ path: articlePath, name: nameSchema }).strict(),
+  "doc.move": z.object({ path: articlePath, section: sectionPathSchema }).strict(),
+  "doc.trash": z.object({ path: articlePath }).strict(),
   "section.create": z.object({ parent: sectionPathSchema, name: nameSchema }).strict(),
   "section.rename": z.object({ path: sectionPathSchema, name: nameSchema }).strict(),
   "section.move": z.object({ path: sectionPathSchema, parent: sectionPathSchema }).strict(),
-  "section.trash": z.object({ path: sectionPathSchema }).strict(),
-  "section.stats": z.object({ path: sectionPathSchema }).strict(),
   "section.setProps": z.object({ path: sectionPathSchema, patch: propsPatchSchema, version: versionSchema.optional() }).strict(),
   // 图床（E-10、C-3，docs/architecture.md 3.7 节）
   /** 粘贴、拖进正文的图片：字节和类型（image/png 这样），单张最大 20MB（4.1 节） */
@@ -109,12 +131,16 @@ export const commandInputs = {
         .max(30),
     })
     .strict(),
-  "state.opened": z.object({ path: docPathSchema }).strict(),
+  "state.opened": z.object({ path: articlePath }).strict(),
   "shell.openExternal": z.object({ url: z.string().max(8192) }).strict(),
-  "jobs.start": z.object({ kind: z.enum(JOB_KINDS) }).strict(),
+  "jobs.start": z.object({
+    kind: z.enum(JOB_KINDS),
+    review: z.object({ token: z.string().regex(/^[a-f0-9]{64}$/), access: z.enum(["private", "public"]) }).strict().optional(),
+    publication: publishApproval.optional(),
+  }).strict().refine(({ kind, publication, review }) => !publication || (kind === "publish" && !review)),
   "jobs.get": z.object({ id: jobIdSchema }).strict(),
   "jobs.cancel": z.object({ id: jobIdSchema }).strict(),
-  "git.diff": z.object({ path: z.string().min(1).max(4096) }).strict(),
+  "git.diff": z.object({ path: z.string().min(1).max(4096), scope: z.enum(["worktree", "index"]).optional() }).strict(),
   "search.fulltext": z.object({ q: z.string().max(200), limit: z.number().int().min(1).max(50).optional() }).strict(),
   "publish.deleteStale": z
     .object({ jobId: jobIdSchema, files: z.array(z.string().min(1).max(4096)).min(1).max(10_000) })
@@ -126,18 +152,20 @@ export const commandInputs = {
     .strict()
     .default({}),
   /** 测试工具（A-1）：用设置窗口里正选着的那个（还没保存也算） */
-  "ai.test": z.object({ tool: z.enum(AI_TOOLS) }).strict(),
+  "ai.test": aiSettingsSchema.strict(),
   /**
    * 问答（A-2）；quote 是划词的「问 AI」；mode 为 search 是 AI 搜索（question 为空，A-4）；
-   * doc 是正在看的文章（首页的路径是空串，没打开文章时不给）
+   * doc 只随已打开的文章或目录页传入。
    */
   "ai.ask": z
     .object({
       conversationId: idSchema.optional(),
       question: z.string().trim().max(20_000),
       mode: z.enum(AI_MODES),
-      doc: z.object({ path: docPathSchema, title: z.string().max(500) }).strict().optional(),
+      effort: aiEffort.optional(),
+      doc: z.object({ path: articlePath, title: z.string().max(500) }).strict().optional(),
       quote: quoteSchema.optional(),
+      materials: aiMaterials.optional(),
     })
     .strict()
     .superRefine((value, ctx) => {
@@ -147,20 +175,19 @@ export const commandInputs = {
       if (value.mode === "search" && !value.quote?.text.trim()) {
         ctx.addIssue({ code: "custom", path: ["quote"], message: "AI 搜索要先选中文字" });
       }
+      if (value.materials && (value.mode === "search" || value.quote)) {
+        ctx.addIssue({ code:"custom",path:["materials"],message:"划词不使用侧栏的资料或修改目标" });
+      }
     }),
+  "ai.applyEdit": z.object({ token:z.uuid() }).strict(),
+  "ai.undo": z.object({ token:z.uuid() }).strict(),
+  "ai.skill": z.object({ conversationId:idSchema, turnId:idSchema }).strict(),
+  "ai.article": z.object({ conversationId:idSchema, turnId:idSchema.optional(), title:z.string().trim().min(1).max(200) }).strict(),
   "ai.translate": z.object({ text: z.string().trim().min(1, "要翻译的文字不能为空").max(MAX_SELECTION_CHARS, "选中的文字太长") }).strict(),
   "ai.stop": z.object({ streamId: idSchema }).strict(),
-  "ai.organize": z.object({ docPath: docPathSchema }).strict(),
+  "ai.organize": z.object({ docPath: articlePath }).strict(),
   "ai.conversation": z.object({ id: idSchema }).strict(),
   "ai.deleteConversation": z.object({ id: idSchema }).strict(),
-  "ai.saveAsDoc": z
-    .object({
-      conversationId: idSchema,
-      turnId: idSchema.optional(),
-      title: z.string().trim().min(1, "标题不能为空").max(200),
-      section: sectionPathSchema.optional(),
-    })
-    .strict(),
   "ai.answerMarkdown": z.object({ conversationId: idSchema, turnId: idSchema }).strict(),
 } satisfies Record<string, z.ZodType>;
 

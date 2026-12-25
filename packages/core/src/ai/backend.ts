@@ -11,13 +11,16 @@ export type AiBackend = Pick<
   | "status"
   | "test"
   | "ask"
+  | "apply"
+  | "undo"
+  | "skill"
+  | "article"
   | "translate"
   | "stop"
   | "organize"
   | "conversations"
   | "conversation"
   | "deleteConversation"
-  | "saveAsDoc"
   | "answerMarkdown"
   | "close"
 >;
@@ -34,18 +37,21 @@ export const unavailableAi: AiFactory = (deps) => {
   };
   return {
     async status(): Promise<AiStatus> {
-      return { tool: deps.settings().ai.tool, tools: AI_TOOLS.map((tool) => ({ tool, path: null, version: null, outsidePath: false })) };
+      return { tool: deps.settings().ai.tool, tools: AI_TOOLS.map((tool) => ({ tool, path: null, version: null, outsidePath: false, models: [] })) };
     },
     async test() {
       return { ok: false, message: UNAVAILABLE };
     },
     ask: fail,
+    apply: fail,
+    undo: fail,
+    skill: fail,
+    article: fail,
     translate: fail,
     organize: fail,
     conversations: fail,
     conversation: fail,
     deleteConversation: fail,
-    saveAsDoc: fail,
     answerMarkdown: fail,
     stop: () => undefined,
     close: async () => undefined,

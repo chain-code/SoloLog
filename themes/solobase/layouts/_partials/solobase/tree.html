@@ -1,0 +1,24 @@
+{{ $current := .current }}
+<ul>
+  {{ range partial "solobase/pages.html" .root }}
+    {{ $active := eq $current . }}
+    <li>
+      {{ if .IsSection }}
+        <details {{ if or $active (.IsAncestor $current) (and .Params.bookFlatSection (not .Params.bookCollapseSection)) }}open{{ end }}>
+          <summary>
+            <a href="{{ .RelPermalink }}" {{ if $active }}aria-current="page"{{ end }}>
+              {{ partial "solobase/icon" "Folder" }}{{ .Title }}
+            </a>
+          </summary>
+          {{ partial "solobase/tree" (dict "root" . "current" $current) }}
+        </details>
+      {{ else }}
+        <a href="{{ .RelPermalink }}" {{ if $active }}aria-current="page"{{ end }}>
+          {{ $icon := cond (eq .Section "docs") "FileText" (index (where hugo.Data.libraries "key" .Section) 0).icon }}
+          {{ with .Params.card }}{{ $icon = .icon }}{{ end }}
+          {{ partial "solobase/icon" $icon }}{{ .Title }}
+        </a>
+      {{ end }}
+    </li>
+  {{ end }}
+</ul>

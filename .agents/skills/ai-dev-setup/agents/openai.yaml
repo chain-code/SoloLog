@@ -1,0 +1,4 @@
+interface:
+  display_name: "AI 开发环境换机"
+  short_description: "快速配置 Codex、DeepSeek Harness 和本机记忆插件"
+  default_prompt: "用 $ai-dev-setup 检查新电脑，按临时开发需求只配置本次要用的工具。"

@@ -1,24 +1,21 @@
 <script setup lang="ts">
-import { commandInputs, DEFAULT_ARTICLE_TEMPLATE, defaultSettings, type ImageHost } from "@sololog/core/contract";
-import { ElAlert, ElButton, ElDialog, ElForm, ElFormItem, ElInput, ElMenu, ElMenuItem } from "element-plus";
-import { FolderCog, ImageUp, PenLine, Plug, Sparkles, X } from "lucide-vue-next";
+import { useWorkspaceStore } from "../../stores/workspace.ts";
+import { useResourcesStore } from "../../stores/resources.ts";
+import { commandInputs, defaultSettings, type ImageHost, type Settings } from "@sololog/core/contract";
+import { type MenuInstance, ElAlert, ElButton, ElDialog, ElForm, ElFormItem, ElInput, ElMenu, ElMenuItem } from "element-plus";
+import { Brain, Command, FolderCog, Globe, ImageUp, Sparkles, X } from "lucide-vue-next";
 import { type Component, computed, reactive, ref, watch } from "vue";
+import { useMemoryStore } from "../../stores/memory.ts";
 import { api, errorField, messageOf } from "../../api/index.ts";
+import { availability, keysOf, runCommand } from "../../shell/commands.ts";
 import { useDocStore } from "../../stores/doc.ts";
 import { type SettingsPage, useUiStore } from "../../stores/ui.ts";
 import { useVaultStore } from "../../stores/vault.ts";
-import type { AiForm } from "./aiForm.ts";
 import AiPane from "./AiPane.vue";
 import ImagePane from "./ImagePane.vue";
 import McpPane from "./McpPane.vue";
 
-/**
- * 设置窗口：左边是分类，右边是这一类的设置（分组的表单，docs/architecture.md 1.7 节），「取消」「保存」固定在底部。
- * 「内容仓库」：三个路径（C-1）、知识库名称（C-7）、发布用的构建命令（C-4）；「写作」：文章模板（C-2）、收集箱（C-5）；
- * 「图床」：阿里云 OSS 的几项（C-3，随「保存」一起存；密钥点「保存密钥」马上存）；
- * 「AI」：用哪个 AI 工具（A-1，随「保存」一起存）、每个工具的「测试」；
- * 「MCP 服务」：在各家 AI 工具里登记 MCP 服务的写法（C-8，只显示，没有要保存的）。
- */
+/** CFG-01～03 各页共用保存和放弃。图床密钥仍由 ImagePane 单独保存。 */
 const emit = defineEmits<{ saved: [vaultChanged: boolean] }>();
 const ui = useUiStore();
 const vault = useVaultStore();
@@ -33,11 +30,11 @@ interface Section {
 }
 
 const sections: Section[] = [
-  { id: "vault", label: "内容仓库", icon: FolderCog, tone: "blue" },
-  { id: "writing", label: "写作", icon: PenLine, tone: "orange" },
+  { id: "vault", label: "资料仓库", icon: FolderCog, tone: "blue" },
   { id: "image", label: "图床", icon: ImageUp, tone: "green" },
-  { id: "ai", label: "AI", icon: Sparkles, tone: "purple" },
-  { id: "mcp", label: "MCP 服务", icon: Plug, tone: "gray" },
+  { id: "ai", label: "AI 助手", icon: Sparkles, tone: "purple" },
+  { id:"memory", label:"个人记忆", icon:Brain, tone:"blue" },
+  { id: "site", label: "站点发布", icon: Globe, tone: "orange" },
 ];
 /** 在哪一页：记在 ui 里，还没配图床时「打开设置」直接到「图床」页（E-10） */
 const current = computed({
@@ -47,9 +44,21 @@ const current = computed({
   },
 });
 
-/** 文章模板里会换成实际内容的（C-2） */
-const TEMPLATE_FIELDS = "{{title}}、{{date}}";
-
+const memory=useMemoryStore();
+const nav=ref<MenuInstance>();
+async function selectSection(id:SettingsPage){
+  if(current.value===id) return;
+  if(current.value==="memory" && !await memory.leaveModel()){
+    nav.value?.updateActiveIndex(current.value);
+    return;
+  }
+  current.value=id;
+}
+async function closeSettings(done?:()=>void){
+  if(current.value==="memory" && !await memory.leaveModel()) return;
+  ui.settingsOpen=false;
+  done?.();
+}
 const currentLabel = computed(() => sections.find((section) => section.id === current.value)?.label ?? "");
 
 const form = reactive({
@@ -58,15 +67,22 @@ const form = reactive({
   deployRepoPath: "",
   hugoProjectPath: "",
   buildCommand: "",
-  articleTemplate: "",
-  inboxDir: "",
+  vaultUrl: "",
+  deployRepoUrl: "",
 });
 /** 「图床」页的几项（不含密钥）：单独一份，交给 ImagePane 编辑 */
 const imageForm = ref<ImageHost>(defaultSettings().imageHost);
 /** 「AI」页的几项：单独一份，交给 AiPane 编辑 */
-const aiForm = ref<AiForm>({ aiTool: "claude" });
+const aiForm = ref<Settings["ai"]>({ tool: "claude" });
+const initial = ref("");
+const dirty = computed(() => initial.value !== JSON.stringify(patch()));
+const checking = ref<"vault" | "site" | "clone" | null>(null);
+const report = ref<{ ok: boolean; message: string } | null>(null);
+watch([form, current], () => {
+  report.value = null;
+});
 type ImageField = Exclude<keyof ImageHost, "provider">;
-type Field = keyof typeof form | ImageField | keyof AiForm;
+type Field = keyof typeof form | ImageField;
 const errors = reactive<Partial<Record<Field, string>>>({});
 const error = ref("");
 const saving = computed({
@@ -83,31 +99,29 @@ const SERVER_FIELDS: Record<string, Field> = {
   deployRepoPath: "deployRepoPath",
   hugoProjectPath: "hugoProjectPath",
   buildCommand: "buildCommand",
-  articleTemplate: "articleTemplate",
-  inboxDir: "inboxDir",
+  vaultUrl: "vaultUrl",
+  deployRepoUrl: "deployRepoUrl",
   "imageHost.accessKeyId": "accessKeyId",
   "imageHost.bucket": "bucket",
   "imageHost.region": "region",
   "imageHost.path": "path",
   "imageHost.domain": "domain",
-  "ai.tool": "aiTool",
 };
 
 /** 每项属于哪一页：出错时跳到那一页 */
 const FIELD_SECTION: Record<Field, SettingsPage> = {
   vaultPath: "vault",
   vaultName: "vault",
-  deployRepoPath: "vault",
-  hugoProjectPath: "vault",
-  buildCommand: "vault",
-  articleTemplate: "writing",
-  inboxDir: "writing",
+  vaultUrl: "vault",
+  deployRepoPath: "site",
+  deployRepoUrl: "site",
+  hugoProjectPath: "site",
+  buildCommand: "site",
   accessKeyId: "image",
   bucket: "image",
   region: "image",
   path: "image",
   domain: "image",
-  aiTool: "ai",
 };
 
 function clearErrors(): void {
@@ -128,18 +142,14 @@ watch(
     if (!open) {
       return;
     }
-    const settings = vault.view?.settings;
-    Object.assign(form, {
-      vaultPath: settings?.vaultPath ?? "",
-      vaultName: settings?.vaultName ?? "",
-      deployRepoPath: settings?.deployRepoPath ?? "",
-      hugoProjectPath: settings?.hugoProjectPath ?? "",
-      buildCommand: settings?.buildCommand ?? "hugo",
-      articleTemplate: settings?.articleTemplate ?? DEFAULT_ARTICLE_TEMPLATE,
-      inboxDir: settings?.inboxDir ?? "收集箱",
-    });
-    imageForm.value = { ...(settings?.imageHost ?? defaultSettings().imageHost) };
-    aiForm.value = { aiTool: settings?.ai.tool ?? "claude" };
+    const settings = vault.view?.settings ?? defaultSettings();
+    for (const key of Object.keys(form) as (keyof typeof form)[]) {
+      form[key] = settings[key];
+    }
+    imageForm.value = { ...settings.imageHost };
+    aiForm.value = { ...settings.ai };
+    initial.value = JSON.stringify(patch());
+    report.value = null;
     clearErrors();
   },
 );
@@ -156,17 +166,40 @@ async function pickFolder(field: "vaultPath" | "deployRepoPath" | "hugoProjectPa
 }
 
 function patch() {
-  return {
-    vaultPath: form.vaultPath,
-    vaultName: form.vaultName,
-    deployRepoPath: form.deployRepoPath,
-    hugoProjectPath: form.hugoProjectPath,
-    buildCommand: form.buildCommand,
-    articleTemplate: form.articleTemplate,
-    imageHost: { ...imageForm.value },
-    inboxDir: form.inboxDir,
-    ai: { tool: aiForm.value.aiTool },
-  };
+  return { ...form, imageHost: { ...imageForm.value }, ai: { ...aiForm.value } };
+}
+
+function handleError(failure: unknown) {
+  const field = SERVER_FIELDS[errorField(failure) ?? ""];
+  if (field) showError(field, messageOf(failure));
+  else error.value = messageOf(failure);
+}
+
+async function check(action: "vault" | "site" | "clone") {
+  checking.value = action;
+  clearErrors();
+  report.value = null;
+  const { vaultPath, vaultUrl, deployRepoPath, deployRepoUrl, hugoProjectPath, buildCommand } = form;
+  try {
+    if (action === "site") {
+      report.value = await api.settings.checkSite.mutate({ vaultPath, vaultUrl, deployRepoPath, deployRepoUrl, hugoProjectPath, buildCommand });
+    } else {
+      const result = action === "clone"
+        ? await api.settings.clone.mutate({ vaultPath, vaultUrl })
+        : await api.settings.checkVault.query({ vaultPath, vaultUrl });
+      const message = vaultUrl.trim() ? `远端地址已核对，当前分支 ${result.branch}` : "本地文库可用。填写 Git 地址可核对远端和分支。";
+      report.value = { ok: true, message: action === "clone" ? `已克隆到本机。保存后使用此仓库。\n${message}` : message };
+    }
+  } catch (failure) {
+    handleError(failure);
+  } finally {
+    checking.value = null;
+  }
+}
+
+function refresh() {
+  if (runCommand("app.refresh")) ui.settingsOpen = false;
+  else error.value = String(availability("app.refresh"));
 }
 
 /** 先用和主进程同一份 schema 校验；路径能不能用由主进程检查 */
@@ -185,13 +218,19 @@ function validate(): boolean {
 }
 
 async function save(): Promise<void> {
+  if (saving.value || checking.value) return;
+  if(current.value==="memory" && !await memory.leaveModel()) return;
   clearErrors();
   if (!validate()) {
     return;
   }
   const before = vault.view?.settings.vaultPath ?? "";
   // C-1：换内容仓库受通用规则 3 约束
-  if (form.vaultPath.trim() !== before && !(await docs.flushBeforeLeave())) {
+  if (form.vaultPath.trim() !== before && useResourcesStore().editing) {
+    showError("vaultPath", "请先保存或取消正在编辑的资料，再切换仓库");
+    return;
+  }
+  if (form.vaultPath.trim() !== before && (!await useWorkspaceStore().flushBeforeLeave() || !await docs.flushBeforeLeave())) {
     return;
   }
   saving.value = true;
@@ -205,12 +244,7 @@ async function save(): Promise<void> {
     }
     emit("saved", vaultChanged);
   } catch (failure) {
-    const field = SERVER_FIELDS[errorField(failure) ?? ""];
-    if (field) {
-      showError(field, messageOf(failure));
-    } else {
-      error.value = messageOf(failure, "保存设置失败");
-    }
+    handleError(failure);
   } finally {
     saving.value = false;
   }
@@ -221,7 +255,10 @@ async function save(): Promise<void> {
   <ElDialog
     v-model="ui.settingsOpen"
     title="设置"
-    width="820px"
+    :before-close="(done:()=>void)=>closeSettings(done)"
+    width="min(820px, 96vw)"
+    :close-on-click-modal="!checking && !saving && !dirty"
+    :close-on-press-escape="!checking && !saving"
     align-center
     class="settings-dialog"
     :show-close="false"
@@ -232,14 +269,16 @@ async function save(): Promise<void> {
           设置
         </div>
         <ElMenu
+          ref="nav"
           class="settings-nav"
           :default-active="current"
-          @select="(id: string) => (current = id as SettingsPage)"
+          @select="(id: string) => selectSection(id as SettingsPage)"
         >
           <ElMenuItem
             v-for="section in sections"
             :key="section.id"
             :index="section.id"
+            :disabled="!!checking || saving"
           >
             <span
               class="tile"
@@ -250,6 +289,16 @@ async function save(): Promise<void> {
             <span>{{ section.label }}</span>
           </ElMenuItem>
         </ElMenu>
+        <ElButton
+          text
+          class="open-palette"
+          aria-label="命令面板"
+          :disabled="!!checking || saving || dirty"
+          :title="dirty ? '请先保存设置' : undefined"
+          @click="closeSettings(()=>runCommand('command.palette'))"
+        >
+          <Command :size="15" /> 命令面板 <kbd>{{ keysOf("command.palette") }}</kbd>
+        </ElButton>
       </div>
 
       <div class="settings-main">
@@ -260,7 +309,8 @@ async function save(): Promise<void> {
             text
             title="关闭（Esc）"
             aria-label="关闭设置"
-            @click="ui.settingsOpen = false"
+            :disabled="!!checking || saving"
+            @click="closeSettings()"
           >
             <X />
           </ElButton>
@@ -270,16 +320,24 @@ async function save(): Promise<void> {
           id="settings-form"
           class="settings-pane"
           label-position="left"
+          :disabled="!!checking || saving"
           @submit.prevent="save"
         >
           <template v-if="current === 'vault'">
-            <div class="form-title">
-              知识库
-            </div>
             <div class="form-group">
+              <ElFormItem
+                label="Git 远端地址"
+                :error="errors.vaultUrl"
+              >
+                <ElInput
+                  v-model="form.vaultUrl"
+                  spellcheck="false"
+                  placeholder="HTTPS 或 SSH 地址，不含密码或令牌"
+                />
+              </ElFormItem>
               <ElFormItem :error="errors.vaultPath">
                 <template #label>
-                  内容仓库<small>里面要有 docs 目录和首页 _index.md</small>
+                  本机目录<small>已有文库，或用于克隆的空目录</small>
                 </template>
                 <ElInput
                   v-model="form.vaultPath"
@@ -287,13 +345,13 @@ async function save(): Promise<void> {
                   spellcheck="false"
                   placeholder="例如：D:\document"
                 />
-                <ElButton @click="pickFolder('vaultPath', '选择内容仓库')">
+                <ElButton @click="pickFolder('vaultPath', '选择资料仓库')">
                   选择…
                 </ElButton>
               </ElFormItem>
               <ElFormItem :error="errors.vaultName">
                 <template #label>
-                  知识库名称<small>左边栏顶部显示</small>
+                  文库名称<small>左边栏顶部显示</small>
                 </template>
                 <ElInput
                   v-model="form.vaultName"
@@ -303,8 +361,31 @@ async function save(): Promise<void> {
                 />
               </ElFormItem>
             </div>
+            <div class="check-actions">
+              <ElButton
+                :loading="checking === 'vault'"
+                @click="check('vault')"
+              >
+                检查已有目录
+              </ElButton>
+              <ElButton
+                :loading="checking === 'clone'"
+                @click="check('clone')"
+              >
+                克隆到空目录
+              </ElButton>
+              <ElButton
+                v-if="vault.ready && !dirty"
+                @click="refresh"
+              >
+                重新读取全库
+              </ElButton>
+            </div>
+          </template>
+
+          <template v-else-if="current === 'site'">
             <div class="form-title">
-              发布
+              不发布时可留空工程、部署目录和地址
             </div>
             <div class="form-group">
               <ElFormItem :error="errors.deployRepoPath">
@@ -320,9 +401,19 @@ async function save(): Promise<void> {
                   选择…
                 </ElButton>
               </ElFormItem>
+              <ElFormItem
+                label="部署仓库地址"
+                :error="errors.deployRepoUrl"
+              >
+                <ElInput
+                  v-model="form.deployRepoUrl"
+                  spellcheck="false"
+                  placeholder="实际推送地址，不能与资料仓库相同"
+                />
+              </ElFormItem>
               <ElFormItem :error="errors.hugoProjectPath">
                 <template #label>
-                  Hugo 工程<small>可以不填</small>
+                  Hugo 工程<small>发布时需要，六库从配置读取 baseURL</small>
                 </template>
                 <ElInput
                   v-model="form.hugoProjectPath"
@@ -335,7 +426,7 @@ async function save(): Promise<void> {
               </ElFormItem>
               <ElFormItem :error="errors.buildCommand">
                 <template #label>
-                  构建命令<small>在 Hugo 工程里执行；不要带 -D，私有文章会被构建进站点</small>
+                  构建命令<small>六库仅支持 hugo 或 hugo --minify，禁止构建草稿</small>
                 </template>
                 <ElInput
                   v-model="form.buildCommand"
@@ -345,48 +436,19 @@ async function save(): Promise<void> {
                 />
               </ElFormItem>
             </div>
-          </template>
-
-          <template v-else-if="current === 'writing'">
-            <ElFormItem
-              class="is-block"
-              label="文章模板"
-              label-position="top"
-              :error="errors.articleTemplate"
+            <ElButton
+              class="check-actions"
+              :loading="checking === 'site'"
+              @click="check('site')"
             >
-              <ElInput
-                v-model="form.articleTemplate"
-                type="textarea"
-                :autosize="{ minRows: 6, maxRows: 14 }"
-                spellcheck="false"
-                class="mono"
-              />
-              <div class="template-foot">
-                <span>新建文章时的 front matter；可用 {{ TEMPLATE_FIELDS }}</span>
-                <ElButton
-                  link
-                  type="primary"
-                  @click="form.articleTemplate = DEFAULT_ARTICLE_TEMPLATE"
-                >
-                  恢复默认
-                </ElButton>
-              </div>
-            </ElFormItem>
-            <div class="form-group">
-              <ElFormItem :error="errors.inboxDir">
-                <template #label>
-                  收集箱<small>AI 对话存成文章时默认放这里；docs 下的目录，第一次用到时自动建好，目录页私有</small>
-                </template>
-                <ElInput
-                  v-model="form.inboxDir"
-                  class="short-input"
-                  spellcheck="false"
-                  placeholder="收集箱"
-                />
-              </ElFormItem>
-            </div>
+              检查发布配置
+            </ElButton>
           </template>
 
+          <slot
+            v-else-if="current === 'memory' && ui.settingsOpen"
+            name="memory"
+          />
           <ImagePane
             v-else-if="current === 'image'"
             v-model:form="imageForm"
@@ -395,9 +457,16 @@ async function save(): Promise<void> {
           <AiPane
             v-else-if="current === 'ai'"
             v-model:form="aiForm"
-            :errors="errors"
           />
-          <McpPane v-else />
+
+          <ElAlert
+            v-if="report"
+            class="pane-error"
+            :type="report.ok ? 'success' : 'warning'"
+            :title="report.message"
+            :closable="false"
+            show-icon
+          />
 
           <ElAlert
             v-if="error"
@@ -409,25 +478,39 @@ async function save(): Promise<void> {
           />
         </ElForm>
 
-        <footer class="actions">
-          <span class="note">设置只保存在这台电脑上，不进内容仓库</span>
+        <footer
+          v-if="current !== 'memory' || dirty"
+          class="actions"
+        >
+          <span class="note">{{ dirty ? "有未保存的更改" : "设置只保存在这台电脑上" }}</span>
           <ElButton
-            :disabled="saving"
-            @click="ui.settingsOpen = false"
+            :disabled="saving || !!checking"
+            @click="closeSettings()"
           >
-            取消
+            {{ dirty ? "放弃更改" : "取消" }}
           </ElButton>
           <ElButton
             type="primary"
             native-type="submit"
             form="settings-form"
             :loading="saving"
+            :disabled="!!checking"
           >
             保存
           </ElButton>
         </footer>
       </div>
     </div>
+  </ElDialog>
+
+  <ElDialog
+    v-model="ui.mcpOpen"
+    title="MCP 服务"
+    width="min(720px, 96vw)"
+    align-center
+    destroy-on-close
+  >
+    <McpPane class="mcp-dialog" />
   </ElDialog>
 </template>
 
@@ -437,7 +520,12 @@ async function save(): Promise<void> {
   height: min(600px, 86vh);
 }
 
+.open-palette { margin-top: auto; padding: 0 8px; }
+.open-palette :deep(> span) { width: 100%; gap: 6px; }
+.open-palette kbd { margin-left: auto; font: inherit; font-size: var(--font-size-small); opacity: .65; }
 .settings-side {
+  display: flex;
+  flex-direction: column;
   width: 190px;
   flex: none;
   padding: 14px 10px;
@@ -538,25 +626,19 @@ async function save(): Promise<void> {
   font-size: var(--font-size-small);
 }
 
-.is-block :deep(.el-form-item__label) {
-  margin: 0 2px 6px;
-  color: var(--text-secondary);
-  font-size: var(--font-size-small);
-  font-weight: 600;
+.mcp-dialog {
+  max-height: 72vh;
+  overflow: auto;
 }
 
-.template-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  width: 100%;
-  margin: 2px 2px 0;
-  color: var(--text-secondary);
-  font-size: var(--font-size-tiny);
+.check-actions {
+  margin-top: 16px;
 }
 
 .pane-error {
   margin-top: 12px;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
 }
 
 .actions {

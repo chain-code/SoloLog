@@ -6,6 +6,9 @@ import { api, messageOf } from "../../api/index.ts";
 import { useDocStore } from "../../stores/doc.ts";
 import { useUiStore } from "../../stores/ui.ts";
 import { useVaultStore } from "../../stores/vault.ts";
+import { privateParent } from "../../stores/treeUtils.ts";
+import { confirmExposure } from "../../components/confirm.ts";
+import VisibilitySwitch from "../../components/VisibilitySwitch.vue";
 
 /**
  * 目录属性（L-12）：标题、排序、默认展开、默认折叠、私有。只改目录页里这几个字段；没有目录页时新建一个。
@@ -59,6 +62,7 @@ async function save(): Promise<void> {
   saving.value = true;
   try {
     const sectionPath = node.path ?? "";
+    if (patch.private === false && !await confirmExposure(vault.tree, node)) return;
     const applied: Partial<DocProps> = {};
     if (patch.title !== undefined) applied.title = patch.title ?? undefined;
     if (patch.weight !== undefined) applied.weight = patch.weight ?? undefined;
@@ -74,7 +78,7 @@ async function save(): Promise<void> {
     );
     await vault.loadTree(true);
     open.value = false;
-    ui.success("目录属性已保存");
+    ui.success(patch.private ? "目录已设为私有，下级内容一并受限。已上线的旧版仍需撤下" : "目录属性已保存");
   } catch (failure) {
     ui.error(messageOf(failure, "目录属性保存失败"));
   } finally {
@@ -126,9 +130,12 @@ defineExpose({ show });
         </ElFormItem>
         <ElFormItem>
           <template #label>
-            私有<small>目录页不发布；目录里的文章要各自设为私有</small>
+            可见性
           </template>
-          <ElSwitch v-model="form.private" />
+          <VisibilitySwitch
+            v-model="form.private"
+            :inherited="privateParent(vault.tree, section?.path ?? '')"
+          />
         </ElFormItem>
       </div>
     </ElForm>

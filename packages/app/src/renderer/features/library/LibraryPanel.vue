@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { ElAlert, ElInput } from "element-plus";
 import { Search } from "lucide-vue-next";
-import { ref } from "vue";
+import { computed, ref } from "vue";
+import { libraryNodes } from "../../stores/treeUtils.ts";
 import { useVaultStore } from "../../stores/vault.ts";
 import ContentTree from "./ContentTree.vue";
-import MoveDialog from "./MoveDialog.vue";
+import FolderRemoval from "../../components/FolderRemoval.vue";
+import MoveDialog from "../../components/MoveDialog.vue";
 import SectionPropsDialog from "./SectionPropsDialog.vue";
 import { useLibraryActions } from "../../shell/useLibraryActions.ts";
 
@@ -16,11 +18,13 @@ defineProps<{ activePath: string }>();
 const emit = defineEmits<{ open: [path: string] }>();
 
 const vault = useVaultStore();
+const nodes = computed(() => libraryNodes(vault.tree));
 const keyword = ref("");
 
+const removal = ref<InstanceType<typeof FolderRemoval> | null>(null);
 const move = ref<InstanceType<typeof MoveDialog> | null>(null);
 const sectionProps = ref<InstanceType<typeof SectionPropsDialog> | null>(null);
-const actions = useLibraryActions({ move, sectionProps });
+const actions = useLibraryActions({ move, sectionProps, removal });
 
 function onBlankContextMenu(event: MouseEvent): void {
   if ((event.target as Element | null)?.closest(".el-tree-node")) {
@@ -59,20 +63,23 @@ function onBlankContextMenu(event: MouseEvent): void {
       />
       <ContentTree
         v-else
-        :nodes="vault.tree"
+        :nodes="nodes"
         :active-path="activePath"
         :open-keys="vault.openKeys"
         :keyword="keyword"
         @expand="vault.expand([$event])"
         @collapse="vault.collapse($event)"
         @select="emit('open', $event)"
-        @new-doc="actions.newDoc"
         @trash="actions.trashDoc"
         @menu="actions.contextMenu"
         @drop="actions.moveDoc"
         @drop-cancelled="vault.loadTree(true)"
       />
     </div>
+    <FolderRemoval
+      ref="removal"
+      docs
+    />
     <MoveDialog ref="move" />
     <SectionPropsDialog ref="sectionProps" />
   </nav>

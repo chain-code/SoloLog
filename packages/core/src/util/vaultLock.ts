@@ -1,3 +1,4 @@
+import pLimit from "p-limit";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -16,7 +17,7 @@ const RETRY_COUNT = 300;
 const RETRY_MS = 20;
 
 /**
- * 锁放在哪（M5 复核）：按用户的主目录算，同一个用户的应用和外部工具一定找得到同一个位置。不放在系统临时目录——
+ * 锁放在哪：按用户的主目录算，同一个用户的应用和外部工具一定找得到同一个位置。不放在系统临时目录——
  * macOS 上从图形界面启动的应用和终端里的 Claude Code 的 TMPDIR 可能不一样，就锁不住了；也不放在数据目录——
  * 开发版、安装版的数据目录不同，MCP 也不写数据目录。按仓库 ID 命名。
  */
@@ -42,7 +43,7 @@ export function vaultLockBase(id: string, options: { platform?: NodeJS.Platform;
 export class VaultLock {
   readonly #base: string;
   readonly #logger: Logger;
-  #queue: Promise<unknown> = Promise.resolve();
+  readonly #queue = pLimit(1);
   #warned = false;
 
   constructor(base: string, logger: Logger) {
@@ -51,15 +52,15 @@ export class VaultLock {
   }
 
   run<T>(task: () => Promise<T>): Promise<T> {
-    const next = this.#queue.then(
-      () => this.#locked(task),
-      () => this.#locked(task),
-    );
-    this.#queue = next.catch(() => undefined);
-    return next;
+    return this.#queue(() => this.#locked(task, false));
   }
 
-  async #acquire(): Promise<(() => Promise<void>) | null> {
+  /** IN-02 多文件操作绝不降级。每次对外可见的写入前复核锁是否仍由当前调用持有。 */
+  strict<T>(task: (check: () => void) => Promise<T>): Promise<T> {
+    return this.#queue(() => this.#locked(task, true));
+  }
+
+  async #acquire(lost: () => void): Promise<(() => Promise<void>) | null> {
     try {
       await fs.mkdir(path.dirname(this.#base), { recursive: true });
       return await lockfile.lock(this.#base, {
@@ -68,7 +69,10 @@ export class VaultLock {
         update: UPDATE_MS,
         retries: { retries: RETRY_COUNT, factor: 1, minTimeout: RETRY_MS, maxTimeout: RETRY_MS },
         // 默认是抛出去（在定时器里，会让进程崩掉）；这里只记日志，这次写入照常做完
-        onCompromised: (error) => this.#logger.warn("内容仓库的写锁失效了", error),
+        onCompromised: (error) => {
+          lost();
+          this.#logger.warn("内容仓库的写锁失效了", error);
+        },
       });
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ELOCKED") {
@@ -83,10 +87,15 @@ export class VaultLock {
     }
   }
 
-  async #locked<T>(task: () => Promise<T>): Promise<T> {
-    const release = await this.#acquire();
+  async #locked<T>(task: (check: () => void) => Promise<T>, strict: boolean): Promise<T> {
+    let lost = false;
+    const release = await this.#acquire(() => { lost = true; });
+    const check = () => {
+      if (strict && (!release || lost)) throw new AppError("busy", "仓库写锁不可用，请稍后重试");
+    };
     try {
-      return await task();
+      check();
+      return await task(check);
     } finally {
       await release?.().catch((error: unknown) => this.#logger.warn("放开内容仓库的写锁失败", error));
     }

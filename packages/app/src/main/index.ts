@@ -1,22 +1,24 @@
 import { EventEmitter } from "node:events";
 import path from "node:path";
-import { createCore, errorMessage, resolveDataDir, WorkerIndex, withExtraPaths } from "@sololog/core";
-import { AiService } from "@sololog/core/ai";
+import { type Core, type Logger, createCore, errorMessage, resolveDataDir, WorkerIndex, withExtraPaths } from "@sololog/core";
+import { AiService, installationProbe, projectModel } from "@sololog/core/ai";
 import { ImageService } from "@sololog/core/images";
-import { app, type BrowserWindow, dialog } from "electron";
+import { app, type BrowserWindow, dialog, shell } from "electron";
+import { isAllowedExternalUrl } from "./externalUrl.ts";
 import fixPath from "fix-path";
 import createIndexWorker from "./indexWorker.ts?nodeWorker";
 import { registerIpc } from "./ipc.ts";
 import { createLogger } from "./log.ts";
 import { installMenu } from "./menu.ts";
-import { createPlatform, mcpLaunch, secretCipher, trashItem } from "./platform.ts";
+import { createPlatform, secretCipher, trashItem } from "./platform.ts";
 import { handleAppProtocol, redirectDevVaultRequests, registerAppScheme } from "./protocol.ts";
-import { appRouter } from "./router.ts";
+import { appRouter, type Platform } from "./router.ts";
 import { APP_ENTRY, isTrustedUrl } from "./trust.ts";
 import { createMainWindow, forceLightAppearance, restrictPermissions } from "./window.ts";
 
 /** 开发模式（npm run dev）或直接用 electron 运行构建产物（端到端测试）时为真 */
 const isDev = !app.isPackaged;
+const isE2E = isDev && process.env.SOLOLOG_E2E === "1";
 /** 退出前收尾最多等多久（任务里写 .git/index 的步骤要等它跑完） */
 const QUIT_DEADLINE_MS = 30_000;
 /** electron-vite dev 设置的界面开发服务器地址；安装版不认它，免得环境变量把窗口指到别处（第 9 节） */
@@ -34,6 +36,9 @@ const ossEndpoint = (isDev && process.env.SOLOLOG_OSS_ENDPOINT) || undefined;
 const picgoFile = (isDev && process.env.SOLOLOG_PICGO_CONFIG) || undefined;
 
 // 这几步都要在 app ready 之前做
+if (isE2E && process.platform === "darwin") {
+  app.setActivationPolicy("accessory");
+}
 registerAppScheme();
 const dataDir = resolveDataDir({ dev: isDev });
 app.setPath("userData", dataDir);
@@ -42,6 +47,67 @@ app.setPath("sessionData", path.join(dataDir, "chromium"));
 let mainWindow: BrowserWindow | null = null;
 /** 正在退出前的收尾（窗口已经关了，进程还在等任务停下） */
 let closing = false;
+
+async function desktopCore(logger: Logger, platform: Platform): Promise<Core> {
+  const mcp = platform.mcpLaunch();
+  if (!mcp.available) {
+    logger.warn(`没有 MCP 服务的单文件，问答时 AI 查不了知识库（开发时先 npm run build:mcp）：${mcp.script}`);
+  }
+  const mcpServer = { command: mcp.command, args: [mcp.script], env: { ELECTRON_RUN_AS_NODE: "1", SOLOLOG_DATA_DIR: dataDir } };
+
+  const core: Core = await createCore({
+    githubEndpoint: isDev ? process.env.SOLOLOG_GITHUB_ENDPOINT : undefined,
+    projectModel: projectModel(dataDir, () => core.ai.status()),
+    installProbe: installationProbe(dataDir, aiToolPath),
+    showOriginal: file => shell.showItemInFolder(file),
+    openWebsite: async url => {
+      if (!isAllowedExternalUrl(url) || !/^https?:\/\//i.test(url)) throw new Error("链接地址无效，无法打开");
+      await platform.openExternal(url);
+    },
+    dataDir,
+    mode: isDev ? "dev" : "app",
+    themePath: isDev ? path.resolve(import.meta.dirname, "../../dist/site") : path.join(process.resourcesPath, "site"),
+    logger,
+    platform: { trash: trashItem },
+    // 全文索引在 worker 线程里建、搜（docs/architecture.md 6.2 节）
+    searchIndex: (onProgress) => new WorkerIndex(() => createIndexWorker({ workerData: { dataDir } }), onProgress),
+    // 密钥用系统的加密（X-5，docs/architecture.md 3.7 节）：只有主进程能解开
+    cipher: secretCipher,
+    // 应用内的 AI（第 7 节）：只有应用注入，MCP 里没有
+    ai: (deps) => new AiService({ ...deps, mcpServer, toolPath: aiToolPath }),
+    // 图床（3.7 节）：同样只有应用注入
+    images: (deps) => new ImageService({ ...deps, endpoint: ossEndpoint, picgoFile }),
+  });
+  return core;
+}
+
+function closeOnQuit(core: Core, logger: Logger): void {
+  // 不打断 Git 索引写入。拦截 will-quit 后用 app.exit 结束，避免再次触发退出流程。
+  app.on("will-quit", (event) => {
+    if (closing) {
+      return;
+    }
+    closing = true;
+    event.preventDefault();
+    const deadline = new Promise<void>((resolve) => setTimeout(resolve, QUIT_DEADLINE_MS));
+    void Promise.race([core.close(), deadline])
+      .catch((error: unknown) => logger.warn("退出前的收尾失败", error))
+      .finally(() => app.exit(0));
+  });
+}
+
+async function openWindow(): Promise<void> {
+  mainWindow = await createMainWindow({
+    dataDir,
+    isDev,
+    isE2E,
+    url: devRendererUrl ?? APP_ENTRY,
+    preload: path.join(import.meta.dirname, "../preload/index.cjs"),
+  });
+  mainWindow.on("closed", () => {
+    mainWindow = null;
+  });
+}
 
 async function start(): Promise<void> {
   const logger = createLogger(dataDir, { echo: isDev });
@@ -56,46 +122,9 @@ async function start(): Promise<void> {
     process.env.PATH = withExtraPaths(process.env.PATH);
   }
 
-  // 问答时交给 AI 工具查知识库的 MCP 服务（docs/architecture.md 7.1 节）：应用自己的程序以 Node 方式跑打好的单文件，
-  // 数据目录和应用的一样（读应用写的索引缓存，不用自己从头建）；--vault、--read-only 由 AiService 加
-  const mcp = mcpLaunch(dataDir);
-  if (!mcp.available) {
-    logger.warn(`没有 MCP 服务的单文件，问答时 AI 查不了知识库（开发时先 npm run build:mcp）：${mcp.script}`);
-  }
-  const mcpServer = { command: mcp.command, args: [mcp.script], env: { ELECTRON_RUN_AS_NODE: "1", SOLOLOG_DATA_DIR: dataDir } };
-
-  const core = await createCore({
-    dataDir,
-    mode: isDev ? "dev" : "app",
-    logger,
-    platform: { trash: trashItem },
-    // 全文索引在 worker 线程里建、搜（docs/architecture.md 6.2 节）
-    searchIndex: (onProgress) => new WorkerIndex(() => createIndexWorker({ workerData: { dataDir } }), onProgress),
-    // 密钥用系统的加密（X-5，docs/architecture.md 3.7 节）：只有主进程能解开
-    cipher: secretCipher,
-    // 应用内的 AI（第 7 节）：只有应用注入，MCP 里没有
-    ai: (deps) => new AiService({ ...deps, mcpServer, ...(aiToolPath ? { toolPath: aiToolPath } : {}) }),
-    // 图床（3.7 节）：同样只有应用注入
-    images: (deps) => new ImageService({ ...deps, ...(ossEndpoint ? { endpoint: ossEndpoint } : {}), ...(picgoFile ? { picgoFile } : {}) }),
-  });
-  // 退出前取消运行中的任务（结束它们拉起的命令）、停掉文件监听，收尾完了再退。
-  // 拦下 will-quit 之后再调 app.quit() 不会再退出，所以收尾后用 app.exit()。收尾最多等 30 秒：写 .git/index 的步骤
-  // （git add、commit、merge）要等它跑完，最多 20 秒后强行结束（docs/architecture.md 5.2 节）；平常一两秒就收完了
-  app.on("will-quit", (event) => {
-    if (closing) {
-      return;
-    }
-    closing = true;
-    event.preventDefault();
-    const deadline = new Promise<void>((resolve) => setTimeout(resolve, QUIT_DEADLINE_MS));
-    void Promise.race([core.close(), deadline])
-      .catch((error: unknown) => logger.warn("退出前的收尾失败", error))
-      .finally(() => app.exit(0));
-  });
-  // 开发模式不导入旧版设置：免得开发时指向真实的内容仓库（docs/architecture.md 2.3 节）
-  if (!isDev && (await core.settings.importLegacyOnce())) {
-    logger.info("已从旧版导入内容仓库的路径");
-  }
+  const platform = createPlatform({ dataDir, events: new EventEmitter(), getWindow: () => mainWindow });
+  const core = await desktopCore(logger, platform);
+  closeOnQuit(core, logger);
 
   const isTrusted = (url: string | undefined) => isTrustedUrl(url, devRendererUrl);
   handleAppProtocol({ core, rendererRoot: path.join(import.meta.dirname, "../renderer"), logger });
@@ -104,21 +133,9 @@ async function start(): Promise<void> {
   }
   restrictPermissions();
   forceLightAppearance();
-  const platform = createPlatform({ dataDir, isDev, events: new EventEmitter(), getWindow: () => mainWindow });
   installMenu(isDev, (id) => platform.events.emit("command", id));
   registerIpc({ router: appRouter, context: { core, platform }, isTrusted, logger });
 
-  const openWindow = async () => {
-    mainWindow = await createMainWindow({
-      dataDir,
-      isDev,
-      url: devRendererUrl ?? APP_ENTRY,
-      preload: path.join(import.meta.dirname, "../preload/index.cjs"),
-    });
-    mainWindow.on("closed", () => {
-      mainWindow = null;
-    });
-  };
   await openWindow();
 
   app.on("activate", () => {
@@ -133,6 +150,7 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on("second-instance", () => {
+    if (isE2E) return;
     // 收尾时窗口已经关了，新开的这个又因为单实例直接退出：说一声，免得点了没反应
     if (closing) {
       void dialog.showMessageBox({
@@ -159,7 +177,9 @@ if (!app.requestSingleInstanceLock()) {
     .whenReady()
     .then(start)
     .catch((error: unknown) => {
-      dialog.showErrorBox("SoloLog 启动失败", errorMessage(error, "未知错误"));
+      const message = errorMessage(error, "未知错误");
+      if (isE2E) console.error("SoloLog 启动失败", message);
+      else dialog.showErrorBox("SoloLog 启动失败", message);
       app.quit();
     });
 }

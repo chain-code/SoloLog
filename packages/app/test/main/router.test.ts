@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { AppError, createCore, silentLogger } from "@sololog/core";
+import { commandInputs } from "@sololog/core/contract";
 import { AiService } from "@sololog/core/ai";
 import { TRPCError } from "@trpc/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -17,10 +18,10 @@ afterEach(() => {
 async function caller(platform: Partial<Platform> = {}) {
   const dataDir = mkdtempSync(path.join(os.tmpdir(), "sololog-router-"));
   dirs.push(dataDir);
-  const core = await createCore({ dataDir, mode: "test", logger: silentLogger, legacyFile: path.join(dataDir, "none"), ai: (deps) => new AiService({ ...deps, mcpServer: { command: "SoloLog.exe", args: ["sololog-mcp.mjs"], env: {} }, toolPath: path.join(dataDir, "没有这个工具.cmd") }) });
+  const core = await createCore({ dataDir, mode: "test", logger: silentLogger, ai: (deps) => new AiService({ ...deps, mcpServer: { command: "SoloLog.exe", args: ["sololog-mcp.mjs"], env: {} }, toolPath: path.join(dataDir, "没有这个工具.cmd") }) });
   const fullPlatform: Platform = {
     events: new EventEmitter(),
-    appInfo: () => ({ version: "0.2.0", platform: "win32", dataDir, isDev: true }),
+    platform: "win32",
     pickFolder: async () => null,
     openExternal: async () => undefined,
     popupMenu: async () => null,
@@ -43,9 +44,38 @@ async function failure(promise: Promise<unknown>): Promise<TRPCError> {
 }
 
 describe("命令（docs/architecture.md 4.1、4.2 节）", () => {
+  it("MEM-08 远端模型仅接受无凭据的 HTTPS 地址和明确确认",async()=>{
+    const {memory}=await caller();
+    const instance="a".repeat(64);
+    for(const url of ["http://remote.test","https://x:y@example.test","https://example.test?key=unsafe","file:///tmp"]){
+      expect((await failure(memory.models({instance,url}))).code).toBe("BAD_REQUEST");
+    }
+    const forged={instance,ticket:"12345678-1234-4123-b123-123456789012",confirmed:false};
+    expect((await failure(memory.applyModel(forged as Parameters<typeof memory.applyModel>[0]))).code).toBe("BAD_REQUEST");
+  });
+  it("WS-07 目录创建限定本库类型、合法名称和当前绑定", async () => {
+    const { library } = await caller();
+    const binding = "a0f7b58c-700c-447c-816b-5cae8ae20282";
+    const input = { binding, type:"tool" as const, parent:"", name:"设计" };
+    for (const invalid of [{type:"article"}, {name:" "}, {name:"长".repeat(256)}, {root:"/tmp"}]) {
+      const forged = { ...input,...invalid } as typeof input;
+      expect((await failure(library.createFolder(forged))).code).toBe("BAD_REQUEST");
+    }
+    expect(describeError(await failure(library.folders({binding}))).appCode).toBe("not_configured");
+    expect(describeError(await failure(library.createFolder(input))).appCode).toBe("not_configured");
+  });
+  it("WS-03 IN-02 新入口拒绝伪造确认、指定根路径和无版本归档", async () => {
+    const { workspace } = await caller();
+    const binding = "a0f7b58c-700c-447c-816b-5cae8ae20282";
+    for (const input of [{ binding, confirmed: false }, { binding, confirmed: true, root: "/tmp" }]) {
+      const forged = input as Parameters<typeof workspace.enable>[0];
+      expect((await failure(workspace.enable(forged))).code).toBe("BAD_REQUEST");
+    }
+    expect((await failure(workspace.archive({ binding, id: binding, version: "" }))).code).toBe("BAD_REQUEST");
+    expect(describeError(await failure(workspace.list())).appCode).toBe("not_configured");
+  });
   it("命令调到 core 和平台能力", async () => {
     const api = await caller();
-    expect(await api.app.info()).toMatchObject({ version: "0.2.0" });
     const mcp = await api.settings.mcpCommand();
     expect(mcp.available).toBe(true);
     expect(JSON.parse(mcp.json)).toEqual({
@@ -66,7 +96,7 @@ describe("命令（docs/architecture.md 4.1、4.2 节）", () => {
     expect(view.message).toMatch(/^参数不对：path：/);
     expect(view.message).toMatch(/[\u4e00-\u9fa5]/);
     expect(describeError(await failure(api.settings.save({ vaultName: "  " }))).message).toBe(
-      "参数不对：vaultName：知识库名称不能为空",
+      "参数不对：vaultName：文库名称不能为空",
     );
     const extra = { title: "x", extra: 1 } as unknown as { title: string };
     expect((await failure(api.settings.pickFolder(extra))).code).toBe("BAD_REQUEST");
@@ -77,6 +107,18 @@ describe("命令（docs/architecture.md 4.1、4.2 节）", () => {
     const error = await failure(api.doc.read({ path: "a.md" }));
     expect(describeError(error)).toMatchObject({ appCode: "not_configured", details: { setting: "vaultPath" } });
     expect(isUnexpected(error)).toBe(false);
+  });
+
+  it("CFG-01 CFG-03 伪造地址和多余参数在检查、克隆和保存时拒绝", async () => {
+    const { settings } = await caller();
+    const input = { vaultPath: "", vaultUrl: "https://token@example.invalid/project" };
+    for (const request of [settings.checkVault(input), settings.clone(input), settings.save(input)]) {
+      const error = describeError(await failure(request));
+      expect(error.appCode).toBe("bad_request");
+      expect(error.message).not.toContain("token");
+    }
+    const forged = { ...input, vaultUrl: "", deployRepoPath: "", deployRepoUrl: "", hugoProjectPath: "", buildCommand: "hugo", themePath: "other" };
+    expect((await failure(settings.checkSite(forged))).code).toBe("BAD_REQUEST");
   });
 
   it("R-5 外链只接受 http、https、mailto", async () => {
@@ -158,11 +200,28 @@ describe("命令（docs/architecture.md 4.1、4.2 节）", () => {
     expect((await failure(api.image.test({ config: { ...imageHost, accessKeySecret: "x" } } as unknown as { config: typeof imageHost }))).code).toBe("BAD_REQUEST");
   });
 
-  it("A-1、A-2、A-4、A-12 AI 的命令：参数不对报 bad_request；选的工具跟着设置走，以前的模型这类项不认", async () => {
+  it("AI-03 模型与强度须匹配客户端，问答只允许临时选强度", async () => {
+    const api = await caller();
+    const ai = { tool: "claude", model: "claude-opus-5-5", effort: "low" } as const;
+    expect(describeError(await failure(api.settings.save({ ai }))).appCode).toBe("bad_request");
+    expect((await api.ai.test(ai)).ok).toBe(false);
+    for (const bad of [{...ai,model:"--flag"},{tool:"codex",model:"sample",effort:"persistent"}, { tool: "claude", effort: "low" }] as const) {
+      expect((await failure(api.settings.save({ ai: bad }))).code).toBe("BAD_REQUEST");
+      expect((await failure(api.ai.test(bad))).code).toBe("BAD_REQUEST");
+    }
+    const ask = { question: "问", mode: "ask", effort: "high" } as const;
+    expect(describeError(await failure(api.ai.ask({question:"问",mode:"ask"}))).appCode).toBe("command_not_found");
+    const changeModel = { ...ask, model: "gpt-6.3-astra" };
+    expect((await failure(api.ai.ask(changeModel))).code).toBe("BAD_REQUEST");
+    await api.settings.save({ ai: { tool: "dsh" } });
+    expect(describeError(await failure(api.ai.ask(ask))).appCode).toBe("bad_request");
+  });
+
+  it("A-1、A-2、A-4、A-12 AI 的命令：参数不对报 bad_request，选的工具跟着设置走", async () => {
     const api = await caller();
     expect(await api.ai.status()).toEqual({
       tool: "claude",
-      tools: ["claude", "codex", "dsh"].map((tool) => ({ tool, path: null, version: null, outsidePath: false })),
+      tools: ["claude", "codex", "dsh"].map((tool) => ({ tool, path: null, version: null, outsidePath: false, models: [] })),
     });
     expect(describeError(await failure(api.ai.ask({ question: "  ", mode: "ask" }))).message).toBe("参数不对：question：问题不能为空");
     expect(describeError(await failure(api.ai.ask({ question: "", mode: "search" }))).message).toBe("参数不对：quote：AI 搜索要先选中文字");
@@ -181,13 +240,9 @@ describe("命令（docs/architecture.md 4.1、4.2 节）", () => {
     expect(await api.ai.test({ tool: "codex" })).toEqual({ ok: false, message: expect.stringContaining("没找到 Codex 的命令 codex") });
     expect((await failure(api.ai.conversation({ id: "x".repeat(41) }))).code).toBe("BAD_REQUEST");
     expect((await failure(api.ai.answerMarkdown({ conversationId: "c", turnId: "x".repeat(41) }))).code).toBe("BAD_REQUEST");
-    // 目录由 core 检查（不能跑到 docs 外面）
-    expect(describeError(await failure(api.ai.saveAsDoc({ conversationId: "c", title: "t", section: "../外面" })))).toMatchObject({
-      appCode: "bad_request",
-    });
     expect((await api.settings.save({ ai: { tool: "dsh" } })).settings.ai).toEqual({ tool: "dsh" });
     expect((await api.ai.status()).tool).toBe("dsh");
-    // 去掉的设置项（模型、向量、A-9、备份目录）不认
+    // 去掉的设置项（向量、A-9、备份目录）不认
     const removed = { ai: { tool: "claude", model: "claude-opus-5-5", embedModel: "voyage-4-large" } } as unknown as { ai: { tool: "claude" } };
     expect((await failure(api.settings.save(removed))).code).toBe("BAD_REQUEST");
     expect((await failure(api.settings.save({ ai: { tool: "gemini" } } as unknown as { ai: { tool: "claude" } }))).code).toBe("BAD_REQUEST");
@@ -203,4 +258,19 @@ describe("命令（docs/architecture.md 4.1、4.2 节）", () => {
       "busy",
     );
   });
+});
+
+it("桌面只开放带影响预览的目录回收、统一资料操作和助手待办入口", () => {
+  const procedures = Object.keys(appRouter._def.procedures);
+  for (const key of ["section.trash", "section.stats", "workspace.skill", "workspace.file", "workspace.visibility", "ai.saveAsDoc", "app.info", "vault.status"]) {
+    expect(procedures).not.toContain(key);
+    expect(Object.keys(commandInputs)).not.toContain(key);
+  }
+  expect(commandInputs["settings.save"].safeParse({ inboxDir: "其他" }).success).toBe(false);
+  expect(commandInputs["library.imports"].safeParse({ binding: crypto.randomUUID(), path: "普通文章.md" }).success).toBe(false);
+  for (const path of ["", "  "]) {
+    expect(commandInputs["ai.ask"].safeParse({ question: "提问", mode: "ask", doc: { path, title: "资料" } }).success).toBe(false);
+    expect(commandInputs["doc.read"].safeParse({ path }).success).toBe(false);
+    expect(commandInputs["doc.save"].safeParse({ path, version: "v", body: "正文" }).success).toBe(false);
+  }
 });

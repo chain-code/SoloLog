@@ -1,0 +1,50 @@
+{{ $pages := sort .RegularPagesRecursive "Params.order" }}
+{{ $bookmarks := eq .Section "bookmarks" }}
+<main id="content" class="sb-gallery">
+  <header>
+    <h1>{{ if eq . .FirstSection }}{{ if $bookmarks }}全部收藏{{ else }}全部工具{{ end }}{{ else }}{{ .Title }}{{ end }}</h1>
+    <span class="sb-card-total">{{ len $pages }}</span>
+    {{ if and $bookmarks (eq . .FirstSection) $pages }}
+      {{ $repos := len (where $pages "Params.repository" true) }}
+      <small>{{ $repos }} 个仓库 · {{ sub (len $pages) $repos }} 个阅读链接</small>
+    {{ end }}
+    {{ if $pages }}
+      <select aria-label="排序" id="bookmark-sort">
+        {{ range index hugo.Data.reading.sort .Section }}<option value="{{ .key }}">{{ .title }}</option>{{ end }}
+      </select>
+    {{ end }}
+  </header>
+  <div class="sb-bookmarks">
+    {{ range $pages }}
+      {{ $fields := .Params.fields }}
+      {{ $card := .Params.card }}
+      <section class="sb-bookmark" data-recent="{{ .Params.recent }}"
+        {{ if $fields.fetchedat }}data-stars="{{ $fields.stars }}" data-pushed="{{ $fields.pushedat }}"{{ end }}>
+        <div class="sb-card-head">
+          <span class="sb-card-icon {{ $card.tone }}">{{ partial "solobase/icon" $card.icon }}</span>
+          <div>
+            <a class="sb-bookmark-title" title="{{ .Title }}" href="{{ .RelPermalink }}">{{ .Title }}</a>
+            <span class="sb-card-source" title="{{ or $fields.url $card.source }}">{{ $card.source }}</span>
+          </div>
+          {{ with $fields.url }}
+            <a class="sb-bookmark-link" aria-label="打开原链接" target="_blank" rel="noopener noreferrer" title="{{ . }}" href="{{ . }}">{{ partial "solobase/icon" "ArrowUpRight" }}</a>
+          {{ else }}
+            {{ partial "solobase/icon" "HardDrive" }}
+          {{ end }}
+        </div>
+        <p>{{ or $fields.description $fields.purpose "暂无简介" }}</p>
+        <div class="sb-card-kind"><span>{{ $card.kind }}</span></div>
+        <div class="sb-bookmark-meta">
+          <span>{{ partial "solobase/icon" "Folder" }} {{ if eq .Parent .FirstSection }}未分类{{ else }}{{ .Parent.Title }}{{ end }}</span>
+          {{ with $card.stars }}
+            <span class="sb-card-stars" title="{{ $fields.stars }} Star · {{ $fields.fetchedat }}">{{ partial "solobase/icon" "Star" }}{{ . }}</span>
+            {{ with $fields.language }}<span class="sb-card-lang">{{ . }}</span>{{ end }}
+          {{ end }}
+          {{ with $card.foot }}<span>{{ . }}</span>{{ end }}
+        </div>
+      </section>
+    {{ else }}
+      <p class="sb-empty-message">暂无公开内容</p>
+    {{ end }}
+  </div>
+</main>

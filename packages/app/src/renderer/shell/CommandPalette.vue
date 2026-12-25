@@ -1,12 +1,17 @@
 <script setup lang="ts">
+import { type ResourceSummary, searchResources } from "@sololog/core/contract";
+import { useResourcesStore } from "../stores/resources.ts";
+import { resourceLabels } from "../stores/resourceUtils.ts";
 import { type AutocompleteInstance, ElAutocomplete, ElDialog } from "element-plus";
 import {
   Check,
+  Cable,
   ChevronLeft,
   ChevronRight,
   CloudUpload,
   Command as CommandIcon,
   FilePlus,
+  FileText,
   PanelLeft,
   PanelRight,
   Rocket,
@@ -17,8 +22,11 @@ import {
 } from "lucide-vue-next";
 import { type Component, nextTick, ref } from "vue";
 import { useUiStore } from "../stores/ui.ts";
-import { matchesKeyword } from "../stores/treeUtils.ts";
+import { useVaultStore } from "../stores/vault.ts";
+import { useSearchStore } from "../stores/search.ts";
+import { hasDocument, matchesKeyword } from "../stores/treeUtils.ts";
 import { availability, keysOf, listCommands, runCommand } from "./commands.ts";
+import { useNavigation } from "./navigation.ts";
 
 /**
  * 命令面板（S-5，Ctrl+Shift+P、工具栏按钮）：列出全部登记的操作，输入文字过滤，回车执行；当前不可用的排在后面，是灰的并写明原因。
@@ -26,6 +34,11 @@ import { availability, keysOf, listCommands, runCommand } from "./commands.ts";
  * 列表不浮出来，接在输入框下面，合成一个面板（docs/architecture.md 1.7 节）。
  */
 const ui = useUiStore();
+const vault = useVaultStore();
+const catalog = useResourcesStore();
+const search = useSearchStore();
+const nav = useNavigation();
+const resources = ref(false);
 const visible = ref(false);
 const query = ref("");
 const input = ref<AutocompleteInstance | null>(null);
@@ -36,13 +49,17 @@ const ICONS: Record<string, Component> = {
   "doc.create": FilePlus,
   "doc.save": Check,
   "search.focus": Search,
+  "search.global": Search,
   "job.upload": CloudUpload,
   "job.publish": Rocket,
   "app.reload": RotateCw,
+  "app.refresh": RotateCw,
+  "app.mcp": Cable,
   "app.settings": Settings,
   "ai.assistant": Sparkles,
   "ai.organize": Sparkles,
   "view.sidebar": PanelLeft,
+  "view.navigation": PanelLeft,
   "view.inspector": PanelRight,
   "nav.back": ChevronLeft,
   "nav.forward": ChevronRight,
@@ -55,11 +72,32 @@ interface Item {
   reason: string | null;
   /** 不可用的里面的第一个：上面写「现在不可用」 */
   firstUnavailable: boolean;
+  path?: string;
+  resource?: ResourceSummary;
 }
 
 /** 按文字过滤出来的命令：可用的在前，再按名字排 */
 function itemsFor(text: string): Item[] {
   const keyword = text.trim();
+  if (resources.value) {
+    const results = searchResources(catalog.items, keyword);
+    const found = new Set(results.filter(row => row.type === "article").map(row => row.path));
+    const articles = vault.articles
+      .filter(({ title, path }) => found.has(path) || matchesKeyword([title], keyword))
+      .map(({ title, path, folder }) => ({
+        value: title,
+        path,
+        id: "article",
+        keys: folder ? `知识库 / ${folder}` : "知识库",
+        reason: null,
+        firstUnavailable: false,
+      }));
+    return [...articles, ...results.filter(row => row.type !== "article").map(row => ({
+      value: row.title, resource: row, id: row.type,
+      keys: [resourceLabels[row.type], row.folder].filter(Boolean).join(" / "),
+      reason: null, firstUnavailable: false,
+    }))];
+  }
   const items = listCommands()
     .filter((command) => command.id !== "command.palette" && matchesKeyword([command.title, command.id], keyword))
     .map((command) => {
@@ -107,6 +145,26 @@ function onEnter(event: KeyboardEvent): void {
 function choose(item: Record<string, unknown>): void {
   const chosen = item as unknown as Item;
   visible.value = false;
+  if (chosen.resource) {
+    const row = catalog.lookup(chosen.resource);
+    if (!row) {
+      ui.error("资料已移动或删除，请重新搜索");
+      return;
+    }
+    ui.closeOverlay();
+    void nav.openResource(row);
+    return;
+  }
+  if (chosen.path) {
+    if (!hasDocument(vault.tree, chosen.path)) {
+      ui.error("文章已移动或删除，请重新搜索");
+      return;
+    }
+    search.tab = "library";
+    ui.closeOverlay();
+    void nav.openDoc(chosen.path);
+    return;
+  }
   if (chosen.reason) {
     ui.error(`${chosen.value}：${chosen.reason}`);
     return;
@@ -115,8 +173,9 @@ function choose(item: Record<string, unknown>): void {
   void nextTick(() => runCommand(chosen.id));
 }
 
-/** 打开命令面板 */
-async function show(): Promise<void> {
+/** WS-05 全局搜索与命令共用键盘选择和弹窗。 */
+async function show(mode: "commands" | "resources" = "commands"): Promise<void> {
+  resources.value = mode === "resources";
   listed.value = null;
   query.value = "";
   visible.value = true;
@@ -153,12 +212,15 @@ defineExpose({ show });
         :debounce="0"
         trigger-on-focus
         highlight-first-item
-        placeholder="输入要做的操作"
-        aria-label="命令面板"
+        :placeholder="resources ? '搜索六库名称和说明' : '输入要做的操作'"
+        :aria-label="resources ? '全局搜索' : '命令面板'"
         @select="choose"
       >
         <template #prefix>
-          <CommandIcon class="palette-icon" />
+          <component
+            :is="resources ? Search : CommandIcon"
+            class="palette-icon"
+          />
         </template>
         <template #default="{ item }">
           <div
@@ -173,7 +235,7 @@ defineExpose({ show });
             :title="(item as Item).reason ?? undefined"
           >
             <component
-              :is="ICONS[(item as Item).id] ?? CommandIcon"
+              :is="resources ? FileText : ICONS[(item as Item).id] ?? CommandIcon"
               class="item-icon"
             />
             <span class="item-title">{{ (item as Item).value }}</span>

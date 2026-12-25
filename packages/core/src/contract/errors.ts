@@ -34,6 +34,18 @@ export function isAppError(value: unknown): value is AppError {
   return value instanceof AppError;
 }
 
+function timeoutError(error: unknown) {
+  if (!error || typeof error !== "object") return false;
+  if ("name" in error && error.name === "TimeoutError") return true;
+  return "code" in error && (error.code === "ETIMEDOUT" || error.code === "UND_ERR_CONNECT_TIMEOUT");
+}
+
+/** HTTP 返回超时状态，或 fetch 将连接超时放进异常的 cause。 */
+export function isRequestTimeout(value: unknown): boolean {
+  if (typeof value === "number") return value === 408 || value === 504;
+  return value instanceof Error && (timeoutError(value) || timeoutError(value.cause));
+}
+
 export function errorMessage(error: unknown, fallback = "操作失败"): string {
   if (error instanceof Error && error.message) {
     return error.message;
@@ -42,4 +54,12 @@ export function errorMessage(error: unknown, fallback = "操作失败"): string 
     return error;
   }
   return fallback;
+}
+
+export function invalid(message: string, field = "files"): never {
+  throw new AppError("bad_request", message, { field });
+}
+
+export function conflict(message = "内容已变化，请保留输入并重新核对"): never {
+  throw new AppError("conflict", message);
 }

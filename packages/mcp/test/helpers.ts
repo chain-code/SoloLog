@@ -37,11 +37,8 @@ export async function makeVault(files: Record<string, string> = {}): Promise<str
 }
 
 /** 进程内起服务端和客户端（SDK 的内存传输），core 用临时目录；返回客户端和收尾函数 */
-export async function connect(vault: string, options: { readOnly?: boolean; watch?: boolean; settings?: Record<string, unknown> } = {}) {
+export async function connect(vault: string, options: { readOnly?: boolean; watch?: boolean } = {}) {
   const dataDir = await tempDir("data");
-  if (options.settings) {
-    await fs.writeFile(path.join(dataDir, "settings.json"), JSON.stringify(options.settings));
-  }
   const core = await createCore({
     dataDir,
     mode: "mcp",

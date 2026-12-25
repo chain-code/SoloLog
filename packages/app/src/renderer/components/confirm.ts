@@ -1,5 +1,11 @@
-import { cleanName } from "@sololog/core/contract";
+import { cleanName, type TreeNode } from "@sololog/core/contract";
+import { exposedItems } from "../stores/treeUtils.ts";
 import { ElMessageBox } from "element-plus";
+
+export async function confirmExposure(tree: TreeNode[], item: TreeNode, target?: string): Promise<boolean> {
+  const paths = exposedItems(tree, item, target);
+  return !paths.length || confirmDanger("以下内容将允许在下次发布时公开：" + paths.join("、"), "确认公开范围", "确认公开");
+}
 
 /**
  * 等对话框出现后把焦点放到「取消」上（U-4：危险操作默认焦点在取消）。

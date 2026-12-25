@@ -1,6 +1,7 @@
-import { promises as fs } from "node:fs";
+import { promises as fs, type Dirent } from "node:fs";
 import path from "node:path";
 import pLimit from "p-limit";
+import { compareReadingTitles } from "../contract/resources.ts";
 import type { TreeNode } from "../contract/vault.ts";
 import type { Logger } from "../logger.ts";
 import { stripMarkdownExtension } from "../util/text.ts";
@@ -32,7 +33,7 @@ function compact(node: TreeNode): TreeNode {
 }
 
 /** 排序（L-2）：目录在文章前面；再按 weight 从小到大，没写的排最后；再按标题，不分大小写 */
-export function compareNodes(left: TreeNode, right: TreeNode): number {
+function compareNodes(left: TreeNode, right: TreeNode): number {
   if (left.type !== right.type) {
     return left.type === "section" ? -1 : 1;
   }
@@ -41,12 +42,7 @@ export function compareNodes(left: TreeNode, right: TreeNode): number {
   if (leftWeight !== rightWeight) {
     return leftWeight - rightWeight;
   }
-  const leftTitle = left.title.toLowerCase();
-  const rightTitle = right.title.toLowerCase();
-  if (leftTitle === rightTitle) {
-    return 0;
-  }
-  return leftTitle < rightTitle ? -1 : 1;
+  return compareReadingTitles(left.title,right.title);
 }
 
 /** 目录要不要显示（L-5、L-6）：有内容、是特殊目录、或者有目录页 */
@@ -62,6 +58,25 @@ interface Scanner {
   readFields(file: string): Promise<Record<string, unknown>>;
 }
 
+async function readEntry(entry:Dirent, absoluteDir:string, relativeDir:string, scanner:Scanner): Promise<TreeNode | null> {
+  const absolute = path.join(absoluteDir, entry.name);
+  const relative = path.posix.join(relativeDir, entry.name);
+  if (entry.isDirectory()) {
+    const section = await buildSection(absolute, relative, scanner);
+    return isVisibleSection(section) ? section : null;
+  }
+  if (!entry.isFile() || entry.name === "_index.md" || !entry.name.toLowerCase().endsWith(".md")) return null;
+  const fields = await scanner.readFields(absolute);
+  return compact({
+    key: `article:${relative}`,
+    type: "article",
+    title: asText(fields.title) ?? stripMarkdownExtension(entry.name),
+    path: relative,
+    weight: asInteger(fields.weight),
+    private: isTrue(fields.draft) || undefined,
+  });
+}
+
 async function buildSection(absoluteDir: string, relativeDir: string, scanner: Scanner): Promise<TreeNode> {
   const entries = (await fs.readdir(absoluteDir, { withFileTypes: true })).filter(
     (entry) => !entry.name.startsWith("."),
@@ -69,30 +84,12 @@ async function buildSection(absoluteDir: string, relativeDir: string, scanner: S
   const hasIndex = entries.some((entry) => entry.isFile() && entry.name === "_index.md");
   const indexFields = hasIndex ? await scanner.readFields(path.join(absoluteDir, "_index.md")) : {};
 
-  const built = await Promise.all(
-    entries.map(async (entry): Promise<TreeNode | null> => {
-      const absolute = path.join(absoluteDir, entry.name);
-      if (entry.isDirectory()) {
-        const section = await buildSection(absolute, path.posix.join(relativeDir, entry.name), scanner);
-        return isVisibleSection(section) ? section : null;
-      }
-      if (!entry.isFile() || entry.name === "_index.md" || !entry.name.toLowerCase().endsWith(".md")) {
-        return null;
-      }
-      const relative = path.posix.join(relativeDir, entry.name);
-      const fields = await scanner.readFields(absolute);
-      return compact({
-        key: `article:${relative}`,
-        type: "article",
-        title: asText(fields.title) ?? stripMarkdownExtension(entry.name),
-        path: relative,
-        weight: asInteger(fields.weight),
-        private: isTrue(fields.draft) || undefined,
-      });
-    }),
-  );
+  const built = await Promise.all(entries.map(entry => readEntry(entry,absoluteDir,relativeDir,scanner)));
   const children = built.filter((node): node is TreeNode => node !== null).sort(compareNodes);
+  return sectionNode(relativeDir,hasIndex,indexFields,children);
+}
 
+function sectionNode(relativeDir:string, hasIndex:boolean, indexFields:Record<string,unknown>, children:TreeNode[]):TreeNode {
   return compact({
     key: `section:${relativeDir || "root"}`,
     type: "section",

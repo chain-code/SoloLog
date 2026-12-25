@@ -147,7 +147,7 @@ describe("S-1 全文搜索", () => {
   });
 });
 
-describe("S-1 多个词、各种写法（M4 核查）", () => {
+describe("S-1 多个词、各种写法", () => {
   it("S-1 「都包含」按文章算：两个词在同一篇的不同小节里也能搜到", async () => {
     const { service } = await open({
       "docs/db/a.md": "---\ntitle: 笔记\n---\n\n## 数据库基础\n\n关系型数据库的范式。\n\n## 查询优化\n\n建索引能加快查询。\n",
@@ -208,7 +208,7 @@ describe("S-1 多个词、各种写法（M4 核查）", () => {
   });
 });
 
-describe("S-1 索引跟着仓库走（M4 核查）", () => {
+describe("S-1 索引跟着仓库走", () => {
   it("通用规则 4 指到 docs 外面的目录链接：外面的文件改了也不进索引", async () => {
     const outside = await tempDir("outside");
     await fs.writeFile(path.join(outside, "secret.md"), "绝密内容\n");

@@ -1,9 +1,9 @@
 import { randomBytes } from "node:crypto";
 import OSS from "ali-oss";
-import dayjs from "dayjs";
 import mime from "mime";
 import { AppError, isAppError } from "../contract/errors.ts";
-import type { ImageHost, ImageTestResult } from "../contract/settings.ts";
+import { IMAGE_EXTENSIONS, imageFileName } from "../contract/images.ts";
+import type { ImageTestResult } from "../contract/settings.ts";
 
 /**
  * 用到的 ali-oss 的两个方法（照它的接口写；单元测试换成假的，docs/architecture.md 12.1 节）。
@@ -29,8 +29,6 @@ const TIMEOUT_MS = 60_000;
 export const MAX_NAME_ATTEMPTS = 20;
 /** 已有同名的对象时 OSS 拒绝，不覆盖（3.7 节） */
 const NO_OVERWRITE = { "x-oss-forbid-overwrite": "true" };
-/** K-4 的图片类型（扩展名，同 vault/paths.ts）；类型名 → 扩展名交给 mime */
-const IMAGE_EXTENSIONS = new Set(["svg", "png", "jpg", "jpeg", "gif", "webp", "bmp", "avif"]);
 
 /**
  * ali-oss 的客户端（X-5）：密钥只在本机给请求签名，发出去的是 AccessKey ID 和签名；只连 Bucket 所在地域的 HTTPS 地址
@@ -55,27 +53,6 @@ export function imageExtension(type: string): string {
     throw new AppError("bad_request", `不支持的图片类型：${type || "未知"}`);
   }
   return extension;
-}
-
-/** 存储路径（C-3）：去掉开头的 /，不以 / 结尾的补上；不填时放在 Bucket 根目录 */
-export function objectPrefix(storagePath: string): string {
-  const trimmed = storagePath.trim().replace(/^\/+/, "");
-  return !trimmed || trimmed.endsWith("/") ? trimmed : `${trimmed}/`;
-}
-
-/** 文件名（E-10）：上传时的本地时间 YYYYMMDDHHmmss；同一秒的第 n 个名字（n ≥ 2）加 -n */
-export function imageFileName(now: Date, extension: string, attempt = 1): string {
-  return `${dayjs(now).format("YYYYMMDDHHmmss")}${attempt > 1 ? `-${attempt}` : ""}.${extension}`;
-}
-
-/**
- * 图片的网址（3.7 节）：有自定义域名用 <域名>/<对象名>（没写 http(s):// 的按 https），否则 https://<bucket>.<地域>.aliyuncs.com/<对象名>；
- * 对象名按段做 URL 编码
- */
-export function imageUrl(host: Pick<ImageHost, "bucket" | "region" | "domain">, objectName: string): string {
-  const domain = host.domain.trim().replace(/\/+$/, "");
-  const base = domain ? (/^https?:\/\//i.test(domain) ? domain : `https://${domain}`) : `https://${host.bucket.trim()}.${host.region.trim()}.aliyuncs.com`;
-  return `${base}/${objectName.split("/").map(encodeURIComponent).join("/")}`;
 }
 
 interface OssFailure {

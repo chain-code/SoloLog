@@ -1,31 +1,16 @@
 <script setup lang="ts">
 import { ElAlert, ElButton } from "element-plus";
-import { computed, ref } from "vue";
-import { api, messageOf } from "../../api/index.ts";
+import { computed } from "vue";
+import { useUiStore } from "../../stores/ui.ts";
 import { useVaultStore } from "../../stores/vault.ts";
 
 /** K-2 首次使用：还没有设置内容仓库，或设置的路径已经不能用 */
 const vault = useVaultStore();
-const busy = ref(false);
-const error = ref("");
+const ui = useUiStore();
 
 const configuredPath = computed(() => vault.view?.vault.path ?? "");
 const problems = computed(() => (configuredPath.value ? (vault.view?.vault.problems ?? []) : []));
 
-async function choose(): Promise<void> {
-  error.value = "";
-  busy.value = true;
-  try {
-    const folder = await api.settings.pickFolder.mutate({ title: "选择内容仓库" });
-    if (folder) {
-      await vault.save({ vaultPath: folder });
-    }
-  } catch (failure) {
-    error.value = messageOf(failure, "设置内容仓库失败");
-  } finally {
-    busy.value = false;
-  }
-}
 </script>
 
 <template>
@@ -38,9 +23,9 @@ async function choose(): Promise<void> {
         alt=""
         class="logo"
       >
-      <h1>欢迎使用 SoloLog</h1>
+      <h1>欢迎使用 SoloBase</h1>
       <p class="intro">
-        先打开博客的内容仓库：里面要有 <code>docs</code> 目录和首页文件 <code>_index.md</code>。
+        选择有 <code>docs</code> 目录和首页 <code>_index.md</code> 的本地文库，或从 Git 远端克隆到空目录。
       </p>
       <ElAlert
         v-if="problems.length > 0"
@@ -60,20 +45,19 @@ async function choose(): Promise<void> {
         </ul>
       </ElAlert>
       <ElAlert
-        v-if="vault.loadError || error"
+        v-if="vault.loadError"
         class="notice"
         type="error"
-        :title="vault.loadError || error"
+        :title="vault.loadError"
         :closable="false"
         show-icon
       />
       <ElButton
         type="primary"
         size="large"
-        :loading="busy"
-        @click="choose"
+        @click="ui.openSettings('vault')"
       >
-        选择内容仓库
+        连接资料仓库
       </ElButton>
     </section>
   </main>

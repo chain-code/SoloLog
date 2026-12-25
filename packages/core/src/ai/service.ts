@@ -1,30 +1,19 @@
 import path from "node:path";
+import { randomUUID } from "node:crypto";
+import { emptySkill, type DraftInput } from "../contract/workspace.ts";
 import { z } from "zod";
-import {
-  AI_TOOL_INFO,
-  type AiActivity,
-  type AiConversationSummary,
-  type AiConversationView,
-  type AiMode,
-  type AiStatus,
-  type AiStreamEvent,
-  type AiStreamStart,
-  type AiTestResult,
-  type AiTool,
-  type AiToolStatus,
-  type AiTurn,
-  type OrganizeSuggestion,
-} from "../contract/ai.ts";
+import { AI_TOOL_INFO, type AiActivity, type AiMaterials, type AiConversationSummary, type AiConversationView, type AiEffort, type AiMode, type AiModelOptions, type AiStatus, type AiStreamEvent, type AiStreamStart, type AiTestResult, type AiTool, type AiToolStatus, type AiTurn, type OrganizeSuggestion } from "../contract/ai.ts";
 import { AppError, errorMessage, isAppError } from "../contract/errors.ts";
 import type { Settings } from "../contract/settings.ts";
 import type { Doc, TreeNode } from "../contract/vault.ts";
 import type { Logger } from "../logger.ts";
 import { vaultId } from "../settings/state.ts";
-import type { NewDocContent } from "../vault/docs.ts";
 import { answerText } from "./cite.ts";
+import { checkBinding, collect, skillFrom, type Materials, type MaterialAccess } from "./materials.ts";
+import { Edits } from "./editing.ts";
 import { answerMarkdown, type ConversationFile, conversationMarkdown, conversationView, ConversationStore, newId, titleOf } from "./conversations.ts";
 import { askPrompt, organizePrompt, type PromptDoc, type PromptQuote, TEST_PROMPT, translatePrompt } from "./prompts.ts";
-import { findTools, type McpServer, runTool, type ToolRunResult, toolNotFound } from "./tools.ts";
+import { aiCommand, findTools, type McpServer, runTool, type ToolRunResult } from "./tools.ts";
 
 /** 整理建议：正文最多这么多字 */
 const ORGANIZE_BODY_CHARS = 60_000;
@@ -46,17 +35,14 @@ export interface AiDeps {
   /** 知识库约定的正文（K-6）：问答、整理建议时放进提示词（7.2、7.3 节）；没有时是 null */
   guide(root: string): Promise<string | null>;
   tree(root: string): Promise<TreeNode[]>;
-  /**
-   * 新建文章（A-6）：放进 root 这个仓库（它已经不是现在的仓库时报 cancelled）；sectionPath 为 null 时放进收集箱（C-5）；
-   * 在写锁里做
-   */
-  createNote(root: string, sectionPath: string | null, name: string, content: NewDocContent): Promise<{ path: string; version: string }>;
   emit(event: AiStreamEvent): void;
   /**
    * 应用自带的 MCP 服务怎么拉起（应用的程序以 Node 方式跑打好的单文件，第 8 节）：问答时加上 --vault、--read-only
    * 交给 AI 工具查知识库（7.1 节）。由应用给，core 不知道单文件在哪
    */
   mcpServer: McpServer;
+  materials?: MaterialAccess;
+  mcpTurn?: (root:string,streamId:string,signal:AbortSignal) => Promise<{ env:Record<string,string>;close():Promise<void> }>;
   /** 测试用的假工具（只有没打包时认的 SOLOLOG_AI_TOOL_PATH，7.1 节）：三个工具的命令都换成它 */
   toolPath?: string;
   /** 测试：拉起工具后多久没有输出算失败（默认 120 秒） */
@@ -64,14 +50,57 @@ export interface AiDeps {
 }
 
 export interface AskInput {
+  materials?:AiMaterials;
   conversationId?: string;
+  /** AI-03 只覆盖当前对话的思考强度 */
+  effort?: AiEffort;
   /** AI 搜索时是空的 */
   question: string;
   mode: AiMode;
-  /** 正在看的文章（A-2）：标题和路径（首页的路径是空串），读不读由 AI 定；没打开文章时不给 */
+  /** 正在看的文章（A-2）：标题和路径，读不读由 AI 定；没打开文章时不给 */
   doc?: PromptDoc;
   /** 划词的「问 AI」「AI 搜索」：选中的文字、前后文、文章标题（A-4） */
   quote?: PromptQuote;
+}
+
+
+interface Question extends AskInput {
+  context?: Materials;
+}
+
+function questionInput(input:AskInput):Question {
+  const question = input.question.trim();
+  const quote = input.quote?.text.trim() ? input.quote : undefined;
+  if (input.mode === "ask" && !question) {
+    throw new AppError("bad_request", "问题不能为空");
+  }
+  if (input.mode === "search" && !quote) {
+    throw new AppError("bad_request", "AI 搜索要先选中文字");
+  }
+  if (input.materials && quote) {
+    throw new AppError("bad_request","划词不能指定修改或其他资料");
+  }
+  return { ...input, question,quote };
+}
+
+function answerTurn(input:Question, at:number, ai:Settings["ai"], result:ToolRunResult, text:string):AiTurn {
+  const { quote,question,context:materials } = input;
+  return {
+    id: newId(),
+    question,
+    ...(quote ? { quote: { text: quote.text, title: quote.title } } : {}),
+    mode: input.mode,
+    at,
+    answer: [{ text, cites: [] }],
+    ...(materials?.references.length ? { references:materials.references } : {}),
+    ...(materials?.target && input.materials?.target ? { target:{ ...input.materials.target,title:materials.target.title } } : {}),
+    sources: [],
+    webSources: [],
+    usage: result.usage,
+    ...(result.model ? { model: result.model } : {}),
+    ...ai,
+    stopped: result.stopped,
+  };
 }
 
 function flattenSections(nodes: readonly TreeNode[], result: TreeNode[] = []): TreeNode[] {
@@ -114,6 +143,7 @@ export function parseOrganize(text: string): { title: string; section: string } 
  */
 export class AiService {
   readonly #deps: AiDeps;
+  readonly #edits = new Edits();
   readonly #streams = new Map<string, AbortController>();
   /** 进行中的操作（流、整理建议、测试）：退出时停掉，等它们收尾（问答把已经生成的部分存好） */
   readonly #tasks = new Set<Promise<unknown>>();
@@ -135,7 +165,8 @@ export class AiService {
 
   #findTools(refresh: boolean): Promise<AiToolStatus[]> {
     if (refresh || !this.#tools) {
-      const found = findTools(this.#deps.dataDir, this.#deps.toolPath);
+      const found = Promise.resolve(this.#tools).then(previous =>
+        findTools(this.#deps.dataDir, this.#deps.toolPath, previous ?? []));
       this.#tools = found;
       // 找的时候出了意外：下次重找
       found.catch(() => {
@@ -152,15 +183,12 @@ export class AiService {
   }
 
   /** 设置里选的工具和它的命令：缓存里没找到就再找一次（可能刚装好），还是没有报 command_not_found */
-  async #command(): Promise<{ tool: AiTool; command: string }> {
-    const tool = this.#deps.settings().ai.tool;
-    for (const refresh of [false, true]) {
-      const found = (await this.#findTools(refresh)).find((item) => item.tool === tool)?.path;
-      if (found) {
-        return { tool, command: found };
-      }
-    }
-    throw toolNotFound(tool);
+  async #command(effort?: AiEffort): Promise<{ ai: Settings["ai"]; command: string }> {
+    const ai = { ...this.#deps.settings().ai, ...(effort ? { effort } : {}) };
+    let status = await this.status();
+    if (!status.tools.some(item => item.tool === ai.tool && item.path)) status = await this.status(true);
+    const {command} = aiCommand(ai, status);
+    return { ai, command };
   }
 
   /**
@@ -168,18 +196,19 @@ export class AiService {
    * onActivity 推正在做什么（A-2）。命令不见了（卸载了）就把缓存作废，下次重找
    */
   async #run(
-    tool: AiTool,
+    ai: Settings["ai"],
     command: string,
     prompt: string,
     web: boolean,
     signal: AbortSignal,
     onDelta?: (text: string) => void,
-    ask?: { root: string; onActivity: (activity: AiActivity) => void },
+    ask?: { root: string; id:string; onActivity: (activity: AiActivity) => void },
   ): Promise<ToolRunResult> {
     const { mcpServer } = this.#deps;
+    const ticket = ask ? await this.#deps.mcpTurn?.(ask.root,ask.id,signal) : undefined;
     try {
       return await runTool({
-        tool,
+        ...ai,
         command,
         prompt,
         web,
@@ -190,7 +219,7 @@ export class AiService {
         ...(ask
           ? {
               onActivity: ask.onActivity,
-              mcp: { ...mcpServer, args: [...mcpServer.args, "--vault", ask.root, "--read-only"] },
+              mcp: { ...mcpServer, args: [...mcpServer.args, "--vault", ask.root, "--read-only"], env:{ ...mcpServer.env,...ticket?.env } },
             }
           : {}),
         ...(this.#deps.noOutputMs !== undefined ? { noOutputMs: this.#deps.noOutputMs } : {}),
@@ -200,6 +229,8 @@ export class AiService {
         this.#tools = null;
       }
       throw error;
+    } finally {
+      await ticket?.close();
     }
   }
 
@@ -224,20 +255,19 @@ export class AiService {
    * 测试工具（A-1）：发一句最短的话，拿到回答就算能用；显示版本，工具报了模型名就写上。先重新找一遍命令。
    * 用的是设置窗口里正选着的那个（还没保存也算）
    */
-  async test(tool: AiTool): Promise<AiTestResult> {
+  async test(tool: AiTool, options: AiModelOptions = {}): Promise<AiTestResult> {
     const { name } = AI_TOOL_INFO[tool];
+    const ai = { tool, ...options };
     try {
-      const found = (await this.#findTools(true)).find((item) => item.tool === tool);
-      if (!found?.path) {
-        throw toolNotFound(tool);
-      }
-      const command = found.path;
-      const result = await this.#tracked((signal) => this.#run(tool, command, TEST_PROMPT, false, signal));
+      const status = await this.status(true);
+      const {command, version: clientVersion} = aiCommand(ai, status);
+      const result = await this.#tracked((signal) => this.#run(ai, command, TEST_PROMPT, false, signal));
       if (result.stopped) {
         throw new AppError("cancelled", "已停止");
       }
-      const version = found.version ? ` ${found.version}` : "";
-      const model = result.model ? `，模型 ${result.model}` : "（模型用它自己设置里的默认值）";
+      const version = clientVersion ? ` ${clientVersion}` : "";
+      const nameOrDefault = result.model || ai.model;
+      const model = nameOrDefault ? `，模型 ${nameOrDefault}` : "（模型用它自己设置里的默认值）";
       return { ok: true, message: `能用：${name}${version}${model}` };
     } catch (error) {
       return { ok: false, message: errorMessage(error, "测试失败") };
@@ -306,79 +336,70 @@ export class AiService {
     return this.#drafts.get(this.#draftKey(root, id)) ?? (await this.#conversations(root)).get(id);
   }
 
+  async #questionPrompt(root:string,input:Question,turns:AiTurn[]):Promise<string> {
+    const guide = await this.#deps.guide(root);
+    if (input.context) checkBinding(this.#access(),input.context.binding);
+    return askPrompt({
+      mode:input.mode, guide:guide ?? undefined,
+      history: turns.map((turn) => ({
+        question:turn.question, quote:turn.quote?.text, answer:answerText(turn.answer),
+      })),
+      doc:input.doc, references:input.context?.texts, target:input.context?.target,
+      quote:input.quote, question:input.question,
+    });
+  }
+
+  #finishAnswer(materials:Materials | undefined, result:ToolRunResult, signal:AbortSignal) {
+    // 一个字还没生成就停止的，这一轮不记（A-2）
+    if (result.stopped && !result.text.trim()) throw new AppError("cancelled","已停止");
+    if (!materials) return { text:result.text, change:undefined, review:undefined };
+    checkBinding(this.#access(),materials.binding);
+    if (materials.target && (result.stopped || signal.aborted)) throw new AppError("cancelled","已停止，原件未变");
+    return this.#edits.prepare(materials,result.text);
+  }
+
+  async #answer(root:string, input:Question, conversation:ConversationFile, tool:{ai:Settings["ai"];command:string},
+    signal:AbortSignal,id:string,store:ConversationStore):Promise<void> {
+    const at = Date.now();
+    const prompt = await this.#questionPrompt(root,input,conversation.turns);
+    const result = await this.#run(tool.ai,tool.command,prompt,true,signal,input.context?.target ? undefined
+      : (text) => this.#deps.emit({ type:"delta", streamId:id, text }), {
+      root,id,
+      onActivity: (activity) => this.#deps.emit({ type:"activity", streamId:id, activity }),
+    });
+    const { text,change,review } = this.#finishAnswer(input.context,result,signal);
+    const turn = answerTurn(input,at,tool.ai,result,text);
+    conversation.turns.push(turn);
+    conversation.updatedAt = Date.now();
+    await store.save(conversation);
+    this.#drafts.delete(this.#draftKey(root,conversation.id));
+    this.#deps.emit({ type:"done",streamId:id,result:{ kind:"ask",conversationId:conversation.id,turn,
+      ...(change ? { change } : {}),...(review ? { review } : {}) } });
+  }
+
   /**
    * 问一个问题（A-2）、划词的「问 AI」（quote）、AI 搜索（mode 为 search，A-4）：先返回流 ID 和对话 ID，回答在流里做。
-   * 不先检索：AI 经只读的 MCP 服务自己查知识库（6.4 节）。回答经 delta 流过去，完成时 done 带这一轮（用量）。
+   * 点名资料按指定对象读取，AI 还可经只读的 MCP 服务自己查知识库（6.4 节）。回答经 delta 流过去，完成时 done 带这一轮（用量）。
    * 对话存进提问时的仓库，AI 查的也是这个仓库
    */
-  async ask(input: AskInput): Promise<AiStreamStart> {
-    const question = input.question.trim();
-    const quote = input.quote?.text.trim() ? input.quote : undefined;
-    if (input.mode === "ask" && !question) {
-      throw new AppError("bad_request", "问题不能为空");
-    }
-    if (input.mode === "search" && !quote) {
-      throw new AppError("bad_request", "AI 搜索要先选中文字");
-    }
-    const { tool, command } = await this.#command();
+  async ask(request: AskInput): Promise<AiStreamStart> {
+    const input = questionInput(request);
+    if (input.materials) input.context = await collect(this.#access(),input.materials,input.question);
+    const tool = await this.#command(input.effort);
     const root = await this.#deps.vaultRoot();
     const store = await this.#conversations(root);
     const conversation = input.conversationId
-      ? await this.#conversation(root, input.conversationId)
-      : this.#newConversation(question || `AI 搜索：${quote?.text ?? ""}`);
+      ? await this.#conversation(root,input.conversationId)
+      : this.#newConversation(input.question || `AI 搜索：${input.quote?.text ?? ""}`);
     if (this.#busy.has(conversation.id)) {
-      throw new AppError("busy", "这个对话还在回答上一个问题：等它答完，或者先停止");
+      throw new AppError("busy","这个对话还在回答上一个问题：等它答完，或者先停止");
     }
-    const draftKey = this.#draftKey(root, conversation.id);
-    if (!input.conversationId) {
-      this.#drafts.set(draftKey, conversation);
-    }
+    if (!input.conversationId) this.#drafts.set(this.#draftKey(root,conversation.id),conversation);
     this.#busy.add(conversation.id);
     try {
       const streamId = this.#start(async (signal, id) => {
         try {
-          const at = Date.now();
-          const guide = await this.#deps.guide(root);
-          const prompt = askPrompt({
-            mode: input.mode,
-            ...(guide ? { guide } : {}),
-            history: conversation.turns.map((turn) => ({
-              question: turn.question,
-              ...(turn.quote ? { quote: turn.quote.text } : {}),
-              answer: answerText(turn.answer),
-            })),
-            ...(input.doc ? { doc: input.doc } : {}),
-            ...(quote ? { quote } : {}),
-            question,
-          });
-          const result = await this.#run(tool, command, prompt, true, signal, (text) => this.#deps.emit({ type: "delta", streamId: id, text }), {
-            root,
-            onActivity: (activity) => this.#deps.emit({ type: "activity", streamId: id, activity }),
-          });
-          // 一个字还没生成就停止的，这一轮不记（A-2）
-          if (result.stopped && !result.text.trim()) {
-            throw new AppError("cancelled", "已停止");
-          }
-          // 回答原样存（A-3）：指向文章的链接就是引用，不另列出处
-          const turn: AiTurn = {
-            id: newId(),
-            question,
-            ...(quote ? { quote: { text: quote.text, title: quote.title } } : {}),
-            mode: input.mode,
-            at,
-            answer: [{ text: result.text, cites: [] }],
-            sources: [],
-            webSources: [],
-            usage: result.usage,
-            tool,
-            ...(result.model ? { model: result.model } : {}),
-            stopped: result.stopped,
-          };
-          conversation.turns.push(turn);
-          conversation.updatedAt = Date.now();
-          await store.save(conversation);
-          this.#drafts.delete(draftKey);
-          this.#deps.emit({ type: "done", streamId: id, result: { kind: "ask", conversationId: conversation.id, turn } });
+          await this.#answer(root,input,conversation,tool,signal,id,store);
         } finally {
           this.#busy.delete(conversation.id);
         }
@@ -396,9 +417,9 @@ export class AiService {
     if (!source) {
       throw new AppError("bad_request", "要翻译的文字不能为空");
     }
-    const { tool, command } = await this.#command();
+    const { ai, command } = await this.#command();
     const streamId = this.#start(async (signal, id) => {
-      const result = await this.#run(tool, command, translatePrompt(source, translateTarget(source)), true, signal, (delta) =>
+      const result = await this.#run(ai, command, translatePrompt(source, translateTarget(source)), true, signal, (delta) =>
         this.#deps.emit({ type: "delta", streamId: id, text: delta }),
       );
       if (result.stopped) {
@@ -407,7 +428,7 @@ export class AiService {
       this.#deps.emit({
         type: "done",
         streamId: id,
-        result: { kind: "translate", text: result.text.trim(), usage: result.usage, tool, ...(result.model ? { model: result.model } : {}) },
+        result: { kind: "translate", text: result.text.trim(), usage: result.usage, tool: ai.tool, ...(result.model ? { model: result.model } : {}) },
       });
     });
     return { streamId };
@@ -432,19 +453,6 @@ export class AiService {
     await (await this.#conversations(root)).delete(id);
   }
 
-  /** 存为文章（A-6）：整段对话或其中一轮，私有，放在给的目录（不给就是收集箱），存进对话所在的仓库 */
-  async saveAsDoc(input: { conversationId: string; turnId?: string; title: string; section: string | null }): Promise<{ path: string }> {
-    const root = await this.#deps.vaultRoot();
-    const conversation = await this.#conversation(root, input.conversationId);
-    // 标题里的换行不能进 front matter：空白合成一个空格
-    const title = input.title.replace(/\s+/g, " ").trim() || conversation.title;
-    // 回答里的文章链接、以前的出处都改成相对新文章所在的目录；收集箱的位置要等建好才知道，先按设置算
-    const sectionPath = (input.section ?? this.#deps.settings().inboxDir).replace(/^\/+|\/+$/g, "");
-    const body = `\n${conversationMarkdown(conversation, { ...(input.turnId ? { turnId: input.turnId } : {}), sectionPath })}\n`;
-    const created = await this.#deps.createNote(root, input.section, title, { title, body, private: true });
-    return { path: created.path };
-  }
-
   /** 复制回答（A-12）：这一轮回答的 Markdown，写法同存为文章；指向文章的链接还是相对 docs/ 的 */
   async answerMarkdown(input: { conversationId: string; turnId: string }): Promise<string> {
     const conversation = await this.#conversation(await this.#deps.vaultRoot(), input.conversationId);
@@ -452,13 +460,42 @@ export class AiService {
     if (!turn) {
       throw new AppError("not_found", "找不到这一轮对话");
     }
-    return answerMarkdown(turn, "");
+    return answerMarkdown(turn);
+  }
+
+  #access():MaterialAccess {
+    if (!this.#deps.materials) throw new AppError("not_configured","资料服务未接入");
+    return this.#deps.materials;
+  }
+
+  apply(token:string) {
+    return this.#edits.commit(this.#access(),token,false);
+  }
+
+  undo(token:string) {
+    return this.#edits.commit(this.#access(),token,true);
+  }
+
+  async skill(input:{ conversationId:string;turnId:string }) {
+    const conversation = await this.#conversation(await this.#deps.vaultRoot(),input.conversationId);
+    const turn = conversation.turns.find(item => item.id === input.turnId);
+    if (!turn) throw new AppError("not_found","找不到这一轮对话");
+    return skillFrom(turn);
+  }
+
+  /** A-6 由收集箱按最终目录归档。待办内的相对文章链接以 docs/ 为基准。 */
+  async article(input:{ conversationId:string;turnId?:string;title:string }):Promise<DraftInput> {
+    const conversation = await this.#conversation(await this.#deps.vaultRoot(), input.conversationId);
+    const title = input.title.replace(/\s+/g," ").trim() || conversation.title;
+    const body = conversationMarkdown(conversation, input.turnId);
+    return { id:randomUUID(), type:"article",title,body,private:true,folder:"",answer:true,
+      skill:emptySkill() };
   }
 
   // ---- 整理建议（A-5） ----
 
   async organize(docPath: string): Promise<OrganizeSuggestion> {
-    const { tool, command } = await this.#command();
+    const { ai, command } = await this.#command();
     const root = await this.#deps.vaultRoot();
     const doc = await this.#deps.readDoc(root, docPath);
     if (doc.kind !== "article") {
@@ -474,7 +511,7 @@ export class AiService {
       sections: sections.map((node) => ({ path: node.path ?? "", title: node.title })),
       body: doc.body.slice(0, ORGANIZE_BODY_CHARS),
     });
-    const result = await this.#tracked((signal) => this.#run(tool, command, prompt, true, signal));
+    const result = await this.#tracked((signal) => this.#run(ai, command, prompt, true, signal));
     if (result.stopped) {
       throw new AppError("cancelled", "已停止");
     }
@@ -486,7 +523,7 @@ export class AiService {
       title: { current: doc.title, suggested: parsed.title.trim() || doc.title },
       section: { current: currentSection, suggested: section },
       usage: result.usage,
-      tool,
+      tool: ai.tool,
     };
   }
 

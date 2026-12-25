@@ -1,8 +1,8 @@
-import { realpath } from "node:fs/promises";
+import { readdir, realpath } from "node:fs/promises";
 import path from "node:path";
 import { simpleGit, type SimpleGit } from "simple-git";
 import { AppError } from "../contract/errors.ts";
-import { commandEnv, commandNotFound, resolveProgram } from "../jobs/process.ts";
+import { commandEnv, commandNotFound, resolveProgram, runStreaming } from "../jobs/process.ts";
 import type { JobContext, RunCommandOptions } from "../jobs/runner.ts";
 import { isDirectory } from "../util/fsx.ts";
 import { pathKey } from "../util/locks.ts";
@@ -94,6 +94,43 @@ function lines(text: string): string[] {
     .filter(Boolean);
 }
 
+async function remoteUrl(git: SimpleGit, remote: string, flags: string[]) {
+  if (remote.startsWith("-")) return "";
+  const urls = lines(await git.raw(["remote", "get-url", "--all", ...flags, remote]).catch(() => ""));
+  return urls.length === 1 ? urls[0] : "";
+}
+
+/** CFG-01、CFG-03 按当前分支的 Git 配置查实际地址，不假定远端名为 origin。 */
+export async function inspectRepo(dir: string, label: string, field: string, required = true) {
+  const git = gitQuery(dir);
+  if (!required && !(await git.checkIsRepo().catch(() => false))) {
+    return { branch: "", fetch: "", push: "" };
+  }
+  await requireGitRepo(dir, label, field);
+  const branch = await requireBranch(dir, label);
+  const config = async (key: string) => (await git.getConfig(key)).value;
+  const remotes = await git.getRemotes();
+  const fallback = remotes.length === 1 ? remotes[0].name : "origin";
+  const fetch = (await config(`branch.${branch}.remote`)) ?? fallback;
+  const push = (await config(`branch.${branch}.pushRemote`)) ?? (await config("remote.pushDefault")) ?? fetch;
+  return { branch, fetch: await remoteUrl(git, fetch, []), push: await remoteUrl(git, push, ["--push"]) };
+}
+
+/** CFG-01 只克隆到用户选择的空目录，不改已有仓库的任何配置。 */
+export async function cloneRepo(dir: string, url: string, signal?: AbortSignal): Promise<void> {
+  if ((await readdir(dir)).length) {
+    throw new AppError("bad_request", "克隆需要一个空目录", { field: "vaultPath" });
+  }
+  const result = await runStreaming("git", ["clone", "--", url, "."], {
+    cwd: dir,
+    env: gitStepEnv(),
+    ...(signal ? { signal } : {}),
+  });
+  if (result.exitCode !== 0) {
+    throw new AppError("bad_request", "克隆失败，请核对仓库地址、访问权限和网络");
+  }
+}
+
 /** P-2：合并失败后查冲突的文件（git diff --name-only --diff-filter=U） */
 export async function conflictFiles(repo: string): Promise<string[]> {
   try {
@@ -112,21 +149,6 @@ export async function requireBranch(repo: string, label: string): Promise<string
     throw new AppError("bad_request", `${label}现在不在任何分支上（分离的 HEAD），请先在 git 里切回分支再试`);
   }
   return branch;
-}
-
-/**
- * P-1：上传要先合并远端的，所以分支还得有对应的远端分支（upstream）。先查清楚再动手：不然会先生成一个提交，
- * 到拉取时才失败。发布只推送，用部署仓库自己的推送配置（push.default=current 这类），不要求这个。
- */
-export async function requireUpstream(repo: string, label: string): Promise<void> {
-  const branch = await requireBranch(repo, label);
-  const upstream = (await gitQuery(repo).raw(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"]).catch(() => "")).trim();
-  if (!upstream) {
-    throw new AppError(
-      "bad_request",
-      `${label}的分支 ${branch} 没有对应的远端分支（upstream），请先在命令行里执行一次 git push -u origin ${branch}`,
-    );
-  }
 }
 
 /** 上次的合并还没做完（有 MERGE_HEAD）：这次的提交就是完成这次合并（P-2） */

@@ -8,13 +8,17 @@
   "type": "module",
   "main": "out/main/index.js",
   "scripts": {
-    "dev": "electron-vite dev --watch",
-    "build": "electron-vite build",
-    "e2e": "electron-vite build && playwright test",
+    "dev": "node ../../scripts/build-site.mjs && electron-vite dev --watch",
+    "build": "node ../../scripts/build-site.mjs && electron-vite build",
+    "e2e": "npm run build && playwright test",
     "pack:win": "node scripts/pack.mjs --win",
     "pack:mac": "node scripts/pack.mjs --mac"
   },
   "devDependencies": {
+    "@codemirror/commands": "6.11.1",
+    "@codemirror/lang-json": "6.0.2",
+    "@codemirror/language": "6.13.1",
+    "@codemirror/view": "6.43.15",
     "@modelcontextprotocol/client": "2.4.0",
     "@playwright/test": "1.65.1",
     "@sololog/core": "0.2.0",

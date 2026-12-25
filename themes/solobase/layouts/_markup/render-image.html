@@ -1,0 +1,21 @@
+{{- $url := urls.Parse .Destination -}}
+{{- $source := .Destination -}}
+{{- $oss := and $url.IsAbs $url.Host (findRE "^x-oss-process=image/[a-zA-Z0-9_,./%-]+$" $url.RawQuery) -}}
+{{- if or (and $url.RawQuery (not $oss)) $url.User $url.Fragment -}}
+  {{- errorf "%s：图片含凭据或未审核参数" .Page.RelPermalink -}}
+{{- else if not $url.IsAbs -}}
+  {{- $dir := path.Dir .Page.File.Path -}}
+  {{- $key := path.Join "public" $dir $url.Path -}}
+  {{- if or (not (hasPrefix $key "public/docs/")) (hasPrefix $url.Path "/") -}}
+    {{- errorf "%s：图片不在已核准目录" .Page.RelPermalink -}}
+  {{- else -}}
+    {{- with resources.Get $key -}}
+      {{- $source = .RelPermalink -}}
+    {{- else -}}
+      {{- errorf "%s：缺少公开图片 %s" $.Page.RelPermalink $url.Path -}}
+    {{- end -}}
+  {{- end -}}
+{{- else if not (in (slice "http" "https") $url.Scheme) -}}
+  {{- errorf "%s：图片协议不支持" .Page.RelPermalink -}}
+{{- end -}}
+<img src="{{ $source }}" alt="{{ .PlainText }}" loading="lazy" {{ with .Title }}title="{{ . }}"{{ end }}>

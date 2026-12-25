@@ -1,26 +1,33 @@
 import { z } from "zod";
-import { AI_TOOLS } from "./ai.ts";
+import { aiEffort, aiModelId, AI_TOOLS, allowedCodexEffort } from "./ai.ts";
 import type { VaultStatus } from "./vault.ts";
-
-/** 新建文章的模板（C-2），和旧版的一样。 */
-export const DEFAULT_ARTICLE_TEMPLATE = [
-  "---",
-  'title: "{{title}}"',
-  "weight: 1",
-  "# bookFlatSection: false",
-  "# bookToc: true",
-  "# bookHidden: false",
-  "# bookCollapseSection: false",
-  "# bookComments: false",
-  "# bookSearchExclude: false",
-  "---",
-  "",
-].join("\n");
 
 /** 图床的服务商（C-3）：现在只有阿里云 OSS */
 export const IMAGE_PROVIDERS = ["aliyun-oss"] as const;
 /** 地域的默认值（C-3） */
 export const DEFAULT_OSS_REGION = "oss-cn-hangzhou";
+
+/** CFG-01 只接受无凭据的 HTTPS、SSH 地址。 */
+function gitUrl(address: string) {
+  if (/[\s\\?#%]/.test(address)) return null;
+  const normalized = address.replace(/^([\w.][\w.-]*@[\w.][\w.-]*):/, "ssh://$1/");
+  if (!/^(https|ssh):\/\//.test(normalized)) return null;
+  const url = URL.parse(normalized);
+  if (!url?.hostname || url.hostname.startsWith("-") || url.password) return null;
+  if (url.username && url.protocol !== "ssh:") return null;
+  return url;
+}
+
+/** 两种协议、SSH 简写和 .git 后缀指向同仓。 */
+export function repositoryId(address: string): string | null {
+  const url = gitUrl(address);
+  if (!url || !/^(?:[\w.][\w.-]*)?$/.test(url.username)) return null;
+  const repo = url.pathname.replace(/\/+$/, "").replace(/\.git$/i, "");
+  return repo ? (url.hostname + repo).toLowerCase() : null;
+}
+
+export const remoteAddress = z.string().trim().max(4096).refine((value) => !value || repositoryId(value) !== null,
+  "请填写不含密码或令牌的 HTTPS 或 SSH 仓库地址");
 
 /** 图床（C-3，docs/architecture.md 2.4 节）；AccessKey Secret 不在这里，在 secrets.json（X-5） */
 const imageHostSchema = z.object({
@@ -32,10 +39,14 @@ const imageHostSchema = z.object({
   domain: z.string().catch(""),
 });
 
-/** AI（A-1）：用哪个命令行工具；以前的 model 这类项读到就丢掉 */
-const aiSchema = z.object({
-  tool: z.enum(AI_TOOLS).catch("claude"),
-});
+/** AI-03 读盘不依赖本机探测。保存和使用前还要复核当前客户端的模型清单。 */
+const client = z.object({ tool: z.enum(AI_TOOLS) });
+const modelChoice = client.extend({ model: aiModelId.optional() });
+export const aiSettingsSchema = modelChoice
+  .extend({ effort: aiEffort.optional() })
+  .refine(({tool,model,effort}) => effort === undefined || (model !== undefined && (tool !== "codex" || allowedCodexEffort(effort))),
+    "客户端不支持这个模型或思考强度");
+const storedModel = modelChoice.catch(({input}) => client.catch({tool:"claude"}).parse(input));
 
 /**
  * 设置文件 settings.json 的格式（docs/architecture.md 2.4 节）。
@@ -44,15 +55,16 @@ const aiSchema = z.object({
 export const settingsSchema = z.object({
   version: z.literal(1).catch(1),
   vaultPath: z.string().catch(""),
+  vaultUrl: remoteAddress.catch(""),
+  vaultBranch: z.string().catch(""),
   deployRepoPath: z.string().catch(""),
+  deployRepoUrl: remoteAddress.catch(""),
+  deployBranch: z.string().catch(""),
   hugoProjectPath: z.string().catch(""),
   buildCommand: z.string().catch("hugo"),
-  articleTemplate: z.string().catch(DEFAULT_ARTICLE_TEMPLATE),
   imageHost: imageHostSchema.catch(() => imageHostSchema.parse({})),
-  inboxDir: z.string().catch("收集箱"),
   vaultName: z.string().catch("Soulmate"),
-  ai: aiSchema.catch(() => aiSchema.parse({})),
-  legacyImported: z.boolean().catch(false),
+  ai: aiSettingsSchema.catch(({ input }) => storedModel.parse(input)),
 });
 
 export type Settings = z.output<typeof settingsSchema>;

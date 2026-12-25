@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { type ElectronApplication, expect, type Page, test } from "@playwright/test";
+import type { Settings } from "@sololog/core/contract";
 import { type FakeAiTool, makeFakeAiTool } from "./fakeAi.ts";
 import { launch, makeDataDir, makeFixtureVault, readVaultFile, removeDir, writeVaultFile } from "./launch.ts";
 import { articleTitle, editBody, openSettings, saveStatus, selectBetween, treeItem } from "./ui.ts";
@@ -16,21 +17,21 @@ test.afterAll(() => {
 });
 
 /** 启动应用：tool 是设置里选的工具；fake 为假时不给假工具（三个工具都找不到） */
-async function start(options: { extra?: Record<string, string>; tool?: "claude" | "codex" | "dsh"; fake?: boolean } = {}) {
+async function start(options: { extra?: Record<string, string>; preferences?: Settings["ai"]; fake?: boolean } = {}) {
   const vault = makeFixtureVault();
   for (const [relative, content] of Object.entries(options.extra ?? {})) {
     writeVaultFile(vault, relative, content);
   }
-  const dataDir = makeDataDir(vault, { ai: { tool: options.tool ?? "claude" } });
+  const dataDir = makeDataDir(vault, { ai: options.preferences ?? { tool: "claude" } });
   const ai: FakeAiTool = makeFakeAiTool();
   dirs.push(vault, dataDir, ai.dir);
   const launched = await launch(dataDir, options.fake === false ? {} : ai.env);
   return { ...launched, vault, dataDir, ai };
 }
 
-/** 打开右边栏的「AI 助手」页签 */
+/** 打开右侧的「AI 助手」抽屉 */
 async function openAssistant(window: Page) {
-  await window.locator(".inspector").getByRole("tab", { name: "AI 助手" }).click();
+  if (!await window.locator(".assistant").isVisible()) await window.locator(".toolbar").getByRole("button", { name: "AI 助手" }).click();
   return window.locator(".assistant");
 }
 
@@ -63,13 +64,13 @@ function bubblePlugins(window: Page): Promise<number> {
   });
 }
 
-test("A-1 设置的「AI」页：三个工具的卡片（找到的显示版本），「测试」显示能用；选的工具跟着「保存」走，AI 助手写着用的是哪个", async () => {
+test("A-1 设置的「AI 助手」页：三个工具的卡片（找到的显示版本），「测试」显示能用；选的工具跟着「保存」走，AI 助手写着用的是哪个", async () => {
   const { app, window, dataDir, ai, errors } = await start();
   try {
     const panel = await openAssistant(window);
     await expect(panel.locator(".tool-name")).toHaveText("用 Claude Code 回答");
     const dialog = await openSettings(window);
-    await dialog.getByRole("menuitem", { name: "AI" }).click();
+    await dialog.getByRole("menuitem", { name: "AI 助手" }).click();
     const cards = dialog.locator(".tool-card");
     await expect(cards).toHaveCount(3);
     await expect(cards.nth(0)).toContainText("Claude Code");
@@ -103,7 +104,93 @@ test("A-1 设置的「AI」页：三个工具的卡片（找到的显示版本�
   }
 });
 
-test("A-2 A-3 A-6 A-10 问答：交给 AI 正在看的文章和应用自带的知识库（真的起得来、只读、搜得到）；文章链接点了打开那篇，不另列出处；用量写着工具和 token 数；存为文章（私有，进收集箱，链接跟着改）", async () => {
+test("AI-03 本机新增模型逐项提供档位，保留失效偏好并提示重选", async () => {
+  const preferences = { tool: "codex", model: "codex-local-test", effort: "high" } as const;
+  const { app, window, ai, dataDir, errors } = await start({ preferences });
+  try {
+    const dialog = await openSettings(window);
+    await dialog.getByRole("menuitem", { name: "AI 助手" }).click();
+    await expect(dialog).toContainText("请重新选择");
+    expect(JSON.parse(readFileSync(path.join(dataDir, "settings.json"), "utf8")).ai).toEqual(preferences);
+    const model = dialog.getByRole("combobox", { name: "模型" });
+    const level = dialog.getByRole("combobox", { name: "默认思考强度" });
+    const levels = window.getByRole("listbox", { name: "默认思考强度" });
+    await model.press("Enter");
+    await window.getByRole("option", { name: "gpt-6.3-astra" }).click();
+    await level.press("Enter");
+    await levels.getByRole("option", { name: "最高", exact: true }).click();
+    await model.press("Enter");
+    await window.getByRole("option", { name: preferences.model }).click();
+    await expect(dialog).not.toContainText("请重新选择");
+    await level.press("Enter");
+    await expect(levels.getByRole("option")).toHaveText(["客户端默认", "低", "超高"]);
+    await levels.getByRole("option", { name: "低", exact: true }).click();
+    expect(ai.calls()).toHaveLength(0);
+    await dialog.getByRole("button", { name: "保存" }).click();
+    const panel = await openAssistant(window);
+    await expect(panel.locator(".tool-name")).toContainText(preferences.model);
+    await panel.getByRole("combobox", { name: "本次思考强度" }).press("Enter");
+    const temp = window.getByRole("listbox", { name: "本次思考强度" });
+    await expect(temp.getByRole("option")).toHaveText(["跟随默认", "低", "超高"]);
+    await temp.getByRole("option", { name: "超高" }).click();
+    await ask(window, "核对本次档位");
+    await expect(panel.locator(".turn .meta")).toContainText("codex-local-test · 超高");
+    expect(ai.calls()[0]?.args.join(" ")).toContain("model_reasoning_effort=xhigh");
+    expect(JSON.parse(readFileSync(path.join(dataDir, "settings.json"), "utf8")).ai).toEqual({ ...preferences, effort: "low" });
+    expect(errors).toEqual([]);
+  } finally {
+    await app.close();
+  }
+});
+
+test("AI-03 设置可选模型与默认强度，侧栏只读模型，临时强度随问答传给工具，切换客户端保留历史档位", async () => {
+  const { app, window, ai, dataDir, errors } = await start();
+  try {
+    const panel = await openAssistant(window);
+    const temp = panel.getByRole("combobox", { name: "本次思考强度" });
+    await expect(temp).toBeDisabled();
+    const dialog = await openSettings(window);
+    await dialog.getByRole("menuitem", { name: "AI 助手" }).click();
+    await expect(dialog.getByRole("combobox", { name: "模型" })).toBeEnabled();
+    await dialog.getByRole("combobox", { name: "模型" }).press("Enter");
+    await window.getByRole("listbox", { name: "模型" }).getByRole("option", { name: "claude-opus-5-5" }).click();
+    await dialog.getByRole("combobox", { name: "默认思考强度" }).press("Enter");
+    await window.getByRole("listbox", { name: "默认思考强度" }).getByRole("option", { name: "中", exact: true }).click();
+    await dialog.getByRole("button", { name: "保存" }).click();
+    await openAssistant(window);
+    await expect(panel.locator(".tool-name")).toContainText("claude-opus-5-5");
+    await expect(panel.getByRole("combobox", { name: "模型" })).toHaveCount(0);
+    await temp.press("Enter");
+    await window.getByRole("listbox", { name: "本次思考强度" }).getByRole("option", { name: "高", exact: true }).click();
+    await ask(window, "核对这一轮");
+    await expect(panel.locator(".turn .meta")).toContainText("claude-opus-5-5 · 高");
+    expect(ai.calls().at(-1)?.args.join(" ")).toContain("--model claude-opus-5-5 --effort high");
+    expect(JSON.parse(readFileSync(path.join(dataDir, "settings.json"), "utf8")).ai.effort).toBe("medium");
+    const reopened = await openSettings(window);
+    await reopened.getByRole("menuitem", { name: "AI 助手" }).click();
+    await reopened.getByRole("radio", { name: "DeepSeek Harness" }).check({ force: true });
+    await expect(reopened.getByRole("combobox", { name: "默认思考强度" })).toBeDisabled();
+    const model = reopened.getByRole("combobox", { name: "模型" });
+    await expect(model).toBeEnabled();
+    await model.press("Enter");
+    await window.getByRole("option", { name: "deepseek-v4-pro" }).click();
+    await reopened.getByRole("combobox", { name: "默认思考强度" }).press("Enter");
+    const levels = window.getByRole("listbox", { name: "默认思考强度" });
+    await expect(levels.getByRole("option")).toHaveText(["客户端默认", "关闭", "低", "高", "最高"]);
+    await levels.getByRole("option", { name: "关闭" }).click();
+    await model.press("Enter");
+    await window.getByRole("listbox", { name: "模型" }).getByRole("option", { name: "客户端默认" }).click();
+    await reopened.getByRole("button", { name: "保存" }).click();
+    await openAssistant(window);
+    await expect(temp).toBeDisabled();
+    await expect(panel.locator(".turn .meta")).toContainText("claude-opus-5-5 · 高");
+    expect(errors).toEqual([]);
+  } finally {
+    await app.close();
+  }
+});
+
+test("A-2 A-3 A-6 A-10 问答默认不附页面，应用自带的知识库只读且搜得到。回答链接和用量，存私有文章待办后归档重写链接", async () => {
   const { app, window, vault, dataDir, ai, errors } = await start();
   try {
     ai.script({
@@ -117,30 +204,124 @@ test("A-2 A-3 A-6 A-10 问答：交给 AI 正在看的文章和应用自带的�
     await expect(turn.locator(".markdown")).toHaveText("第一节在 长文章 里，官网见 示例。");
     await expect(turn.locator("sup.cite, .sources, .web-sources")).toHaveCount(0);
     await expect(turn.locator(".usage")).toHaveText("Claude Code· 输入 125· 输出 30 token");
-    // 提示词：正在看的文章写标题和路径，问题在最后
+    // AI-01 未主动引用时只保留原问题，当前路径和正文不带进本轮。
     const call = ai.calls()[0];
-    expect(call?.prompt).toContain("他现在正在看的文章：《另一篇文章》，路径 示例 demo/other.md。");
+    expect(call?.prompt).not.toContain("他现在正在看的文章");
+    expect(call?.prompt).not.toContain("示例 demo/other.md");
+    expect(call?.prompt).not.toContain("这是另一篇。");
     expect(call?.prompt.trimEnd().endsWith("<问题>\n另一篇文章讲了什么？\n</问题>")).toBe(true);
     // 知识库：应用自己的程序以 Node 方式跑 MCP 服务，这个仓库、只读，数据目录和应用的一样；真的起得来，只有读的四个工具（含 K-6 的 read_guide），搜得到
     expect(call?.mcp?.args).toContain("--read-only");
-    expect(call?.mcp?.env).toEqual({ ELECTRON_RUN_AS_NODE: "1", SOLOLOG_DATA_DIR: dataDir });
+    expect(call?.mcp?.env?.SOLOBASE_MCP_TOKEN?.length).toBe(64);
+    expect(call?.mcp?.env).toMatchObject({ ELECTRON_RUN_AS_NODE: "1", SOLOLOG_DATA_DIR: dataDir });
     expect(call?.mcpResult?.error).toBeUndefined();
     expect(call?.mcpResult?.tools?.sort()).toEqual(["list_tree", "read_guide", "read_note", "search_notes"]);
     expect(call?.mcpResult?.text).toContain("示例 demo/other.md");
     // 点文章链接：中间打开那篇
     await turn.locator(".markdown a", { hasText: "长文章" }).click();
     await expect(articleTitle(window)).toHaveText("长文章");
-    // 存为文章
+    // 跳转到引用文章后，重新打开抽屉仍保留当前对话。
+    await expect(panel).toBeHidden();
+    await openAssistant(window);
     await turn.getByRole("button", { name: "存为文章" }).click();
     const saveDialog = window.getByRole("dialog", { name: "把这一条回答存为文章" });
     await saveDialog.getByRole("button", { name: "存为文章" }).click();
-    await expect(window.locator(".message-bar")).toContainText("已存为文章（私有）");
+    await window.getByRole("button",{name:"确认并启用"}).click();
+    await expect(window.locator(".message-bar")).toContainText("已存入收集箱");
+    await window.locator(".message-bar").getByRole("button",{name:"打开"}).click();
+    await expect(window.getByRole("textbox",{name:"标题",exact:true})).toHaveValue("另一篇文章讲了什么？");
+    await window.getByRole("combobox",{name:"归档目录"}).click();
+    await window.getByRole("option",{name:"第二个目录"}).click();
+    await window.getByRole("button",{name:"完成并归档"}).click();
+    await expect(articleTitle(window)).toHaveText("另一篇文章讲了什么？");
     // 全角的问号在文件名里可以用，原样留着
-    const saved = readVaultFile(vault, "docs/收集箱/另一篇文章讲了什么？.md");
+    const saved = readVaultFile(vault, "docs/second/另一篇文章讲了什么？.md");
     expect(saved).toContain("draft: true");
     expect(saved).toContain("## 另一篇文章讲了什么？");
     expect(saved).toContain("[长文章](../示例%20demo/long.md#第%201%20节)");
     expect(saved).toContain("[示例](https://example.com/a)");
+    expect(errors).toEqual([]);
+  } finally {
+    await app.close();
+  }
+});
+
+test("AI-02 删除只转入所选文章的确认窗口，取消后保留原文",async()=>{
+  const { app,window,ai,vault,errors } = await start();
+  try {
+    const file = "docs/示例 demo/other.md";
+    const original = readVaultFile(vault,file);
+    await treeItem(window,"另一篇文章").click();
+    await expect(articleTitle(window)).toHaveText("另一篇文章");
+    const panel = await openAssistant(window);
+    await panel.getByRole("button",{name:"修改资料"}).click();
+    await panel.getByRole("combobox",{name:"修改目标"}).click();
+    await window.getByRole("option",{name:/另一篇文章/}).click();
+    ai.script({text:'{"review":"delete"}'});
+    await ask(window,"删除这篇文章");
+    const review = panel.getByRole("button",{name:"核对删除影响"});
+    await expect(review).toBeVisible();
+    expect(readVaultFile(vault,file)).toBe(original);
+    await review.click();
+    await expect(window.getByText(/确认删除文章「另一篇文章」/)).toBeVisible();
+    await window.getByRole("button",{name:"取消",exact:true}).click();
+    expect(readVaultFile(vault,file)).toBe(original);
+    expect(errors).toEqual([]);
+  } finally {await app.close();}
+});
+
+test("AI-01 AI-02 clients 多份引用、主动点名、独立指定目标与撤销，从回答提炼私有 Skill", async () => {
+  const { app,window,ai,vault,errors } = await start();
+  try {
+    const file = "docs/示例 demo/other.md";
+    const original = readVaultFile(vault,file);
+    await treeItem(window,"另一篇文章").click();
+    await expect(articleTitle(window)).toHaveText("另一篇文章");
+    const panel = await openAssistant(window);
+    const button = (name:string) => panel.getByRole("button",{ name,exact:true });
+    const send = async (text:string) => {
+      await panel.getByLabel("问题",{ exact:true }).fill(text);
+      await panel.getByLabel("问题",{ exact:true }).press("Enter");
+    };
+    const current = panel.getByRole("checkbox",{ name:"引用当前内容" });
+    await expect(current).not.toBeChecked();
+    await panel.getByText("引用当前内容",{exact:true}).click();
+    await expect(current).toBeChecked();
+    await button("添加资料").click();
+    await panel.getByRole("combobox",{ name:"添加引用" }).click();
+    await window.getByRole("option",{ name:/私有笔记/ }).click();
+    ai.script({ text:"1. 核对摘要\n2. 提交结果" });
+    await send("整理步骤");
+    await expect(panel.locator(".turn .markdown")).toContainText("核对摘要");
+    expect(ai.calls()[0]?.prompt).toContain("这是另一篇。");
+    expect(ai.calls()[0]?.prompt).toContain("只给自己看。");
+    expect(readVaultFile(vault,file)).toBe(original);
+    await panel.getByText("引用当前内容",{exact:true}).click();
+    await expect(current).not.toBeChecked();
+    await button("移除 私有笔记").click();
+    await button("修改资料").click();
+    await panel.getByRole("combobox",{ name:"修改目标" }).click();
+    await window.getByRole("option",{ name:/另一篇文章/ }).click();
+    await expect(panel).toContainText("修改 · 另一篇文章");
+    ai.script({ text:'{"append":"新的文字"}' });
+    await send("在末尾追加新的文字");
+    await expect(panel).toContainText("已保存修改");
+    await expect.poll(() => readVaultFile(vault,file)).toContain("新的文字");
+    await expect(window.locator(".reader .ProseMirror").first()).toContainText("新的文字");
+    await button("撤销修改").click();
+    await expect(panel).toContainText("已撤销修改");
+    expect(readVaultFile(vault,file)).toBe(original);
+    ai.script({ text:"阅读完成" });
+    await send("读《私有笔记》");
+    await expect(panel.locator(".turn").last()).toContainText("阅读完成");
+    expect(ai.calls().at(-1)?.prompt).toContain("只给自己看。");
+    await panel.locator(".turn").first().getByRole("button",{name:"提炼 Skill"}).click();
+    const dialog = window.getByRole("dialog",{ name:"从回答提炼 Skill" });
+    await expect(dialog).toContainText("核对摘要");
+    await dialog.getByRole("button",{name:"存入收集箱"}).click();
+    await window.getByRole("button",{ name:"确认并启用" }).click();
+    await expect(window.getByRole("textbox",{name:"步骤 1"})).toHaveValue("核对摘要");
+    await expect(window.locator("main")).toContainText("私有");
     expect(errors).toEqual([]);
   } finally {
     await app.close();
@@ -224,7 +405,7 @@ test("A-2 一个字还没生成就停止：这一轮不记，不当出错；出�
 });
 
 test("A-2 Codex 不逐字给：整段到了一起显示，之前一直有转圈（开始搜索时还没有搜索词，只写「正在搜索…」）；用量里没有模型名", async () => {
-  const { app, window, ai, errors } = await start({ tool: "codex" });
+  const { app, window, ai, errors } = await start({ preferences: { tool: "codex" } });
   try {
     ai.script({ text: "整段的回答。", delayMs: 1500, search: "IPFS", searchMs: 1500 });
     const panel = await ask(window, "说一句");
@@ -539,7 +720,7 @@ test("A-12 复制问题和回答：问题的复制按钮鼠标移上去才出现
     const panel = await ask(window, "怎么选锁");
     const turn = panel.locator(".turn").last();
     // 答完才有页脚：「复制」挨着「存为文章」
-    await expect(turn.locator(".meta").getByRole("button")).toHaveText(["复制", "存为文章"]);
+    await expect(turn.locator(".meta").getByRole("button")).toHaveText(["复制", "存为文章", "提炼 Skill"]);
     const calls = ai.calls().length;
 
     // 问题：平时看不见复制按钮，鼠标移到问题上才出现，在气泡左边；问题能选中
@@ -635,7 +816,7 @@ test("U-6 Ctrl+Shift+A（macOS ⌘⇧A）打开 AI 助手", async () => {
     const selected = window.locator(".inspector").getByRole("tab", { selected: true });
     await expect(selected).toHaveText("大纲");
     await window.keyboard.press(process.platform === "darwin" ? "Meta+Shift+KeyA" : "Control+Shift+KeyA");
-    await expect(selected).toHaveText("AI 助手");
+    await expect(selected).toHaveText("大纲");
     await expect(window.locator(".assistant")).toBeVisible();
     expect(errors).toEqual([]);
   } finally {

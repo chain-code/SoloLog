@@ -3,7 +3,6 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { AppError } from "../contract/errors.ts";
 import { articleFileName } from "../contract/names.ts";
-import type { Settings } from "../contract/settings.ts";
 import type { Doc, DocKind, DocPropsPatch } from "../contract/vault.ts";
 import type { Platform } from "../platform.ts";
 import { isErrno, writeFileAtomic } from "../util/fsx.ts";
@@ -26,12 +25,13 @@ import { renderTemplate } from "./template.ts";
 import type { VaultWatcher } from "./watcher.ts";
 
 /** 首页（R-6）的标题 */
-export const HOME_TITLE = "首页";
+const HOME_TITLE = "首页";
 
-/** 写内容仓库要用的东西：仓库位置、设置（模板、图片策略）、监听（记下自己的写入）、平台能力（回收站） */
+/** 写内容仓库要用的东西：仓库位置、监听（记下自己的写入）、平台能力（回收站） */
 export interface VaultContext {
+  /** MCP-01 外部连接在原子写入前复验本机许可。 */
+  beforeWrite?: () => Promise<void>;
   vaultRoot: string;
-  settings: Settings;
   watcher: VaultWatcher | null;
   platform: Platform;
 }
@@ -53,7 +53,7 @@ export function docsRoot(vaultRoot: string): string {
  */
 const fileLocks = new KeyedLock();
 
-export function withFileLock<T>(file: string, task: () => Promise<T>): Promise<T> {
+function withFileLock<T>(file: string, task: () => Promise<T>): Promise<T> {
   return fileLocks.run(pathKey(file), task);
 }
 
@@ -97,14 +97,11 @@ interface DocLocation {
 }
 
 function kindOf(relative: string): DocKind {
-  if (!relative) {
-    return "home";
-  }
   return isSectionFileName(path.posix.basename(relative)) ? "section" : "article";
 }
 
 /**
- * 已经存在的文件（M5 核查）：种类按真实的文件名判断——给的路径写成 _INDEX.md、短文件名、链接，
+ * 已经存在的文件：种类按真实的文件名判断——给的路径写成 _INDEX.md、短文件名、链接，
  * 打开的仍是目录页，不能当文章改。给的路径和真实位置只差大小写时，换成真实的写法（交出去的路径和目录树、索引里的一致）；
  * 经链接指到别处的保留原来的路径。
  */
@@ -119,26 +116,20 @@ async function locateExisting(vaultRoot: string, relative: string): Promise<DocL
 }
 
 /** 首页：仓库根目录的 _index.md；它是链接时，真实位置也得在仓库里 */
-async function locateHome(vaultRoot: string, mustExist: boolean): Promise<DocLocation> {
+async function locateHome(vaultRoot: string): Promise<DocLocation> {
   const file = path.join(vaultRoot, "_index.md");
   const real = await fs.realpath(file).catch(() => null);
   if (real === null) {
-    if (mustExist) {
-      throw new AppError("not_found", "找不到首页文件 _index.md");
-    }
-    return { file, relative: "", kind: "home" };
+    throw new AppError("not_found", "找不到首页文件 _index.md");
   }
   if (!isInsideRoot(await fs.realpath(vaultRoot), real)) {
-    throw new AppError("bad_request", "首页文件是指向仓库外面的链接，不能读写");
+    throw new AppError("bad_request", "首页文件是指向仓库外面的链接，不能读取");
   }
   return { file: real, relative: "", kind: "home" };
 }
 
-/** 文章路径 → 文件；空串是首页（仓库根目录的 _index.md）。mustExist 为假时允许文件还不存在（K-3 保存会重新创建） */
+/** K-3 保存时允许重新创建 docs/ 下已删除的文章。 */
 async function locateDoc(vaultRoot: string, docPath: string, mustExist = true): Promise<DocLocation> {
-  if (docPath.trim() === "") {
-    return locateHome(vaultRoot, mustExist);
-  }
   const relative = normalizeRelPath(docPath);
   if (!isMarkdownPath(relative)) {
     throw new AppError("bad_request", `只能打开 Markdown 文件：${relative}`);
@@ -194,10 +185,10 @@ async function assertWritable(file: string, root: string): Promise<void> {
 
 /**
  * 写仓库里的文件：先确认位置，原子写，并告诉监听这是自己写的（docs/architecture.md 3.3、3.5 节）。
- * root 是允许写的范围：默认 docs/，首页是仓库根目录。返回新版本号。
  */
-export async function writeVaultFile(context: VaultContext, file: string, content: string, root = docsRoot(context.vaultRoot)): Promise<string> {
-  await assertWritable(file, root);
+export async function writeVaultFile(context: VaultContext, file: string, content: string): Promise<string> {
+  await assertWritable(file, docsRoot(context.vaultRoot));
+  await context.beforeWrite?.();
   const bytes = Buffer.from(content, "utf8");
   context.watcher?.noteWrite(file, bytes);
   try {
@@ -221,7 +212,7 @@ function requireUtf8(bytes: Buffer): void {
  * 正文统一用 \n 换行交给界面；保存时再换回文件原来的换行符（E-3）。
  */
 export async function readDoc(vaultRoot: string, docPath: string): Promise<Doc> {
-  const location = await locateDoc(vaultRoot, docPath);
+  const location = docPath === "" ? await locateHome(vaultRoot) : await locateDoc(vaultRoot, docPath);
   const bytes = await fs.readFile(location.file);
   const split = splitFile(bytes.toString("utf8"));
   rememberHead(location.file, split);
@@ -259,7 +250,7 @@ function conflict(current: Buffer): AppError {
 
 /**
  * 保存正文（E-3、E-12，docs/architecture.md 3.3 节）：版本号对不上就报 conflict（附现在的版本号）；
- * 用文件现在的 front matter 拼上新正文，换行符沿用原文件的；没有 front matter 时按模板补上（首页不补，首页没有属性）。
+ * 用文件现在的 front matter 拼上新正文，换行符沿用原文件的；没有 front matter 时补上固定文章头。
  * 文件已经不在了（K-3）就重新创建它，front matter 用最近一次读到的。返回新版本号，以及是不是重新创建的。
  */
 export async function saveDoc(
@@ -285,13 +276,12 @@ export async function saveDoc(
       const head = lastHeads.get(pathKey(location.file));
       file = head ? { ...head, body: "" } : splitFile("");
     }
-    if (file.inner === null && location.kind !== "home") {
+    if (file.inner === null) {
       const title = titleFor(location.kind, location.relative, {});
-      file = withNewFrontMatter(file, renderTemplate(context.settings.articleTemplate, title));
+      file = withNewFrontMatter(file, renderTemplate(title));
     }
     const next = { ...file, body: withEol(body, file.eol) };
-    const root = location.kind === "home" ? context.vaultRoot : docsRoot(context.vaultRoot);
-    const saved = await writeVaultFile(context, location.file, joinFile(next), root);
+    const saved = await writeVaultFile(context, location.file, joinFile(next));
     rememberHead(location.file, next);
     return { version: saved, recreated: current === null };
   });
@@ -334,7 +324,7 @@ export async function editFields(
     }
     let split = splitFile(current ? current.toString("utf8") : "");
     if (split.inner === null) {
-      split = withNewFrontMatter(split, renderTemplate(context.settings.articleTemplate, options.title));
+      split = withNewFrontMatter(split, renderTemplate(options.title));
     }
     const next = { ...split, inner: editFrontMatterInner(split.inner ?? "", fields, split.eol) };
     const saved = await writeVaultFile(context, file, joinFile(next));
@@ -346,7 +336,7 @@ export async function editFields(
 /**
  * 一次改正文和属性（外部工具的 update_note，M-3）：读一次、核对一次版本号，在内存里把新 front matter 和新正文都算好，
  * 一次原子写。改属性做不了（比如 front matter 写成一行的 {…}）时在写之前就报错，正文也不动——
- * 不会出现「正文写进去了、属性没写上，却只回一个失败」。首页没有属性。返回新版本号。
+ * 不会出现「正文写进去了、属性没写上，却只回一个失败」。返回新版本号。
  */
 export async function updateDoc(
   context: VaultContext,
@@ -355,9 +345,6 @@ export async function updateDoc(
   version: string,
 ): Promise<{ version: string }> {
   const location = await locateDoc(context.vaultRoot, docPath);
-  if (location.kind === "home" && change.patch) {
-    throw new AppError("bad_request", "首页没有属性");
-  }
   return withFileLock(location.file, async () => {
     const current = await readIfExists(location.file);
     if (!current) {
@@ -368,8 +355,8 @@ export async function updateDoc(
     }
     requireUtf8(current);
     let next = splitFile(current.toString("utf8"));
-    if (next.inner === null && location.kind !== "home") {
-      next = withNewFrontMatter(next, renderTemplate(context.settings.articleTemplate, titleFor(location.kind, location.relative, {})));
+    if (next.inner === null) {
+      next = withNewFrontMatter(next, renderTemplate(titleFor(location.kind, location.relative, {})));
     }
     if (change.patch) {
       next = { ...next, inner: editFrontMatterInner(next.inner ?? "", propsToFields(change.patch), next.eol) };
@@ -377,14 +364,13 @@ export async function updateDoc(
     if (change.body !== undefined) {
       next = { ...next, body: withEol(change.body, next.eol) };
     }
-    const root = location.kind === "home" ? context.vaultRoot : docsRoot(context.vaultRoot);
-    const saved = await writeVaultFile(context, location.file, joinFile(next), root);
+    const saved = await writeVaultFile(context, location.file, joinFile(next));
     rememberHead(location.file, next);
     return { version: saved };
   });
 }
 
-/** 改文章属性（E-7、E-8）；首页没有属性面板（E-12） */
+/** 改文章属性（E-7、E-8） */
 export async function setDocProps(
   context: VaultContext,
   docPath: string,
@@ -392,9 +378,6 @@ export async function setDocProps(
   version: string,
 ): Promise<{ version: string }> {
   const location = await locateDoc(context.vaultRoot, docPath);
-  if (location.kind === "home") {
-    throw new AppError("bad_request", "首页没有属性");
-  }
   const title = titleFor(location.kind, location.relative, {});
   return { version: await editFields(context, location.file, propsToFields(patch), { version, title }) };
 }
@@ -433,7 +416,7 @@ export async function exists(file: string): Promise<boolean> {
  * 文章的文件名（L-7、L-8）：按通用规则 5 整理。_index 是目录页的名字；index 会让 Hugo 把整个目录当成一篇文章（leaf bundle），
  * 同目录的别的文章不再是页面。这两个文章都不能用。
  */
-function articleName(name: string): string {
+export function articleName(name: string): string {
   const fileName = articleFileName(name);
   if (!fileName) {
     throw new AppError("bad_request", "文件名无效：整理后是空的（名字里只有空白、点或者 \\ / : * ? \" < > | 这类字符）");
@@ -478,29 +461,8 @@ export async function createDoc(
     if (await exists(file)) {
       throw new AppError("conflict", "同一目录下已有同名的文章", { path: docPath });
     }
-    // 模板里填标题（renderTemplate 按 {{title}} 在不在引号里决定怎么写，标题里有「: 」「[」也不会写坏 YAML，M5 复核）；
-    // 给了标题的再按字段写一次，模板里没有 {{title}} 时也有标题
-    let split = splitFile(`${renderTemplate(context.settings.articleTemplate, content.title ?? stripMarkdownExtension(fileName))}\n`);
-    const fields: Record<string, FieldValue> = {};
-    if (content.title !== undefined) fields.title = content.title;
-    if (content.private !== undefined) fields.draft = content.private ? true : undefined;
-    if (Object.keys(fields).length > 0) {
-      if (split.inner === null) {
-        // 模板里没有 front matter：补一段空的再写字段，不然字段会落在 --- 外面
-        split = { ...split, open: `---${split.eol}`, inner: "", close: `---${split.eol}` };
-      }
-      try {
-        split = { ...split, inner: editFrontMatterInner(split.inner ?? "", fields, split.eol) };
-      } catch (error) {
-        // 新文章还没写进去：问题出在设置里的文章模板（M5 复核：原来的提示让人去修一个并不存在的文件）
-        if (error instanceof AppError && error.details?.frontMatter) {
-          throw new AppError("bad_request", `设置里的文章模板的 front matter 有问题（${error.message}），在设置的「写作」页检查文章模板`, {
-            setting: "articleTemplate",
-          });
-        }
-        throw error;
-      }
-    }
+    const header = renderTemplate(content.title ?? stripMarkdownExtension(fileName), content.private);
+    let split = splitFile(`${header}\n`);
     if (content.body !== undefined) {
       split = { ...split, body: withEol(content.body, split.eol) };
     }
@@ -511,7 +473,7 @@ export async function createDoc(
 }
 
 /** 挪一个文件：记下新旧位置（监听当成自己的改动）；失败时收回记号 */
-async function moveFile(context: VaultContext, from: string, to: string): Promise<void> {
+export async function moveFile(context: VaultContext, from: string, to: string): Promise<void> {
   const bytes = await fs.readFile(from);
   context.watcher?.noteRemoval(from);
   context.watcher?.noteWrite(to, bytes);
@@ -551,7 +513,7 @@ export async function sameFile(left: string, right: string): Promise<boolean> {
 export async function renameDoc(context: VaultContext, docPath: string, name: string): Promise<{ path: string }> {
   const location = await locateDoc(context.vaultRoot, docPath);
   if (location.kind !== "article") {
-    throw new AppError("bad_request", "首页、目录页不能重命名");
+    throw new AppError("bad_request", "目录页不能重命名");
   }
   const fileName = articleName(name);
   const target = path.join(path.dirname(location.file), fileName);
@@ -633,7 +595,7 @@ export async function moveDoc(context: VaultContext, docPath: string, sectionPat
 export async function trashDoc(context: VaultContext, docPath: string): Promise<void> {
   const location = await locateDoc(context.vaultRoot, docPath);
   if (location.kind !== "article") {
-    throw new AppError("bad_request", "首页、目录页不能单独删除");
+    throw new AppError("bad_request", "目录页不能单独删除");
   }
   const trash = context.platform.trash;
   if (!trash) {

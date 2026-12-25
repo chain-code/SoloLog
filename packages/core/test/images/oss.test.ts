@@ -1,13 +1,11 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { describe, expect, it } from "vitest";
+import { imageFileName, imageUrl, objectPrefix } from "../../src/contract/images.ts";
 import {
   createOssClient,
   imageExtension,
-  imageFileName,
-  imageUrl,
   MAX_NAME_ATTEMPTS,
-  objectPrefix,
   type OssClient,
   ossError,
   putImage,
@@ -49,7 +47,7 @@ function fakeClient(options: { exists?: string[]; failPut?: unknown; failDelete?
 
 describe("图床的文件名和网址（E-10、C-3，docs/architecture.md 3.7 节）", () => {
   it("E-10 文件名是上传时的本地时间加扩展名，同一秒的第 n 张加 -n", () => {
-    expect(imageFileName(NOW, "png")).toBe("20261126142501.png");
+    expect(imageFileName(NOW, "png", 1)).toBe("20261126142501.png");
     expect(imageFileName(NOW, "png", 2)).toBe("20261126142501-2.png");
     expect(imageFileName(new Date(2026, 0, 2, 3, 4, 5), "webp", 3)).toBe("20260102030405-3.webp");
   });

@@ -2,8 +2,6 @@ import os from "node:os";
 import path from "node:path";
 
 export const APP_DIR_NAME = "SoloLog";
-/** 旧版（Tauri）的应用 ID，它的设置在应用数据目录下的这个文件夹里（C-6） */
-const LEGACY_APP_ID = "com.chaincode.sololog";
 
 export interface PlatformContext {
   platform?: NodeJS.Platform;
@@ -42,10 +40,4 @@ export function resolveDataDir(options: PlatformContext & { dev?: boolean } = {}
   }
   const platform = options.platform ?? process.platform;
   return pathFor(platform).join(appDataRoot(options), options.dev ? `${APP_DIR_NAME}-dev` : APP_DIR_NAME);
-}
-
-/** 旧版设置文件的位置（C-6） */
-export function legacySettingsFile(options: PlatformContext = {}): string {
-  const platform = options.platform ?? process.platform;
-  return pathFor(platform).join(appDataRoot(options), LEGACY_APP_ID, ".sololog-paths.json");
 }

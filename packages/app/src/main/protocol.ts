@@ -59,9 +59,12 @@ export function handleAppProtocol(options: { core: Core; rendererRoot: string; l
       return textResponse(400, "地址不合规");
     }
 
-    if (pathname.startsWith("/vault/")) {
+    if (pathname.startsWith("/vault/") || pathname.startsWith("/draft/")) {
       try {
-        const asset = await core.vault.resolveAsset(pathname.slice("/vault/".length));
+        const [, area, binding, id, ...name] = pathname.split("/");
+        const asset = area === "draft"
+          ? await core.workspace.image(binding, id, name.join("/"))
+          : await core.vault.resolveAsset(pathname.slice("/vault/".length));
         const response = await fetchFile(asset.file);
         return new Response(response.body, { status: response.status, headers: { ...VAULT_HEADERS, "content-type": asset.contentType } });
       } catch (error) {
@@ -91,7 +94,7 @@ export function handleAppProtocol(options: { core: Core; rendererRoot: string; l
  */
 export function redirectDevVaultRequests(devUrl: string): void {
   const origin = new URL(devUrl).origin;
-  session.defaultSession.webRequest.onBeforeRequest({ urls: [`${origin}/vault/*`] }, (details, callback) => {
+  session.defaultSession.webRequest.onBeforeRequest({ urls: [`${origin}/vault/*`, `${origin}/draft/*`] }, (details, callback) => {
     const { pathname, search } = new URL(details.url);
     callback({ redirectURL: `${APP_ORIGIN}${pathname}${search}` });
   });

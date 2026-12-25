@@ -1,0 +1,9 @@
+{{- $articles := slice -}}
+{{- range partial "solobase/pages.html" . -}}
+  {{- if .IsSection -}}
+    {{- $articles = $articles | append (partial "solobase/articles.html" .) -}}
+  {{- else -}}
+    {{- $articles = $articles | append . -}}
+  {{- end -}}
+{{- end -}}
+{{- return $articles -}}

@@ -1,0 +1,4 @@
+{{ $data := partialCached "solobase/search" . }}
+<script defer src="{{ (resources.Get "js/reading.js" | fingerprint).RelPermalink }}" data-index="{{ $data.RelPermalink }}"></script>
+<script defer src="{{ (resources.Get "js/search-dialog.js" | resources.ExecuteAsTemplate "js/dialog.js" . | fingerprint).RelPermalink }}"></script>
+<script defer src="{{ (resources.Get "js/core/code-copy.js" | fingerprint).RelPermalink }}"></script>

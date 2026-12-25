@@ -5,7 +5,7 @@ import { parseArgs } from "node:util";
 export interface McpArgs {
   /** --vault <路径>：用这个内容仓库（只在内存里，不写进设置）；不给就用应用设置里的。相对路径按当前目录算成绝对路径 */
   vault?: string;
-  /** --read-only：只提供读的三个工具 */
+  /** --read-only：只提供 noteReaders 中的工具 */
   readOnly: boolean;
   /** --dev：用开发版的数据目录（npm run mcp 带上） */
   dev: boolean;
@@ -15,7 +15,7 @@ export const USAGE = "用法：sololog-mcp [--vault <内容仓库的路径>] [--
 
 /**
  * 解析参数；不认识的参数报错（交给 node:util 的 parseArgs）。
- * --vault 给了但值是空的（比如配置里用了一个没设的变量）也报错，不悄悄换成设置里的仓库（M5 核查）。
+ * --vault 给了但值是空的（比如配置里用了一个没设的变量）也报错，不悄悄换成设置里的仓库。
  */
 export function parseMcpArgs(argv: readonly string[], cwd = process.cwd()): McpArgs {
   const { values } = parseArgs({

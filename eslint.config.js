@@ -48,6 +48,7 @@ export default [
       ".github/scripts/**",
       ".harness/release/scripts/**",
       ".harness/ai-assistant/scripts/**",
+      ".agents/skills/ai-dev-setup/assets/*.mjs",
       "**/*.config.*",
     ],
     languageOptions: { globals: globals.node },

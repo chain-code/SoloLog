@@ -1,12 +1,12 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { AiService } from "../../src/ai/service.ts";
 import type { McpServer } from "../../src/ai/tools.ts";
-import type { AiStreamEvent, AiStreamResult, AiTool } from "../../src/contract/ai.ts";
+import { AI_TOOLS, type AiStreamEvent, type AiStreamResult, type AiTool } from "../../src/contract/ai.ts";
 import { defaultSettings, type Settings } from "../../src/contract/settings.ts";
 import { silentLogger } from "../../src/logger.ts";
-import { createDoc, readDoc, type VaultContext } from "../../src/vault/docs.ts";
+import { readDoc } from "../../src/vault/docs.ts";
 import { GUIDE_FILE, readGuide } from "../../src/vault/guide.ts";
 import { buildTree } from "../../src/vault/tree.ts";
 import { cleanupTempDirs, fakeAiTool, makeVault, tempDir, writeFiles } from "../helpers.ts";
@@ -47,6 +47,7 @@ interface Call {
   mcp: McpServer | null;
   args: string[];
   prompt: string;
+  patch?: string;
 }
 
 type Reply = Record<string, unknown>;
@@ -61,7 +62,6 @@ async function setup(options: { tool?: AiTool; toolPath?: string } = {}) {
   process.env.FAKE_AI_LOG = logFile;
   const settings: Settings = { ...defaultSettings(), vaultPath: vault, ai: { tool: options.tool ?? "claude" } };
   const events: AiStreamEvent[] = [];
-  const context: VaultContext = { vaultRoot: vault, settings, watcher: null, platform: {} };
   const service = new AiService({
     dataDir,
     logger: silentLogger,
@@ -70,7 +70,6 @@ async function setup(options: { tool?: AiTool; toolPath?: string } = {}) {
     readDoc: (root, docPath) => readDoc(root, docPath),
     guide: readGuide,
     tree: (root) => buildTree(path.join(root, "docs"), { logger: silentLogger }),
-    createNote: (root, section, name, content) => createDoc({ ...context, vaultRoot: root }, section ?? "收集箱", name, content),
     emit: (event) => events.push(event),
     mcpServer: MCP_SERVER,
     toolPath: options.toolPath ?? (await fakeAiTool()),
@@ -113,6 +112,92 @@ const deltas = (events: AiStreamEvent[], streamId: string) =>
     .map((event) => (event.type === "delta" ? event.text : ""))
     .join("");
 
+describe("AI-03 模型与思考强度", () => {
+  it("AI-03 日常读取复用清单，测试时重新探测并显示本次客户端版本", async () => {
+    const {service} = await setup();
+    const first = await service.status();
+    try {
+      vi.stubEnv("FAKE_AI_VERSION","8.0.1");
+      expect(await service.status()).toEqual(first);
+      const result = await service.test("dsh", {model:"deepseek-v4-pro",effort:"max"});
+      expect(result.message).toContain("DeepSeek Harness 8.0.1");
+      expect((await service.status()).tools[2]?.version).toBe("8.0.1");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("AI-03 使用新型号自身的档位，拒绝越级和排除项，DeepSeek 临时关闭思考", async () => {
+    const { service, settings, calls, finished } = await setup();
+    settings.ai = {tool:"codex",model:"codex-local-test",effort:"xhigh"};
+    const turn = askResult(await finished((await service.ask({question:"新型号",mode:"ask"})).streamId)).turn;
+    expect(turn).toMatchObject(settings.ai);
+    for (const effort of ["medium","max","ultra","persistent","unknown"]) {
+      await expect(service.ask({question:"档位不匹配",mode:"ask",effort})).rejects.toMatchObject({code:"bad_request"});
+    }
+    settings.ai = {tool:"dsh",model:"deepseek-v4-pro",effort:"max"};
+    const answer = await service.ask({question:"临时关闭",mode:"ask",effort:"off"});
+    expect(askResult(await finished(answer.streamId)).turn.effort).toBe("off");
+    const log = await calls();
+    expect(log).toHaveLength(2);
+    expect(log[0]?.args.join(" ")).toContain("model_reasoning_effort=xhigh");
+    expect(log[1]?.patch).toContain('model: "deepseek-v4-pro"');
+    expect(log[1]?.patch).toContain('reasoningEffort: "off"');
+  });
+
+  it("客户端默认和未指定强度的模型都不传强度，测试也拒绝不支持的组合", async () => {
+    const { service, settings, calls, finished } = await setup();
+    expect(await service.test("dsh", { model: "deepseek-flash", effort: "medium" })).toMatchObject({ ok: false });
+    settings.ai = { tool: "codex" };
+    await expect(service.ask({ question: "问", mode: "ask", effort: "low" })).rejects.toMatchObject({ code: "bad_request" });
+    const first = askResult(await finished((await service.ask({ question: "一", mode: "ask" })).streamId));
+    expect(first.turn).not.toHaveProperty("effort");
+    settings.ai = { tool: "dsh", model: "deepseek-flash" };
+    const second = askResult(await finished((await service.ask({ question: "二", mode: "ask" })).streamId));
+    expect(second.turn).toMatchObject(settings.ai);
+    expect(second.turn).not.toHaveProperty("effort");
+    const commands = await calls();
+    expect(commands).toHaveLength(2);
+    for (const call of commands) expect(call.args.join(" ")).not.toMatch(/effort|--model/);
+  });
+
+  it("提问时固定设置，临时档位只影响这一轮，换设置后仍能读到这两轮的原档位", async () => {
+    const { service, settings, calls, finished } = await setup();
+    const ai = { tool: "codex", model: "gpt-6.3-astra", effort: "medium" } as const;
+    settings.ai = ai;
+    const first = askResult(await finished((await service.ask({ question: "一", mode: "ask", effort: "high" })).streamId));
+    expect(first.turn).toMatchObject({ ...ai, effort: "high" });
+    const second = service.ask({ question: "二", mode: "ask", conversationId: first.conversationId });
+    settings.ai = { tool: "dsh" };
+    expect(askResult(await finished((await second).streamId)).turn).toMatchObject(ai);
+    expect((await service.conversation(first.conversationId)).turns).toMatchObject([{ ...ai, effort: "high" }, ai]);
+    const [one, two] = await calls();
+    expect(one?.args.join(" ")).toContain("--model gpt-6.3-astra");
+    expect(one?.args.join(" ")).toContain("-c model_reasoning_effort=high");
+    expect(two?.args.join(" ")).toContain("-c model_reasoning_effort=medium");
+  });
+
+  it("测试用所选配置，问答、划词翻译和整理用已保存配置。未核实的档位不启动工具", async () => {
+    const { service, settings, calls, finished, reply } = await setup();
+    settings.ai = { tool: "claude", model: "claude-opus-5-5", effort: "low" };
+    expect((await service.test("codex", { model: "gpt-6.3-astra", effort: "medium" })).message).toContain("gpt-6.3-astra");
+    await finished((await service.ask({ question: "一", mode: "ask" })).streamId);
+    await finished((await service.translate("你好")).streamId);
+    await reply({ text: '{"title":"并发","section":"go"}' });
+    await service.organize("go/goroutine.md");
+    settings.ai = { tool: "dsh", model: "deepseek-flash" };
+    await expect(service.ask({ question: "二", mode: "ask", effort: "medium" })).rejects.toMatchObject({ code: "bad_request" });
+    const [test, ...others] = await calls();
+    expect(test?.args.join(" ")).toContain("-c model_reasoning_effort=medium");
+    expect(test?.web).toBe(false);
+    expect(others).toHaveLength(3);
+    for (const call of others) {
+      expect(call.web).toBe(true);
+      expect(call.args.join(" ")).toContain("--model claude-opus-5-5 --effort low");
+    }
+  });
+});
+
 describe("问答（A-2、A-3，docs/architecture.md 7.2 节）", () => {
   it("A-2 提示词写上正在看的文章（标题、路径），问题在最后，不预先放知识库的内容；交给工具只读的知识库；流式推文字；这一轮是一整段回答，带用量、工具；对话存下来", async () => {
     const { service, events, finished, reply, calls, notes, dataDir } = await setup();
@@ -140,14 +225,12 @@ describe("问答（A-2、A-3，docs/architecture.md 7.2 节）", () => {
     expect(JSON.parse(await fs.readFile(path.join(dataDir, "vaults", file), "utf8"))).toMatchObject({ version: 2, id: conversationId, turns: [{ id: turn.id }] });
   });
 
-  it("A-2 没打开文章时不写正在看的文章；首页写明 read_note 的路径给空串", async () => {
+  it("A-2 没打开文章时不写正在看的文章", async () => {
     const { service, finished, reply, calls } = await setup();
     await reply({ text: "好" });
     await finished((await service.ask({ question: "随便聊聊", mode: "ask" })).streamId);
-    await finished((await service.ask({ question: "首页写了什么", mode: "ask", doc: { path: "", title: "我的博客" } })).streamId);
-    const [none, home] = await calls();
+    const [none] = await calls();
     expect(none?.prompt).not.toContain("他现在正在看");
-    expect(home?.prompt).toContain("他现在正在看首页《我的博客》（read_note 的路径给空串）。");
   });
 
   it("A-2 正在做什么：查知识库带关键词、读文章带路径、上网带搜索词，经 ai.event 推 activity（带流 ID），每次调完回到思考", async () => {
@@ -234,19 +317,16 @@ describe("问答（A-2、A-3，docs/architecture.md 7.2 节）", () => {
     expect((await service.status()).tools.every((tool) => tool.path === null)).toBe(true);
   });
 
-  it("A-6 存为文章：私有，问题作二级标题，回答里指向文章的链接按存到的目录改写；A-11 删除对话", async () => {
-    const { service, finished, reply, vault } = await setup();
+  it("A-6 生成私有文章待办，问题作二级标题，链接相对 docs/；A-11 删除对话", async () => {
+    const { service, finished, reply } = await setup();
     await reply({ text: "PBFT 能容忍三分之一，见 [共识算法](chain/consensus.md#拜占庭容错)。" });
     const { streamId, conversationId = "" } = await service.ask({ question: "拜占庭容错", mode: "ask" });
     await finished(streamId);
-    const saved = await service.saveAsDoc({ conversationId, title: "关于 PBFT", section: "go" });
-    expect(saved.path).toBe("go/关于-PBFT.md");
-    const raw = await fs.readFile(path.join(vault, "docs", "go", "关于-PBFT.md"), "utf8");
-    expect(raw).toContain("draft: true");
-    expect(raw).not.toMatch(/^date:/m);
-    expect(raw).toContain("## 拜占庭容错");
-    expect(raw).toContain("PBFT 能容忍三分之一，见 [共识算法](../chain/consensus.md#拜占庭容错)。");
-    expect(raw).not.toContain("出处");
+    const draft = await service.article({ conversationId, title: "关于 PBFT" });
+    expect(draft).toMatchObject({ title: "关于 PBFT", type: "article", private: true, answer: true, folder: "" });
+    expect(draft.body).toContain("## 拜占庭容错");
+    expect(draft.body).toContain("PBFT 能容忍三分之一，见 [共识算法](chain/consensus.md#拜占庭容错)。");
+    expect(draft.body).not.toContain("出处");
     await service.deleteConversation(conversationId);
     expect(await service.conversations()).toEqual([]);
     await expect(service.conversation(conversationId)).rejects.toMatchObject({ code: "not_found" });
@@ -279,6 +359,19 @@ describe("划词菜单（A-4，docs/architecture.md 7.3 节）", () => {
     expect(call?.mcp).toEqual(await notes());
     expect(turn).toMatchObject({ question: "这是什么意思", quote: { text: "拜占庭容错", title: "共识算法" }, mode: "ask" });
     expect((await service.conversation(first.conversationId ?? "")).turns).toHaveLength(2);
+  });
+
+  it.each(AI_TOOLS)("MEM-06 %s 独立问答带只读 MCP，不再扫描或注入偏好",async tool=>{
+    const {service,finished,reply,calls,notes}=await setup({tool});
+    await reply({text:"好的"},{text:"已完成"});
+    const first=await service.ask({mode:"ask",question:"我偏好用中文回答"});
+    askResult(await finished(first.streamId));
+    const next=await service.ask({mode:"ask",question:"能帮我写份总结吗"});
+    askResult(await finished(next.streamId));
+    expect(first.conversationId).not.toBe(next.conversationId);
+    const prompts=await calls();
+    expect(prompts[1].prompt).not.toContain("我偏好用中文回答");
+    expect(prompts[1].mcp).toEqual(await notes());
   });
 
   it("A-4 AI 搜索：三个工具都联网、都接上只读的知识库；提示词要它先查知识库再上网查，没有问题", async () => {

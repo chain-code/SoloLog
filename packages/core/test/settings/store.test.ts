@@ -12,20 +12,20 @@ describe("设置文件", () => {
   it("没有设置文件时用默认值", async () => {
     const store = await SettingsStore.load(await tempDir("settings"), silentLogger);
     expect(store.value).toEqual(defaultSettings());
-    expect(store.value).toMatchObject({ vaultName: "Soulmate", buildCommand: "hugo", inboxDir: "收集箱" });
+    expect(store.value).toMatchObject({ vaultName: "Soulmate", buildCommand: "hugo" });
   });
 
   it("缺的项、类型不对的项换成默认值，其余保留，认不出的项丢掉", async () => {
     const dir = await tempDir("settings");
     await fs.writeFile(
       path.join(dir, "settings.json"),
-      JSON.stringify({ vaultPath: "D:/vault", vaultName: 42, imageHost: { bucket: "pics", region: 1, provider: "qiniu" }, extra: 1 }),
+      JSON.stringify({ vaultPath: "D:/vault", vaultName: 42, imageHost: { bucket: "pics", region: 1, provider: "qiniu" }, extra: 1, articleTemplate: "模板", inboxDir: "收件", legacyImported: true }),
     );
     const value = (await SettingsStore.load(dir, silentLogger)).value;
     expect(value.vaultPath).toBe("D:/vault");
     expect(value.vaultName).toBe("Soulmate");
     expect(value.imageHost).toEqual({ provider: "aliyun-oss", accessKeyId: "", bucket: "pics", region: "oss-cn-hangzhou", path: "", domain: "" });
-    expect(value).not.toHaveProperty("extra");
+    for (const key of ["extra", "articleTemplate", "inboxDir", "legacyImported"]) expect(value).not.toHaveProperty(key);
   });
 
   it("C-3 以前插图片的设置（image：策略、图片目录、上传命令）读到就丢掉，下次保存时不再写", async () => {

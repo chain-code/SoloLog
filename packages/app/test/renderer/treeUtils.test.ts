@@ -2,6 +2,7 @@ import type { TreeNode } from "@sololog/core/contract";
 import { describe, expect, it } from "vitest";
 import {
   ancestorTitles,
+  articleChoices,
   collectAncestorKeys,
   collectDefaultOpenKeys,
   directIndexPath,
@@ -40,6 +41,22 @@ const tree: TreeNode[] = [
   },
   { key: "section:about", type: "section", title: "关于", path: "about", indexPath: "about/_index.md", special: true, children: [] },
 ];
+
+it("WS-05 home 推荐和搜索按文库顺序取可打开的文章，保留所在目录，同名条目不会混淆", () => {
+  const articles = articleChoices([
+    ...tree,
+    { key: "article:flag.md", type: "article", title: "flag 包", path: "flag.md" },
+    { key: "bad", type: "article", title: "没有路径" },
+    { key: "empty", type: "section", title: "空目录" },
+  ]);
+  expect(articles).toEqual([
+    { path: "go/basic/a.md", title: "Go 语言基础", folder: "Go / 基础" },
+    { path: "go/flag.md", title: "flag 包", folder: "Go" },
+    { path: "blockchain/fabric.md", title: "Fabric", folder: "区块链" },
+    { path: "flag.md", title: "flag 包", folder: "" },
+  ]);
+  expect(articleChoices([])).toEqual([]);
+});
 
 describe("L-4 按标题过滤（目录里有匹配项时目录留下、过滤时展开，由 ElTree 负责）", () => {
   it("L-4 不分大小写，看这一项自己的标题", () => {

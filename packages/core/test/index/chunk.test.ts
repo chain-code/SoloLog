@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { chunkDoc, MAX_CHUNK_CHARS } from "../../src/index/chunk.ts";
 import { queryWords, tokenize } from "../../src/index/tokenize.ts";
 
-const doc = (body: string) => chunkDoc({ path: "a/b.md", title: "文章", body, private: false });
+const doc = (body: string) => chunkDoc({ path: "a/b.md", title: "文章", body });
 
 describe("S-1 切词（docs/architecture.md 6.2 节）", () => {
   it("S-1 英文、数字按单词切，转小写；中文按相邻两个字组合，加上每一个字；标点不要；去重", () => {

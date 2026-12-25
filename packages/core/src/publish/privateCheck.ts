@@ -2,7 +2,7 @@ import { readdir, readFile, realpath, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { parse } from "csv-parse/sync";
 import { AppError } from "../contract/errors.ts";
-import type { PrivateCheckResult, PrivateFinding, PrivateFindingFile } from "../contract/jobs.ts";
+import { staleFiles, type PrivateCheckResult, type PrivateFinding, type PrivateFindingFile } from "../contract/jobs.ts";
 import { isInsideRoot } from "../vault/paths.ts";
 
 /** hugo list all 列出的一个页面 */
@@ -448,11 +448,6 @@ export async function checkPrivate(input: PrivateCheckInput): Promise<PrivateChe
   }
 
   return { total: input.pages.length, findings: [...findings.values()], deployRoot: root };
-}
-
-/** 私有检查找到的「以前留下的」文件 */
-export function staleFiles(check: PrivateCheckResult): string[] {
-  return [...new Set(check.findings.flatMap((finding) => finding.files.filter((file) => !file.fresh).map((file) => file.file)))];
 }
 
 /**

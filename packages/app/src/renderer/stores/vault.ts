@@ -2,6 +2,7 @@ import type { CommandInput, SettingsView, TreeNode } from "@sololog/core/contrac
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 import { api, messageOf } from "../api/index.ts";
+import { articleChoices } from "./treeUtils.ts";
 
 /** 文库：设置与内容仓库的状态、目录树、展开状态 */
 export const useVaultStore = defineStore("vault", () => {
@@ -9,6 +10,7 @@ export const useVaultStore = defineStore("vault", () => {
   const loaded = ref(false);
   const loadError = ref("");
   const tree = ref<TreeNode[]>([]);
+  const articles = computed(() => articleChoices(tree.value));
   const treeError = ref("");
   /** 展开的目录；ElTree 换数据（重新加载）时按它恢复 */
   const openKeys = ref<Set<string>>(new Set());
@@ -32,9 +34,9 @@ export const useVaultStore = defineStore("vault", () => {
     loaded.value = true;
   }
 
-  async function loadTree(refresh = false): Promise<boolean> {
+  async function loadTree(refresh: boolean | "all" = false, scope?:CommandInput<"vault.reread">): Promise<boolean> {
     try {
-      tree.value = await api.vault.tree.query({ refresh });
+      tree.value = refresh === "all" ? await api.vault.reread.mutate(scope) : await api.vault.tree.query({ refresh });
       treeError.value = "";
       return true;
     } catch (error) {
@@ -73,6 +75,7 @@ export const useVaultStore = defineStore("vault", () => {
     loaded,
     loadError,
     tree,
+    articles,
     treeError,
     openKeys,
     ready,

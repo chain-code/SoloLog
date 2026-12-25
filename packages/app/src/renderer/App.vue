@@ -3,6 +3,7 @@ import { ElConfigProvider, vLoading } from "element-plus";
 import zhCn from "element-plus/es/locale/lang/zh-cn";
 import { onMounted } from "vue";
 import OnboardingPage from "./features/onboarding/OnboardingPage.vue";
+import SettingsDialog from "./features/settings/SettingsDialog.vue";
 import AppShell from "./shell/AppShell.vue";
 import { useVaultStore } from "./stores/vault.ts";
 
@@ -22,7 +23,10 @@ onMounted(() => {
       class="app-loading drag-region"
       element-loading-text="正在打开…"
     />
-    <OnboardingPage v-else-if="!vault.ready" />
+    <template v-else-if="!vault.ready">
+      <OnboardingPage />
+      <SettingsDialog />
+    </template>
     <AppShell v-else />
   </ElConfigProvider>
 </template>

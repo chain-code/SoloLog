@@ -1,10 +1,3 @@
-export interface AppInfo {
-  version: string;
-  platform: string;
-  dataDir: string;
-  isDev: boolean;
-}
-
 /**
  * 在各家 AI 工具里登记 MCP 服务的写法（C-8、M-1，docs/architecture.md 第 8 节）：用应用自己的程序以 Node 方式跑打好的
  * 单文件。available 为假：单文件还没打（开发模式下要先 npm run build:mcp）。

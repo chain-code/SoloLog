@@ -86,7 +86,7 @@ test("S-5 命令面板：列出操作，输入过滤，回车执行", async () =
   }
 });
 
-test("S-1 刚打完字马上回车：打开的是按新的字搜到的，不是上一次列表里的（M4 核查）", async () => {
+test("S-1 刚打完字马上回车：打开的是按新的字搜到的，不是上一次列表里的", async () => {
   const { app, window } = await start();
   try {
     await window.locator(".sidebar-dock .el-tree-node__content", { hasText: "图片与图表" }).click();
@@ -129,7 +129,7 @@ test("U-6 命令面板按一次 Esc 就关；焦点在正文里时 Ctrl+Shift+F�
 test("S-5 命令面板里的「新建文章」：在当前文章所在的目录里新建；首页上是灰的、写明原因（通用规则 10：不分模式）", async () => {
   const { app, window } = await start();
   try {
-    // 启动时在首页：根层不能建文章
+    await window.getByRole("button", {name:"首页", exact:true}).click();
     await expect(window.locator(".toolbar .title")).toHaveText("首页");
     await window.keyboard.press(`${mod}+Shift+P`);
     const palette = paletteInput(window);
@@ -137,7 +137,7 @@ test("S-5 命令面板里的「新建文章」：在当前文章所在的目录�
     await palette.fill("新建文章");
     await expect(window.locator(".el-autocomplete-suggestion li:visible").first()).toContainText("根层不能建文章");
     await window.keyboard.press("Escape");
-
+    await window.getByRole("button", {name:"知识库", exact:true}).click();
     await window.locator(".sidebar-dock .el-tree-node__content", { hasText: "另一篇文章" }).click();
     await expect(articleTitle(window)).toHaveText("另一篇文章");
     await window.keyboard.press(`${mod}+Shift+P`);
@@ -177,7 +177,7 @@ test("U-5 窄窗口：在搜索抽屉里点了结果（哪怕是正在看的这�
   }
 });
 
-test("C-1 换内容仓库：新仓库的索引建好之前，搜索页签不再列着旧仓库的结果（M4 核查）", async () => {
+test("C-1 换内容仓库：新仓库的索引建好之前，搜索页签不再列着旧仓库的结果", async () => {
   const { app, window } = await start();
   const other = mkdtempSync(path.join(os.tmpdir(), "sololog-e2e-other-"));
   cleanup.push(other);

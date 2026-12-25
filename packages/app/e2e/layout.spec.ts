@@ -1,8 +1,8 @@
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { expect, type Locator, type Page, test } from "@playwright/test";
-import { launch, makeDataDir, makeFixtureVault, removeDir, writeVaultFile } from "./launch.ts";
-import { articleTitle, editBody, openSettings, paletteInput, resizeWindow, treeItem } from "./ui.ts";
+import { launch, makeDataDir, makeFixtureVault, readVaultFile, removeDir, writeVaultFile } from "./launch.ts";
+import { openOriginals, articleTitle, editBody, openSettings, paletteInput, reloadLibrary, resizeWindow, treeItem } from "./ui.ts";
 
 /** 界面框架：目录树的分层（L-1）、布局（U-1）、工具栏（U-2）、消息（U-3）、对话框（U-4）、窄窗口（U-5） */
 const cleanup: string[] = [];
@@ -44,6 +44,117 @@ async function dragBar(window: Page, side: "sidebar" | "inspector", toX: number)
 
 const LONG_TITLE = "标题特别特别长的一篇文章，左边栏里一行怎么也放不下，要显示成省略号";
 
+test("WS-01 WS-02 WS-05 WS-07 shell home 六库导航与卡片对齐、知识库首篇、推荐与空库，不写入新目录", async () => {
+  const { app, window, vault, errors } = await start();
+  try {
+    const primary = window.locator(".sb-nav");
+    const libraries = ["知识库", "开源收藏", "工具库", "Skills", "Agents", "工作流"];
+    await resizeWindow(app, window, 1440, 920);
+    await expect(primary.locator(".sb-link")).toHaveText(["首页", "收集箱", "个人记忆", ...libraries.slice(0,3), "能力库", "本机项目", "关于本站", "MCP 服务", "设置"]);
+    const offsets = await primary.locator(".sb-link").evaluateAll(items => items.map(item => item.querySelector("svg")?.getBoundingClientRect().left));
+    expect(new Set(offsets).size).toBe(1);
+    const projects = primary.getByRole("button", { name: "本机项目", exact: true });
+    await projects.click();
+    await expect(projects).toHaveAttribute("aria-expanded", "false");
+    await expect(primary.getByRole("button", { name: "接入本机项目" })).toBeVisible();
+    await projects.click();
+    await expect(projects).toHaveAttribute("aria-expanded", "true");
+    await primary.getByRole("button", { name: "首页", exact: true }).click();
+    const home = window.locator(".sb-home");
+    await expect(home.getByRole("heading", { name: "我的资料" })).toBeVisible();
+    await expect(home.locator(".sb-card b")).toHaveText(libraries);
+    const cards = await home.locator(".sb-card").evaluateAll(items => items.map(el => {
+      const { x, width, height } = el.getBoundingClientRect();
+      return [x, width, height];
+    }));
+    expect(cards.slice(0, 3)).toEqual(cards.slice(3));
+    await expect(home.locator(".sb-search")).toHaveCSS("height", "48px");
+    await expect(home).not.toContainText("继续整理");
+    await expect(home.locator(".sb-recommend b")).toHaveText("图片与图表");
+    await home.locator(".sb-search").click();
+    await expect(window.getByRole("textbox", { name: "全局搜索" })).toBeFocused();
+    await window.keyboard.press("Escape");
+    await home.locator(".sb-recommend").click();
+    await expect(articleTitle(window)).toHaveText("图片与图表");
+    for (const width of [1440, 1024, 900, 899]) {
+      await resizeWindow(app, window, width, 780);
+      if (width < 900) {
+        await expect(primary).toHaveCount(0);
+      } else {
+        await expect.poll(() => widthOf(primary)).toBe(width === 1440 ? 222 : 200);
+      }
+      await expect.poll(() => widthOf(window.locator(".content"))).toBeGreaterThanOrEqual(400);
+    }
+    await resizeWindow(app, window, 1440, 920);
+    await window.getByRole("button", { name: "后退" }).click();
+    await home.locator(".sb-card").first().click();
+    await expect(articleTitle(window)).toHaveText("图片与图表");
+    await expect(window.locator(".reader")).not.toContainText("测试首页的正文");
+    expect(readVaultFile(vault, "_index.md")).toContain("测试首页的正文");
+    for (const title of libraries.slice(1)) {
+      const ability=libraries.slice(3).includes(title);
+      if(ability) await openOriginals(window,title);
+      else await primary.getByRole("button", { name: title,exact:true }).click();
+      await expect(window.locator(".toolbar .title")).toHaveText(title);
+      await expect(window.locator(".sidebar-dock").getByLabel("按标题过滤")).toBeVisible();
+      await expect(window.locator(".sidebar-dock")).toContainText("暂无资料");
+      await expect(window.locator(".reader")).toHaveCount(0);
+    }
+    expect(readdirSync(vault).sort()).toEqual(["_index.md", "docs"]);
+    expect(errors).toEqual([]);
+  } finally {
+    await app.close();
+  }
+});
+
+test("WS-05 WS-06 WS-07 RES-06 local article 跨库切换和重读先保存，搜索定位后可返回原处", async () => {
+  const { app, window, vault, errors } = await start({
+    "docs/示例 demo/new.md": `---\ntitle: 新文章\n---\n\n${"新文章正文。\n\n".repeat(60)}`,
+  });
+  try {
+    await treeItem(window, "另一篇文章").click();
+    await editBody(window, "prepend", "跨库前。");
+    await window.locator(".sb-nav").getByRole("button", { name: "工具库" }).click();
+    await expect(window.locator(".toolbar .title")).toHaveText("工具库");
+    expect(readVaultFile(vault, "docs/示例 demo/other.md")).toContain("跨库前。");
+    await window.keyboard.press(`${mod}+K`);
+    const query = window.getByRole("textbox", { name: "全局搜索" });
+    await query.fill("长文章");
+    await expect(window.locator(".palette-list li:visible")).toContainText("示例目录");
+    await query.press("Enter");
+    await expect(articleTitle(window)).toHaveText("长文章");
+    await expect(window.getByRole("progressbar", { name: "阅读进度" })).toHaveAttribute("aria-valuenow", "0");
+    await expect(window.locator(".reader .ProseMirror")).toContainText("第 30 节");
+    const scroller = window.locator(".content-scroll");
+    await scroller.evaluate((element) => element.scrollTo(0, 630));
+    await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBe(630);
+    await window.locator(".sb-nav").getByRole("button", { name: "首页", exact: true }).click();
+    await window.getByRole("button", { name: "后退" }).click();
+    await expect(articleTitle(window)).toHaveText("长文章");
+    await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBe(630);
+    await editBody(window, "prepend", "重读前。");
+    await window.keyboard.press(`${mod}+Shift+P`);
+    await paletteInput(window).fill("重新读取全库");
+    await paletteInput(window).press("Enter");
+    await expect(window.locator(".message-bar")).toContainText("已重新读取");
+    await expect(window.locator(".reader")).toContainText("重读前。");
+    expect(readVaultFile(vault, "docs/示例 demo/long.md")).toContain("重读前。");
+    // 返回工具库后打开另一篇，历史序号相同也不能把旧位置带过来。
+    await scroller.evaluate((element) => element.scrollTo(0, 630));
+    await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBe(630);
+    await window.getByRole("button", { name: "后退" }).click();
+    await expect(window.locator(".toolbar .title")).toHaveText("工具库");
+    await window.keyboard.press(`${mod}+K`);
+    await query.fill("新文章");
+    await query.press("Enter");
+    await expect(window.locator(".reader .ProseMirror")).toContainText("新文章正文。");
+    await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBe(0);
+    expect(errors).toEqual([]);
+  } finally {
+    await app.close();
+  }
+});
+
 test("L-1 目录树分层：每深一层往里缩进一格、有参考线；第一层的目录加粗；放不下的标题显示省略号，鼠标停上去显示全名", async () => {
   const { app, window, errors } = await start({
     "docs/示例 demo/二级/_index.md": "---\ntitle: 二级目录\nbookFlatSection: true\n---\n",
@@ -75,16 +186,16 @@ test("L-1 目录树分层：每深一层往里缩进一格、有参考线；第�
     await expect(label).toHaveCSS("text-overflow", "ellipsis");
     await expect(label).toHaveAttribute("title", LONG_TITLE);
     expect(await treeItem(window, LONG_TITLE).evaluate((element) => element.clientHeight)).toBe(28);
-    // 知识库名称：在首页时高亮，点它回首页；上层目录有「包含当前文章」的样式
-    await expect(window.locator(".vault-name")).toHaveClass(/\bactive\b/);
+    // 知识库名称只标记当前库；上层目录标记「包含当前文章」。
+    await expect(window.locator(".sidebar-dock").getByText("首页")).toHaveCount(0);
     await treeItem(window, "最里面的文章").click();
     await expect(articleTitle(window)).toHaveText("最里面的文章");
-    await expect(window.locator(".vault-name")).not.toHaveClass(/\bactive\b/);
+    const labelTitle = window.locator(".sidebar-header").getByText("知识库", { exact: true });
+    await expect(labelTitle).toBeVisible();
     await expect(window.locator(".sidebar-dock .el-tree-node.contains-active")).toHaveCount(3);
     await expect(window.locator(".toolbar .subtitle")).toHaveText("示例目录 / 二级目录 / 三级目录");
-    await window.locator(".vault-name").click();
-    await expect(window.locator(".toolbar .title")).toHaveText("首页");
-    await expect(window.locator(".vault-name")).toHaveClass(/\bactive\b/);
+    await labelTitle.click();
+    await expect(articleTitle(window)).toHaveText("最里面的文章");
     expect(errors).toEqual([]);
   } finally {
     await app.close();
@@ -96,6 +207,9 @@ test("U-1 拖边改左右边栏的宽窄：左边栏 200～380、右边栏 200�
   const sidebar = window.locator(".sidebar-dock");
   const inspector = window.locator(".inspector-dock");
   try {
+    // WS-02：收起一级导航，保留 U-1 的原始测量宽度。
+    await window.locator(".sb-nav").getByRole("button", { name: "显示 / 隐藏主导航" }).click();
+    await expect(window.locator(".sb-nav")).toBeHidden();
     await resizeWindow(app, window, 1300, 800);
     await treeItem(window, "另一篇文章").click();
     await expect(articleTitle(window)).toHaveText("另一篇文章");
@@ -155,14 +269,15 @@ test("U-1 拖边改左右边栏的宽窄：左边栏 200～380、右边栏 200�
   }
 });
 
-test("U-2 工具栏：命令面板、设置直接在上面，没有「更多」；按钮的提示写着快捷键，不可用的写原因；标题下面是所在目录", async () => {
+test("WS-02 U-2 统一顶栏、左下角设置；按钮提示快捷键和禁用原因，标题下面是所在目录", async () => {
   const { app, window, errors } = await start();
   try {
     const toolbar = window.locator(".toolbar");
-    await expect(toolbar.locator(".title")).toHaveText("首页");
-    await expect(toolbar.locator(".subtitle")).toHaveText("Soulmate");
+    await expect(toolbar.locator(".title")).toHaveText("图片与图表");
+    await expect(toolbar.locator(".subtitle")).toHaveText("示例目录");
+    await expect(window.locator(".reader").getByRole("button",{name:"版本历史"})).toBeVisible();
     const names = await toolbar.getByRole("button").evaluateAll((buttons) => buttons.map((button) => button.getAttribute("aria-label")));
-    expect(names).toEqual(["后退", "前进", "上传", "发布", "重新加载", "命令面板", "设置", "显示 / 隐藏右边栏"]);
+    expect(names).toEqual(["后退", "前进", "全局搜索", "显示 / 隐藏右边栏", "上传", "发布", "AI 助手"]);
     await expect(window.getByRole("button", { name: "更多" })).toHaveCount(0);
     // J-5：没有任务在跑时不显示状态
     await expect(toolbar.locator(".job-status")).toHaveCount(0);
@@ -175,12 +290,14 @@ test("U-2 工具栏：命令面板、设置直接在上面，没有「更多」�
     await expect(window.locator(".sidebar-dock")).toBeVisible();
 
     const tip = window.locator(".el-popper.is-dark:visible");
-    await toolbar.getByRole("button", { name: "设置", exact: true }).hover();
+    await window.locator(".sb-nav").getByRole("button", { name: "设置", exact: true }).hover();
     await expect(tip).toHaveText(process.platform === "darwin" ? "设置（⌘,）" : "设置（Ctrl+,）");
     await toolbar.locator(".toolbar-button-wrap", { has: window.getByRole("button", { name: "前进" }) }).hover();
     await expect(tip).toHaveText("没有可以前进的页面");
 
-    await toolbar.getByRole("button", { name: "命令面板" }).click();
+    const settings = await openSettings(window);
+    await settings.getByRole("button", { name: "命令面板" }).click();
+    await expect(settings).toBeHidden();
     await expect(paletteInput(window)).toBeFocused();
     await window.keyboard.press("Escape");
     await expect(paletteInput(window)).toBeHidden();
@@ -208,7 +325,7 @@ test("U-2 工具栏：命令面板、设置直接在上面，没有「更多」�
 test("S-5 命令面板：不可用的排在后面、写明「现在不可用」和原因；能用方向键选、回车执行", async () => {
   const { app, window } = await start();
   try {
-    await expect(window.locator(".toolbar .title")).toHaveText("首页");
+    await expect(window.locator(".toolbar .title")).toHaveText("图片与图表");
     await window.keyboard.press(`${mod}+Shift+P`);
     await expect(paletteInput(window)).toBeFocused();
     const items = window.locator(".palette-list li:visible");
@@ -252,7 +369,7 @@ test("U-3 消息浮在正文上方，不推动正文；成功的 4 秒后自己�
     await expect(link).toBeVisible();
     await expect(window.locator(".reader .fade-content-enter-active")).toHaveCount(0);
     const before = await top();
-    await window.getByRole("button", { name: "重新加载" }).click();
+    await reloadLibrary(window);
     await expect(message).toContainText("已重新加载全部文章");
     await expect(message).toHaveClass(/el-alert--success/);
     await expect.poll(top).toBe(before);
@@ -283,8 +400,17 @@ test("U-3 消息浮在正文上方，不推动正文；成功的 4 秒后自己�
 test("U-4 删除的确认：窄的警告框，确认是警示色，默认焦点在「取消」，按 Esc 就是取消", async () => {
   const { app, window } = await start();
   try {
-    await treeItem(window, "另一篇文章").click();
-    await treeItem(window, "另一篇文章").getByRole("button", { name: "删除文章" }).click();
+    const row = treeItem(window, "另一篇文章");
+    await row.click();
+    await expect(articleTitle(window)).toHaveText("另一篇文章");
+    // 目录展开时行仍会移动。等树的过渡结束，再实际悬停和点击。
+    await expect.poll(() => row.evaluate(node => node.closest(".el-tree")?.getAnimations({ subtree: true }).length)).toBe(0);
+    const remove = row.getByRole("button", { name: "删除文章" });
+    await expect(async () => {
+      await row.hover();
+      await remove.click({ trial: true, timeout: 800 });
+    }).toPass({ timeout: 5000 });
+    await remove.click();
     const alert = window.locator(".el-message-box.mac-alert");
     await expect(alert).toBeVisible();
     await expect(alert).toHaveCSS("width", "268px");
@@ -313,6 +439,7 @@ test("U-5 窄窗口：工具栏上的按钮都在、看得见；左右边栏从�
     await expect(window.locator(".inspector-dock")).toHaveCount(0);
     const buttons = window.locator(".toolbar").getByRole("button");
     await expect(buttons).toHaveCount(9);
+    await expect(buttons.last()).toHaveAttribute("aria-label", "AI 助手");
     const right = await window.evaluate(() => {
       const overlay = (navigator as Navigator & { windowControlsOverlay?: { visible: boolean; getTitlebarAreaRect(): DOMRect } }).windowControlsOverlay;
       return overlay?.visible ? overlay.getTitlebarAreaRect().right : globalThis.innerWidth;
@@ -326,6 +453,12 @@ test("U-5 窄窗口：工具栏上的按钮都在、看得见；左右边栏从�
     expect(await widthOf(window.locator(".toolbar .toolbar-title"))).toBeGreaterThan(80);
 
     const drawer = window.locator(".sololog-overlay:visible");
+    const navigation = window.locator(".toolbar").getByRole("button", { name: "显示 / 隐藏主导航" });
+    await navigation.click();
+    await expect(drawer.locator(".sb-nav")).toBeVisible();
+    await window.keyboard.press("Escape");
+    await expect(drawer).toHaveCount(0);
+    await expect(navigation).toBeFocused();
     await window.getByRole("button", { name: "显示 / 隐藏左边栏" }).first().click();
     await expect(drawer.locator(".library")).toBeVisible();
     await window.mouse.click(780, 300);
@@ -351,7 +484,7 @@ test("U-5 窄窗口：工具栏上的按钮都在、看得见；左右边栏从�
       tick(90);
     });
     await window.getByRole("button", { name: "显示 / 隐藏右边栏" }).click();
-    await expect(drawer.getByRole("tab")).toHaveText(["大纲", "属性", "AI 助手"]);
+    await expect(drawer.getByRole("tab")).toHaveText(["大纲", "属性"]);
     await expect(drawer.locator(".el-anchor__link.is-active")).toHaveText("第 1 节");
     const overlaySample = () => window.evaluate(() => (globalThis as unknown as { overlaySample: { maxLeft: number; done: boolean } }).overlaySample);
     await expect.poll(async () => (await overlaySample()).done).toBe(true);

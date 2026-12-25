@@ -15,7 +15,7 @@ function bigrams(chars: readonly string[], into: Set<string>): void {
 
 /**
  * 建索引时一段连续的中文：相邻两个字的组合，再加上每一个字。查询里单独的一个字按原样找（queryWords）：
- * 按前缀找的话，「的」这种几乎每篇都有的字要展开成几千个组合，3000 篇时要 0.4 秒（M4 复核量的）；
+ * 按前缀找的话，「的」这种几乎每篇都有的字要展开成几千个组合，3000 篇时要 0.4 秒；
  * 每个字都入索引，建索引、缓存多两成左右，单字查询快四倍。
  */
 function indexCjkRun(run: string, into: Set<string>): void {

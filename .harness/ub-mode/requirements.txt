@@ -1,0 +1,6 @@
+# 固定使用支持 download() 的解析器版本。
+tree-sitter==0.25.2
+tree-sitter-language-pack==1.29.0
+crapper @ https://github.com/unclebob/crapper/archive/fdd0c01387e4211c74b23c2cdd11c06d90883838.zip#sha256=477efb39e4bab77d34bceb398d60bf9dd1903d64a73de090c62d04d9d8c8747a
+dryer @ https://github.com/unclebob/dryer/archive/ad371d460854b937039410d2c3889a4da94a753a.zip#sha256=4a4d788d3c93cf27ebe885438384724c53d042cc14cc0c2238ac1b76363581c6
+mutator @ https://github.com/unclebob/mutator/archive/264dc965fa79b60942018143e7e323b517635a69.zip#sha256=46750e4e3ab7733e23ec577f1043a15d2c01212735c7245d858bc3599c95447d

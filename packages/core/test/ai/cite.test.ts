@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { answerText, rebaseNoteLinks } from "../../src/ai/cite.ts";
+import { rebaseNoteLinks } from "../../src/vault/noteLinks.ts";
+import { answerText } from "../../src/ai/cite.ts";
 
 describe("A-3、A-6 回答里的引用（docs/architecture.md 7.2、7.4 节）", () => {
   it("A-3 回答的文字不带以前的引用标记（追问时用）", () => {

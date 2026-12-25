@@ -1,26 +1,32 @@
 <script setup lang="ts">
 import { JOB_NAMES, JOB_STAGES, type JobKind, type JobPath } from "@sololog/core/contract";
 import { ElAlert, ElButton, ElDialog, ElMessageBox, ElStep, ElSteps } from "element-plus";
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { api, busyJobId, errorCode, messageOf } from "../../api/index.ts";
 import { confirmDanger } from "../../components/confirm.ts";
 import LogView from "../../components/LogView.vue";
 import { useDocStore } from "../../stores/doc.ts";
 import { useJobsStore } from "../../stores/jobs.ts";
+import { useUiStore } from "../../stores/ui.ts";
 import { useVaultStore } from "../../stores/vault.ts";
+import { useWorkspaceStore } from "../../stores/workspace.ts";
 import ChangesList from "./ChangesList.vue";
 import PrivateFindings from "./PrivateFindings.vue";
+import PublicationScope from "./PublicationScope.vue";
 
 /**
  * 任务面板（J-1）：上传、发布共用。说明和用到的路径、阶段条、结果消息、实时日志、主按钮；
  * 运行中可以取消（J-4）。关掉面板任务照常跑，再打开接着显示它。
  */
+defineProps<{ saveResource: () => Promise<void> }>();
 const jobs = useJobsStore();
+const workspace = useWorkspaceStore();
+const ui = useUiStore();
 const docs = useDocStore();
 const vault = useVaultStore();
 
 const INTRO: Record<JobKind, string> = {
-  upload: "把内容仓库的改动提交并推送到远端：git pull、add、commit、push。",
+  upload: "上传整个资料仓库，含私有资料、收集箱待办和工具原件。上传不会发布站点。",
   publish: "在 Hugo 工程里构建站点，检查私有文章没有进站点，再把部署仓库提交并推送到远端。",
 };
 
@@ -39,29 +45,41 @@ const running = computed(() => job.value?.status === "running");
 const starting = ref(false);
 const deleting = ref(false);
 const startError = ref("");
+const changes = ref<InstanceType<typeof ChangesList>>();
+const publication = ref<InstanceType<typeof PublicationScope>>();
+const managed = computed(() => kind.value === "publish" && !!workspace.list.sourceId);
+const sourceError = computed(() => kind.value === "publish" && !managed.value && workspace.list.problem);
+watch([open, kind], () => { startError.value = ""; });
 
-/** 还没跑过时按现在的设置显示路径；跑过的显示它开始时用的 */
+function openSiteSettings(): void {
+  open.value = false;
+  ui.openSettings("site");
+}
+
+/** 运行中显示任务启动时的路径。受管发布空闲时显示当前部署目标。 */
 const paths = computed<JobPath[]>(() => {
-  if (job.value) {
+  if (job.value && (!managed.value || running.value)) {
     return job.value.paths;
   }
   const settings = vault.view?.settings;
   const value = (path: string | undefined) => path ?? "";
-  switch (kind.value) {
-    case "upload":
-      return [{ label: "内容仓库", path: value(settings?.vaultPath) }];
-    case "publish":
-      return [
-        { label: "Hugo 工程", path: value(settings?.hugoProjectPath) },
-        { label: "部署仓库", path: value(settings?.deployRepoPath) },
-      ];
-  }
-  return [];
+  if (kind.value === "upload") return [{ label: "内容仓库", path: value(settings?.vaultPath) }];
+  return [
+    ...(managed.value ? [{ label: "部署目标", path: publication.value?.target || settings?.deployRepoUrl || "检查时核对部署仓库的远端" }] : []),
+    { label: "Hugo 工程", path: value(settings?.hugoProjectPath) },
+    { label: "部署仓库", path: value(settings?.deployRepoPath) },
+  ];
 });
 
 const stages = computed(() => job.value?.stages ?? [...JOB_STAGES[kind.value]]);
 /** 跳过的阶段（没有要提交的、没有要推送的）：标成灰的「跳过」，不算完成（J-1） */
 const skipped = computed(() => new Set(job.value?.skipped ?? []));
+const phaseNames: Record<string, string> = { build: "构建", check: "私有检查", add: "暂存", commit: "提交", push: "推送" };
+
+function stageTitle(stage: string): string {
+  const text = managed.value ? phaseNames[stage] ?? stage : stage;
+  return skipped.value.has(stage) ? `${text}（跳过）` : text;
+}
 
 /** 阶段条：已经到达的点亮。跑完的连当前这一步一起算完成；失败、冲突的那一步标红；取消的那一步灰掉 */
 const activeStep = computed(() => {
@@ -90,6 +108,7 @@ const alertType = computed(() => (job.value && job.value.status !== "running" ? 
 
 const mainLabel = computed(() => {
   if (running.value) return "执行中...";
+  if (managed.value) return publication.value?.label ?? "检查公开范围";
   return job.value?.status === "success" ? `再次${name.value}` : `开始${name.value}`;
 });
 
@@ -122,11 +141,18 @@ async function start(): Promise<void> {
   starting.value = true;
   startError.value = "";
   try {
-    // 通用规则 3：上传、发布前先存好，不然提交的是旧内容；存不进去才问（P-1、P-4）
-    if (!(await docs.flushBeforeLeave())) {
+    if (managed.value) {
+      const approval = await publication.value?.advance();
+      if (approval) await jobs.start("publish", undefined, approval);
       return;
     }
-    await jobs.start(kind.value);
+    // 通用规则 3：上传、发布前先存好，不然提交的是旧内容；存不进去才问（P-1、P-4）
+    if (!await workspace.flush() || !(await docs.flushBeforeLeave())) {
+      return;
+    }
+    const review = kind.value === "upload" ? changes.value?.approval : undefined;
+    if (kind.value === "upload" && !review) return;
+    await jobs.start(kind.value, review);
   } catch (error) {
     if (errorCode(error) === "busy") {
       await showBusy(error);
@@ -184,11 +210,15 @@ async function deleteStale(files: string[]): Promise<void> {
   <ElDialog
     v-model="open"
     :title="name"
-    width="660px"
+    :width="managed ? 'min(760px, 94vw)' : '660px'"
     align-center
     class="job-panel"
+    :class="{ managed }"
   >
-    <p class="intro">
+    <p
+      v-if="!managed && !sourceError"
+      class="intro"
+    >
       {{ INTRO[kind] }}
     </p>
     <dl class="paths">
@@ -202,8 +232,17 @@ async function deleteStale(files: string[]): Promise<void> {
         </dd>
       </template>
     </dl>
+    <ElButton
+      v-if="kind === 'publish' && !running && !sourceError && (managed || paths.some((item) => !item.path) || !vault.view?.settings.deployRepoUrl)"
+      link
+      type="primary"
+      @click="openSiteSettings"
+    >
+      设置站点发布
+    </ElButton>
 
     <ElSteps
+      v-if="!publication?.target"
       class="stages"
       :active="activeStep"
       finish-status="success"
@@ -213,26 +252,36 @@ async function deleteStale(files: string[]): Promise<void> {
       <ElStep
         v-for="stage in stages"
         :key="stage"
-        :title="skipped.has(stage) ? `${stage}（跳过）` : stage"
+        :title="stageTitle(stage)"
         :status="skipped.has(stage) ? 'wait' : ''"
       />
     </ElSteps>
 
+    <PublicationScope
+      v-if="open && managed && !running"
+      :key="workspace.list.binding"
+      ref="publication"
+      :binding="workspace.list.binding"
+      :save-resource="saveResource"
+      :busy="starting"
+    />
+
     <ChangesList
-      v-if="kind === 'upload' && !running"
+      v-if="open && kind === 'upload' && !running"
+      ref="changes"
       :reload-key="changesKey"
     />
 
     <ElAlert
-      v-if="startError"
+      v-if="sourceError || startError"
       class="result"
       type="error"
-      :title="startError"
+      :title="sourceError || startError"
       :closable="false"
       show-icon
     />
     <ElAlert
-      v-else-if="job && !running && job.message"
+      v-else-if="job && !running && job.message && !publication?.target"
       class="result"
       :type="alertType"
       :title="job.message"
@@ -274,18 +323,25 @@ async function deleteStale(files: string[]): Promise<void> {
     </ElAlert>
 
     <PrivateFindings
-      v-if="privateCheck"
+      v-if="privateCheck && !managed && !sourceError"
       :check="privateCheck"
       :busy="deleting"
       @delete-stale="deleteStale"
     />
 
     <LogView
+      v-if="(!managed || job) && !publication?.target && !sourceError"
       :lines="job?.logs ?? []"
       :empty-text="`点击“开始${name}”后显示实时日志`"
     />
 
     <template #footer>
+      <ElButton
+        v-if="managed && running"
+        @click="open = false"
+      >
+        后台继续
+      </ElButton>
       <ElButton
         v-if="running"
         @click="cancel"
@@ -295,7 +351,7 @@ async function deleteStale(files: string[]): Promise<void> {
       <ElButton
         type="primary"
         :loading="running || starting"
-        :disabled="running || starting || deleting"
+        :disabled="running || starting || deleting || !!sourceError || (kind === 'upload' && !changes?.approval) || (managed && !publication?.ready)"
         @click="start"
       >
         {{ mainLabel }}
@@ -305,6 +361,15 @@ async function deleteStale(files: string[]): Promise<void> {
 </template>
 
 <style scoped>
+.managed :deep(.el-dialog__body) {
+  max-height: calc(100vh - 156px);
+  overflow-y: auto;
+}
+
+.managed .stages {
+  margin-top: 12px;
+}
+
 .intro {
   margin: 0 0 8px;
   color: var(--text-secondary);

@@ -1,3 +1,4 @@
+import { LIBRARIES } from "@sololog/core/contract";
 import { createRouter, createWebHashHistory } from "vue-router";
 
 /**
@@ -8,7 +9,13 @@ const Empty = { render: () => null };
 export const router = createRouter({
   history: createWebHashHistory(),
   routes: [
-    { path: "/", component: Empty },
+    { path: "/home", name: "home", component: Empty },
+    { path: "/memory", name: "memory", component: Empty },
+    { path: "/abilities", name: "abilities", component: Empty },
+    { path: "/inbox", name: "inbox", component: Empty },
+    { path: "/projects", name: "projects", component: Empty },
+    { path: "/about", name: "about", component: Empty },
+    ...LIBRARIES.map(({ key }) => ({ path: key === "docs" ? "/" : `/${key}`, name: key, component: Empty })),
     { path: "/:pathMatch(.*)*", redirect: "/" },
   ],
 });

@@ -1,0 +1,68 @@
+{{ $section := .FirstSection }}
+{{ $standalone := .Params.sbstandalone }}
+{{ if eq $standalone "links" }}{{ $section = site.GetPage "bookmarks" }}{{ end }}
+{{ $library := and .Section (ne .Section "search") (ne $standalone "about") }}
+<header class="sb-bar">
+  <button class="sb-mobile" aria-controls="primary" aria-expanded="false" aria-label="主导航">{{ partial "solobase/icon" "PanelLeft" }}</button>
+  {{ if $library }}
+    <button class="sb-mobile" aria-controls="directory" aria-expanded="false" aria-label="目录">{{ partial "solobase/icon" "ListTree" }}</button>
+  {{ end }}
+  <button data-history="-1" aria-label="后退">{{ partial "solobase/icon" "ChevronLeft" }}</button>
+  <button data-history="1" aria-label="前进">{{ partial "solobase/icon" "ChevronRight" }}</button>
+  <nav aria-label="当前位置">
+    <span class="sb-ancestors">
+      {{ if eq $standalone "links" }}
+        <a href="{{ $section.RelPermalink }}">{{ $section.Title }}</a> /
+      {{ else if not $standalone }}
+        {{ range .Ancestors.Reverse }}<a href="{{ .RelPermalink }}">{{ if .IsHome }}首页{{ else }}{{ .Title }}{{ end }}</a> / {{ end }}
+      {{ end }}
+    </span>
+    {{ if .IsHome }}首页{{ else if eq .Kind "404" }}找不到页面{{ else }}{{ .Title }}{{ end }}
+  </nav>
+  <button data-search-open aria-label="全站搜索" aria-haspopup="dialog">
+    {{ partial "solobase/icon" "Search" }}<span>全站搜索</span><kbd>Ctrl K</kbd>
+  </button>
+  {{ if and (eq .Section "docs") (not .Params.special) (or (ne .Params.booktoc false) .Params.relations .Params.incoming) }}
+    <button class="sb-outline-trigger" aria-controls="outline" aria-expanded="false" aria-label="{{ if eq .Params.booktoc false }}关联资源{{ else }}文章大纲{{ end }}">{{ partial "solobase/icon" "List" }}</button>
+  {{ end }}
+</header>
+<nav id="primary" class="sb-nav sb-pane" aria-label="主导航">
+  <a href="{{ site.Home.RelPermalink }}" class="sb-brand">
+    <img src="{{ (resources.Get "logo.png").RelPermalink }}" alt="">SoloBase
+  </a>
+  <div class="sb-links">
+    <a href="{{ site.Home.RelPermalink }}" class="sb-link" {{ if .IsHome }}aria-current="page"{{ end }}>
+      {{ partial "solobase/icon" "House" }}首页
+    </a>
+    <div class="sb-label">资源库</div>
+    {{ range hugo.Data.libraries }}
+      <a href="{{ (site.GetPage .key).RelPermalink }}" class="sb-link" title="{{ .description }}"
+        {{ if and $library (eq $section.Section .key) }}aria-current="page"{{ end }}>
+        {{ partial "solobase/icon" .icon }}{{ .title }}
+      </a>
+    {{ end }}
+  </div>
+  {{ range where site.Pages "Params.sbstandalone" "about" }}
+    <div class="nav-bottom">
+      <a href="{{ .RelPermalink }}" class="sb-link" {{ if eq . $ }}aria-current="page"{{ end }}>
+        {{ partial "solobase/icon" "Info" }}关于本站
+      </a>
+    </div>
+  {{ end }}
+</nav>
+{{ if $library }}
+  <nav id="directory" class="sb-pane" aria-label="{{ $section.Title }}目录">
+    <div class="sb-dir-head">
+      <a href="{{ $section.RelPermalink }}">{{ if eq $section.Section "bookmarks" }}全部收藏{{ else if eq $section.Section "tools" }}全部工具{{ else }}{{ $section.Title }}{{ end }}</a>
+    </div>
+    <div class="sb-catalog">
+      <label for="filter">{{ if eq $section.Section "docs" }}文库{{ else }}目录{{ end }}</label>
+      <button data-search-open data-section="{{ $section.Section }}" aria-label="本库检索" aria-haspopup="dialog">搜索</button>
+    </div>
+    <input id="filter" type="search" placeholder="按标题过滤" aria-label="过滤标题">
+    <div class="sb-tree">
+      {{ partial "solobase/tree" (dict "root" $section "current" .) }}
+    </div>
+  </nav>
+{{ end }}
+<div class="sb-shade" hidden></div>

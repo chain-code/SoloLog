@@ -18,9 +18,38 @@ import { appendFileSync, existsSync, readdirSync, readFileSync } from "node:fs";
 import { parse as parseYaml } from "yaml";
 
 const args = process.argv.slice(2);
+// AI-03 探测只返回客户端本身的元数据，绝不走下面的对话分支。
+const five = ["low", "medium", "high", "xhigh", "max"];
+if (args.includes("--input-format")) {
+  const init = JSON.parse(readFileSync(0, "utf8"));
+  if (!args.includes("--bare") || !args.includes("--strict-mcp-config") || init.request?.subtype !== "initialize") process.exit(1);
+  const models = [{ value: "opus", resolvedModel: "claude-opus-5-5", supportedEffortLevels: five }];
+  console.log(JSON.stringify({type:"control_response",response:{request_id:init.request_id,subtype:"success",response:{models}}}));
+  process.exit(0);
+}
+if (args[0] === "debug" && args[1] === "models" && args[2] === "--bundled") {
+  const item = (slug, levels) => ({ slug, visibility:"list", supported_reasoning_levels:levels.map(effort=>({effort})) });
+  const models = [
+    item("gpt-6.3-astra", five),
+    item("codex-local-test", ["low","xhigh","ultra","persistent"]),
+  ];
+  console.log(JSON.stringify({models}));
+  process.exit(0);
+}
+if (args.includes("--dump-config-schema")) {
+  const config = {anyOf:[{$ref:"#/$defs/testProvider"}]};
+  const provider = {if:{properties:{name:{const:"@deepseek-ai/dsh-llm-deepseek-api-key"}}},then:{properties:{config}}};
+  const models = {default:[{id:"deepseek-flash"},{id:"deepseek-v4-pro"}]};
+  const levels = ["off","low","high","max"].map(value=>({const:value}));
+  const reasoningEffort = {anyOf:[{anyOf:[{anyOf:levels}]}]};
+  const testProvider = {anyOf:[{properties:{models,reasoningEffort}}]};
+  console.log(JSON.stringify({$defs:{entry:{allOf:[provider]},testProvider}}));
+  console.error("dsh: warning: config/skillsUrls/items");
+  process.exit(1);
+}
 const tool = args.includes("exec") ? "codex" : args.includes("--profile") ? "dsh" : "claude";
 if (args.includes("--version") || args.includes("-V")) {
-  console.log(args.includes("-V") ? "0.2.2-rc.5" : "1.0.0 (fake)");
+  console.log((process.env.FAKE_TOOL==="codex"?process.env.FAKE_CODEX_VERSION:undefined) ?? process.env.FAKE_AI_VERSION ?? (args.includes("-V") ? "0.2.2-rc.5" : "1.0.0 (fake)"));
   process.exit(0);
 }
 
@@ -141,7 +170,7 @@ const mcpResult = reply.mcpCall ? (mcp ? await callMcp(mcp, reply.mcpCall) : { e
 
 if (process.env.FAKE_AI_LOG) {
   const cwd = process.cwd();
-  appendFileSync(process.env.FAKE_AI_LOG, `${JSON.stringify({ tool, web, mcp, ...(mcpResult ? { mcpResult } : {}), args, prompt, cwd, cwdFiles: readdirSync(cwd), pid: process.pid })}\n`);
+  appendFileSync(process.env.FAKE_AI_LOG, `${JSON.stringify({ tool, web, mcp, ...(tool === "dsh" ? {patch:dshPatch()} : {}), ...(mcpResult ? { mcpResult } : {}), args, prompt, cwd, cwdFiles: readdirSync(cwd), pid: process.pid })}\n`);
 }
 
 const delay = reply.delayMs ?? 0;

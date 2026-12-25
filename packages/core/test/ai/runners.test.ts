@@ -25,6 +25,14 @@ function replay(parser: (line: string) => AiToolEvent[], sample: string): AiTool
 const ofType = <T extends AiToolEvent["type"]>(events: AiToolEvent[], type: T) => events.filter((event): event is Extract<AiToolEvent, { type: T }> => event.type === type);
 
 describe("A-1 三个工具的参数（docs/architecture.md 7.1 节）", () => {
+  it("AI-03 DeepSeek Harness 只固定已核对的模型，不传档位，默认配置保持不动", () => {
+    const model = "deepseek-flash";
+    const withModel = dsh.files(false, SCRATCH, undefined, { model })["dsh.patch.yml"] ?? "";
+    expect(parseYaml(withModel)).toContainEqual({ id: "agent-default-model", config: { provider: "deepseek-official", model } });
+    expect(withModel).not.toContain("effort");
+    expect(dsh.files(true, SCRATCH)["dsh.patch.yml"]).not.toContain("agent-default-model");
+  });
+
   it("A-1 Claude Code：关掉全部工具、不连别的 MCP、不存会话；联网时只放开 WebSearch、WebFetch", () => {
     expect(claude.args(false, SCRATCH, [])).toEqual([
       "-p",

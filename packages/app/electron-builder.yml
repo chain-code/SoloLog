@@ -14,6 +14,8 @@ asar: true
 extraResources:
   - from: ../mcp/dist/sololog-mcp.mjs
     to: mcp/sololog-mcp.mjs
+  - from: dist/site
+    to: site
 electronDownload:
   mirror: https://npmmirror.com/mirrors/electron/
 win:

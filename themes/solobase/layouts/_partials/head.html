@@ -1,0 +1,16 @@
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>{{ if not .IsHome }}{{ .Title }} · {{ end }}{{ site.Title }}</title>
+  {{ if ne .Kind "404" }}
+    <link rel="canonical" href="{{ .Permalink }}">
+    <meta property="og:title" content="{{ .Title }}">
+    <meta property="og:url" content="{{ .Permalink }}">
+  {{ end }}
+  <link rel="icon" href="{{ (resources.Get "logo.png").RelPermalink }}">
+  {{ range slice "compiled/main" "reading-tokens" "reading" "site" }}
+    {{ with resources.Get (printf "css/%s.css" .) | fingerprint }}
+      <link rel="stylesheet" href="{{ .RelPermalink }}">
+    {{ end }}
+  {{ end }}
+</head>

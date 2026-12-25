@@ -8,6 +8,20 @@ const WINDOWS = {
   script: "C:\\Users\\me\\AppData\\Local\\Programs\\SoloLog\\resources\\mcp\\sololog-mcp.mjs",
   available: true,
 };
+
+it("MCP-01 新登记的五种写法只把独立凭据放在环境并锁定本次资料根", () => {
+  const root = "C:\\docs\\资料库";
+  const token = "ab".repeat(32);
+  const commands = mcpCommandOf(WINDOWS, "win32", { root, token });
+  const client = JSON.parse(commands.json).mcpServers.sololog;
+  expect(client.args).toEqual([WINDOWS.script, "--vault", root]);
+  expect(client.env.SOLOBASE_MCP_TOKEN).toBe(token);
+  for (const value of [commands.claudeAdd, commands.codexAdd, commands.codexToml, commands.dshYaml]) {
+    expect(value).toContain("SOLOBASE_MCP_TOKEN");
+    expect(value).toContain("--vault");
+  }
+  expect(commands.warnings.join()).not.toContain(token);
+});
 const MAC = {
   command: "/Applications/SoloLog.app/Contents/MacOS/SoloLog",
   script: "/Applications/SoloLog.app/Contents/Resources/mcp/sololog-mcp.mjs",
@@ -66,7 +80,7 @@ describe("C-8 登记 MCP 的写法（docs/architecture.md 第 8 节）", () => {
     expect(parsed).toEqual({ mcpServers: { sololog: { command: WINDOWS.command, args: [WINDOWS.script], env: { ELECTRON_RUN_AS_NODE: "1" } } } });
   });
 
-  it("C-8 应用用的不是安装版默认的数据目录（开发模式）时，每种写法里都带上 SOLOLOG_DATA_DIR（M5 核查）", () => {
+  it("C-8 应用用的不是安装版默认的数据目录（开发模式）时，每种写法里都带上 SOLOLOG_DATA_DIR", () => {
     const dataDir = "C:\\Users\\me\\AppData\\Roaming\\SoloLog-dev";
     const result = mcpCommandOf({ ...WINDOWS, dataDir }, "win32");
     expect(result.claudeAdd).toContain(`--env ELECTRON_RUN_AS_NODE=1 --env "SOLOLOG_DATA_DIR=${dataDir}" --transport stdio`);

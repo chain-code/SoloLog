@@ -1,14 +1,16 @@
 <script setup lang="ts">
 import type { TreeNode } from "@sololog/core/contract";
 import { ElButton, ElTooltip, ElTree, type FilterNodeMethodFunction, type TreeInstance } from "element-plus";
-import { ChevronRight, FileText, Folder, Lock, Plus, Star, X } from "lucide-vue-next";
+import { ChevronRight, FileText, Folder, Lock, Star, X } from "lucide-vue-next";
+import FolderButton from "../../shell/FolderButton.vue";
 import { computed, nextTick, ref, watch } from "vue";
-import { collectAncestorKeys, directIndexPath, findNode, matchesKeyword } from "../../stores/treeUtils.ts";
+import type { AbilityNode } from "../../stores/ability.ts";
+import { collectAncestorKeys, directIndexPath, findNode, matchesKeyword, privateParent } from "../../stores/treeUtils.ts";
 
 /**
  * 目录树（L-1～L-6、L-13）：ElTree 负责展开收起、过滤、键盘操作、每层的缩进；这里接上 Hugo 目录的规则，
  * 画图标和每一层的参考线（docs/architecture.md 1.7 节）。第一层的目录加粗。
- * 结构操作随时可用（通用规则 10）：鼠标移到那一行时目录后面出现「＋」新建文章、文章后面出现「×」删除；
+ * 目录行「＋」在本目录新建文章或子目录，悬停文章时显示「×」删除；
  * 右键菜单、把文章拖到目录上移动（L-7～L-11）。
  */
 const props = defineProps<{
@@ -16,15 +18,21 @@ const props = defineProps<{
   activePath: string;
   openKeys: Set<string>;
   keyword: string;
+  files?: boolean;
+  draggableFile?: (node: AbilityNode) => boolean;
+  canMoveFile?: (from:AbilityNode,to:AbilityNode)=>boolean;
+  dropTarget?: (node: AbilityNode) => boolean;
+  selectedFolder?: string;
 }>();
 
 const emit = defineEmits<{
   expand: [key: string];
   collapse: [key: string];
   select: [path: string];
-  newDoc: [section: TreeNode];
   trash: [article: TreeNode];
-  menu: [node: TreeNode];
+  menu: [node: TreeNode, anchor?:HTMLElement];
+  folder: [node: AbilityNode];
+  receive: [node:AbilityNode];
   drop: [article: TreeNode, section: TreeNode];
   dropCancelled: [];
 }>();
@@ -51,7 +59,7 @@ const treeProps = {
   class: (data: unknown) => {
     const node = data as TreeNode;
     return {
-      "is-active": node.key === activeKey.value,
+      "is-active": node.key === (props.selectedFolder??activeKey.value),
       "contains-active": ancestorKeys.value.has(node.key),
       "is-top": topKeys.value.has(node.key),
     };
@@ -90,8 +98,15 @@ function iconOf(data: unknown) {
   return node.type === "article" ? FileText : node.special ? Star : Folder;
 }
 
-function onClick(data: unknown): void {
+function onClick(data: unknown, row: { expanded:boolean;expand:()=>void;collapse:()=>void }): void {
   const node = asNode(data);
+  if(props.files && node.type==="section"){
+    if((node as AbilityNode).item && !node.indexPath && row.expanded)row.collapse();
+    else row.expand();
+    if(node.indexPath)emit("select",node.indexPath);
+    else emit("folder",node as AbilityNode);
+    return;
+  }
   const indexPath = directIndexPath(node);
   if (indexPath) {
     emit("select", indexPath);
@@ -110,11 +125,14 @@ function onCollapse(data: unknown): void {
 
 /** L-9：只拖文章，只能放进目录里 */
 function allowDrag(node: { data: unknown }): boolean {
-  return asNode(node.data).type === "article";
+  const item = asNode(node.data);
+  return props.draggableFile ? props.draggableFile(item as AbilityNode) : item.type === "article";
 }
 
-function allowDrop(_dragging: unknown, drop: { data: unknown }, type: "prev" | "inner" | "next"): boolean {
-  return type === "inner" && asNode(drop.data).type === "section";
+function allowDrop(dragging: {data:unknown}, drop: { data: unknown }, type: "prev" | "inner" | "next"): boolean {
+  if(type!=="inner")return false;
+  return props.canMoveFile ? props.canMoveFile(dragging.data as AbilityNode,drop.data as AbilityNode)
+    : asNode(drop.data).type==="section";
 }
 
 /**
@@ -131,8 +149,20 @@ function onDrop(dragging: { data: unknown }, drop: { data: unknown }): void {
   }
 }
 
-function onContextMenu(_event: Event, data: unknown): void {
-  emit("menu", asNode(data));
+function onContextMenu(event: Event, data: unknown): void {
+  emit("menu", asNode(data),event.currentTarget as HTMLElement);
+}
+const over=ref("");
+function dragOver(event:DragEvent,node:AbilityNode){
+  if(!props.dropTarget?.(node))return;
+  event.preventDefault();
+  over.value=node.key;
+}
+function receive(event:DragEvent,node:AbilityNode){
+  over.value="";
+  if(!props.dropTarget?.(node))return;
+  event.preventDefault();
+  emit("receive",node);
 }
 </script>
 
@@ -148,7 +178,8 @@ function onContextMenu(_event: Event, data: unknown): void {
     :default-expanded-keys="expandedKeys"
     :auto-expand-parent="false"
     :filter-node-method="filterNode"
-    :empty-text="keyword.trim() ? '没有匹配的文章' : '内容仓库里还没有文章'"
+    :empty-text="files ? '没有匹配的文件' : keyword.trim() ? '没有匹配的文章' : '内容仓库里还没有文章'"
+    :expand-on-click-node="!files"
     draggable
     :allow-drag="allowDrag"
     :allow-drop="allowDrop"
@@ -168,7 +199,13 @@ function onContextMenu(_event: Event, data: unknown): void {
         class="tree-guide"
         :style="{ left: `${(depth - 1) * INDENT + GUIDE_OFFSET}px` }"
       />
-      <span class="tree-node">
+      <span
+        class="tree-node"
+        :class="{over:over===asNode(data).key}"
+        @dragover="dragOver($event,data)"
+        @dragleave="over=''"
+        @drop="receive($event,data)"
+      >
         <component
           :is="iconOf(data)"
           :class="['tree-icon', { section: asNode(data).type === 'section' }]"
@@ -178,30 +215,37 @@ function onContextMenu(_event: Event, data: unknown): void {
           :title="asNode(data).title"
         >{{ asNode(data).title }}</span>
         <ElTooltip
-          v-if="asNode(data).private"
-          :content="asNode(data).type === 'section' ? '目录页私有。目录里的文章要各自设为私有才不发布，发布前会检查' : '私有，不会发布到博客'"
+          v-if="asNode(data).private || privateParent(nodes, asNode(data).path ?? '')"
+          :content="asNode(data).private ? '私有，不参与发布' : '受上级私有目录限制'"
           placement="right"
           :show-after="300"
         >
           <Lock class="tree-lock" />
         </ElTooltip>
-        <span class="tree-actions">
+        <slot
+          v-if="asNode(data).type === 'section'"
+          name="create"
+          :node="asNode(data)"
+        >
+          <FolderButton
+            :row="asNode(data).path"
+            :title="asNode(data).title"
+          />
+        </slot>
+        <slot
+          v-if="files"
+          name="actions"
+          :node="asNode(data)"
+        />
+        <span
+          v-else-if="asNode(data).type==='article'"
+          class="tree-actions"
+        >
           <ElButton
-            v-if="asNode(data).type === 'section'"
             text
             size="small"
-            title="在这个目录下新建文章"
-            aria-label="新建文章"
-            @click.stop="emit('newDoc', asNode(data))"
-          >
-            <Plus />
-          </ElButton>
-          <ElButton
-            v-else
-            text
-            size="small"
-            title="删除这篇文章"
-            aria-label="删除文章"
+            :title="files ? '删除文件' : '删除这篇文章'"
+            :aria-label="files ? '删除文件' : '删除文章'"
             @click.stop="emit('trash', asNode(data))"
           >
             <X />
@@ -258,6 +302,7 @@ function onContextMenu(_event: Event, data: unknown): void {
   align-items: center;
   min-width: 0;
 }
+.tree-node.over { background:var(--accent-soft); outline:1px solid var(--accent); }
 
 .tree-icon {
   width: 15px;
@@ -287,7 +332,7 @@ function onContextMenu(_event: Event, data: unknown): void {
   color: var(--text-tertiary);
 }
 
-/* 「＋」「×」：鼠标移到这一行上才显示（通用规则 10） */
+/* 删除文章只在鼠标移到这一行上时显示。 */
 .tree-actions {
   display: none;
   flex: none;

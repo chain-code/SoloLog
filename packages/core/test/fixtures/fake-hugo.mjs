@@ -5,10 +5,18 @@
 // - 其余当作构建：往 FAKE_HUGO_DEST 写首页、每个不是草稿的页面（私有目录里没写 draft 的也写，Hugo 就是这样），和这次的搜索数据；
 //   页面文件的位置不带站点地址的路径部分。FAKE_HUGO_BUILD_DRAFTS=1 时草稿也构建（模拟 Hugo 配置里开了 buildDrafts）；
 //   参数里有 --fail 时构建失败；FAKE_HUGO_SLEEP 让构建先等一会儿。
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 const args = process.argv.slice(2);
+if (args[0] === "version") {
+  console.log(process.env.FAKE_HUGO_VERSION ?? "hugo v0.172.4+withdeploy windows/amd64");
+  process.exit(0);
+}
+if (existsSync("manifest.json") && existsSync("themes/solobase")) {
+  await import("./fake-site.mjs");
+  process.exit(0);
+}
 const baseUrl = process.env.FAKE_HUGO_BASEURL ?? "https://example.com/";
 const basePath = new URL(baseUrl).pathname;
 const drafts = JSON.parse(process.env.FAKE_HUGO_DRAFTS ?? "[]").map((page) => ({ ...page, draft: true }));

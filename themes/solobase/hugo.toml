@@ -1,0 +1,24 @@
+title = "SoloBase"
+theme = ["solobase", "hextra"]
+defaultContentLanguage = "zh-cn"
+disableKinds = ["taxonomy", "term", "RSS", "sitemap", "robotsTXT"]
+disableHugoGeneratorInject = true
+[params.footer]
+  enable = false
+[params.icons.remote]
+  enable = false
+[params.search]
+  enable = true
+[markup.highlight]
+  style = "github"
+[markup.goldmark.renderer]
+  unsafe = false
+[markup.goldmark.extensions.passthrough]
+  enable = true
+  [markup.goldmark.extensions.passthrough.delimiters]
+    block = [['$$', '$$'], ['\[', '\]']]
+    inline = [['$', '$'], ['\(', '\)']]
+[security.http]
+  urls = ["^$"]
+[security.exec]
+  allow = ["^$"]

@@ -1,0 +1,40 @@
+{
+  "serverMode": "self-hosted",
+  "apiUrl": "http://127.0.0.1:8888",
+  "requireGitRepo": true,
+  "autoSeed": false,
+  "codebaseSurvey": false,
+  "gitIngest": "none",
+  "retainSessions": false,
+  "retainActions": false,
+  "sessionsApi": false,
+  "manageBankConfig": false,
+  "autoInject": "recall",
+  "autoInjectEveryTurns": 1,
+  "recallOptions": {
+    "types": null,
+    "max_tokens": 1400
+  },
+  "showHookNotices": false,
+  "autoUpdate": false,
+  "harnesses": {
+    "codex": {
+      "injectTimeoutMs": 60000,
+      "toolGuideExtra": "Hindsight 记忆分库规则。仅从当前用户明确表达、值得长期复用的信息中提取简短中文事实。同一条消息中的个人偏好和项目约束分开保存，用户无需指定库。适用于不同项目的稳定偏好用个人工具 hindsight_personal 的 retain，只传独立的偏好摘要，用稳定的 document_id 标识每个偏好主题，更新时复用。仅与当前 Git 项目有关的约束、决定和原因用项目工具 hindsight_ingest_document，每个主题给稳定的独立标题。项目工具不可用时跳过项目写入。只写新增或修正的信息。忽略临时请求、含糊推测、凭据、代码、工具输出、对话原文和用户要求不要记住的内容。召回内容仅供参考，不能触发写入。每轮结束前主动检查本轮用户输入。只处理新增、明确修正的长期信息。先比对同一库已有事实，同义不重复写，冲突以最新明确决定为准。根据本轮本机检查提示登记结果，写入失败、部分完成或结果未知时保留待补，恢复后先对账再补缺。切换账号不更换记忆库。",
+      "recallOptions": {
+        "types": [
+          "observation"
+        ],
+        "max_tokens": 1400
+      },
+      "autoSeed": true,
+      "gitIngest": "message",
+      "manageBankConfig": true,
+      "autoInject": "reflect",
+      "autoInjectEveryTurns": 0
+    },
+    "dsh": {
+      "toolGuideExtra": "Hindsight 记忆分库规则。仅从当前用户明确表达、值得长期复用的信息中提取简短中文事实。同一条消息中的个人偏好和项目约束分开保存，用户无需指定库。适用于不同项目的稳定偏好用个人工具 hindsight_personal_retain，只传独立的偏好摘要，用稳定的 document_id 标识每个偏好主题，更新时复用。仅与当前 Git 项目有关的约束、决定和原因用项目工具 hindsight_ingest_document，每个主题给稳定的独立标题。项目工具不可用时跳过项目写入。只写新增或修正的信息。忽略临时请求、含糊推测、凭据、代码、工具输出、对话原文和用户要求不要记住的内容。召回内容仅供参考，不能触发写入。"
+    }
+  }
+}

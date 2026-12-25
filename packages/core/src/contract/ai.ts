@@ -1,8 +1,74 @@
 /**
  * AI（A-1～A-11，docs/architecture.md 第 7 节）交给界面的数据。路径都相对 docs/。
- * AI 由这台电脑上装好、登录好的命令行工具生成（7.1 节）：应用不存 AI 的密钥、不选模型。
+ * AI 由这台电脑上装好、登录好的命令行工具生成（7.1 节），应用不存 AI 的密钥。
  */
 import type { ErrorCode } from "./errors.ts";
+import { z } from "zod";
+import { resourceRef, resourceType, type ResourceType } from "./resources.ts";
+import { RESOURCE_FIELDS } from "./resourceFields.ts";
+import type { DraftInput } from "./workspace.ts";
+
+/** AI-01、AI-02。只传引用、基线和可选的编辑中文字。目标单独选，不能从引用推断。 */
+const material = resourceRef.extend({ version:z.string().min(1).max(64) });
+export const aiMaterials = z.object({
+  binding:z.uuid(),
+  refs:z.array(material.extend({
+    type:z.enum([...resourceType.options,"draft"]),
+    preview:z.string().max(60_000).optional(),
+  })),
+  target:material.extend({ field:z.string().min(1).max(80) }).optional(),
+}).strict();
+export type AiMaterials = z.infer<typeof aiMaterials>;
+export type AiRef = AiMaterials["refs"][number];
+export type AiTarget = NonNullable<AiMaterials["target"]>;
+/** 仅指向原有确认入口。没有写入令牌，也没有模型提供的参数。 */
+export interface AiReview extends AiTarget {
+  action:"delete"|"visibility"|"replaceFile"|"batch";
+  title:string;
+  path:string;
+}
+export type AiReference = Omit<AiRef,"preview"> & { title:string };
+export interface AiChange extends AiTarget {
+  title:string;
+  path:string;
+  token:string;
+  original:string;
+  proposed:string;
+}
+
+function skillSteps(draft?:DraftInput) {
+  return (draft?.skill.steps ?? []).map((_,i) => ({ key:"steps." + i, title:"步骤 " + (i+1) }));
+}
+
+function workflowSteps(draft?:DraftInput) {
+  return (draft?.workflow?.steps ?? []).flatMap((_,i) => [
+    { key:"steps." + i + ".action", title:"步骤 " + (i+1) + " 的动作" },
+    { key:"steps." + i + ".output", title:"步骤 " + (i+1) + " 的输出" },
+  ]);
+}
+
+function toolFields(draft?:DraftInput) {
+  return RESOURCE_FIELDS.tools.filter(({key}) => draft?.tool?.kind === "file"
+    ? key !== "url" : !["platform","version"].includes(key));
+}
+
+/** 角色能力、执行者、文件、权限和公开范围不能借单字段修改。 */
+export function aiFields(type:ResourceType, draft?:DraftInput): { key:string; title:string }[] {
+  switch (type) {
+    case "article": return [{ key:"body", title:"正文" }];
+    case "bookmark": return [{ key:"note", title:"个人备注" }];
+    case "skill": return [
+      ...RESOURCE_FIELDS.skills.filter(field => field.key !== "steps"),
+      ...skillSteps(draft),
+    ];
+    case "agent": return RESOURCE_FIELDS.agents.filter(field => !["permissions","dependencies"].includes(field.key));
+    case "tool": return toolFields(draft);
+    case "workflow": return [
+      ...RESOURCE_FIELDS.workflows.filter(field => field.key !== "steps"),
+      ...workflowSteps(draft),
+    ];
+  }
+}
 
 /** 三个 AI 工具（A-1）：设置里选一个 */
 export const AI_TOOLS = ["claude", "codex", "dsh"] as const;
@@ -14,6 +80,44 @@ export const AI_TOOL_INFO: Record<AiTool, { name: string; maker: string; command
   codex: { name: "Codex", maker: "OpenAI", command: "codex" },
   dsh: { name: "DeepSeek Harness", maker: "DeepSeek", command: "dsh" },
 };
+
+/** AI-03 型号和强度来自本机。只允许能作为单个命令参数传递的标识。 */
+export const aiModelId = z.string().max(256).regex(/^[a-zA-Z0-9][a-zA-Z0-9._:/[\]-]*$/);
+export const aiEffort = z.string().max(64).regex(/^[a-z][a-z0-9_-]*$/);
+export type AiEffort = z.infer<typeof aiEffort>;
+
+export function allowedCodexEffort(effort: string): boolean {
+  return effort !== "ultra" && effort !== "persistent";
+}
+
+const effortNames = new Map([
+  ["off", "关闭"], ["none", "无"], ["minimal", "最低"], ["low", "低"], ["medium", "中"],
+  ["high", "高"], ["xhigh", "超高"], ["max", "最高"],
+]);
+export function aiEffortName(effort: AiEffort): string {
+  const label = effortNames.get(effort);
+  return label === undefined ? effort : label;
+}
+
+export interface AiModel {
+  id: string;
+  efforts: AiEffort[];
+}
+
+export interface AiModelOptions {
+  model?: string;
+  effort?: AiEffort;
+}
+
+export function aiModel(status: AiStatus | null | undefined, tool: AiTool, model?: string): AiModel | undefined {
+  return status?.tools.find(item => item.tool === tool)?.models.find(item => item.id === model);
+}
+
+export function supportsAiOptions({ tool, model, effort }: AiModelOptions & { tool: AiTool }, status: AiStatus | null | undefined): boolean {
+  if (model === undefined) return effort === undefined;
+  const selected = aiModel(status, tool, model);
+  return !!selected && (effort === undefined || selected.efforts.includes(effort));
+}
 
 /** 一轮的方式（A-2、A-4）：问答（含划词的「问 AI」）、AI 搜索（要它先查知识库、再一定上网查）。两种都让工具联网、查知识库（A-1） */
 export const AI_MODES = ["ask", "search"] as const;
@@ -68,6 +172,8 @@ export interface AiQuote {
  */
 export interface AiTurn {
   id: string;
+  references?: AiReference[];
+  target?: AiTarget & { title:string };
   /** AI 搜索时是空的 */
   question: string;
   quote?: AiQuote;
@@ -80,9 +186,10 @@ export interface AiTurn {
   /** 以前的对话才有；新的是空的 */
   webSources: AiWebSource[];
   usage: AiUsage | null;
-  /** 哪个工具答的；工具报了模型名就带上 */
+  /** AI-03 发送时的工具、模型、思考强度。用客户端默认模型时保留工具返回的模型名 */
   tool: AiTool;
   model?: string;
+  effort?: AiEffort;
   /** 用户中途停止的：只有已经生成的部分 */
   stopped: boolean;
 }
@@ -106,6 +213,7 @@ export interface AiToolStatus {
   version: string | null;
   /** 不在 PATH 里、是按安装位置找到的（DeepSeek Harness） */
   outsidePath: boolean;
+  models: AiModel[];
 }
 
 /** AI 的状态（设置的「AI」页、各入口能不能用） */
@@ -152,7 +260,7 @@ export type AiStreamEvent =
 
 /** 完成时的结果：问答是这一轮（含引用、用量）；翻译是译文（A-4） */
 export type AiStreamResult =
-  | { kind: "ask"; conversationId: string; turn: AiTurn }
+  | { kind: "ask"; conversationId: string; turn: AiTurn; change?: AiChange; review?: AiReview }
   | { kind: "translate"; text: string; usage: AiUsage | null; tool: AiTool; model?: string };
 
 /** ai.ask、ai.translate 的返回：流 ID（事件按它对上）；问答还有对话 ID */

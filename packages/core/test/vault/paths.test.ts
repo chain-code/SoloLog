@@ -3,15 +3,16 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { AppError } from "../../src/contract/errors.ts";
 import { resolveVaultAsset } from "../../src/vault/assets.ts";
-import { contentTypeOf, isInsideRoot, normalizeRelPath } from "../../src/vault/paths.ts";
+import { imageContentType, isMarkdownPath, isInsideRoot, normalizeRelPath } from "../../src/vault/paths.ts";
 import { cleanupTempDirs, tempDir } from "../helpers.ts";
 
 afterEach(cleanupTempDirs);
 
-describe("K-4 文件类型白名单（改写自旧版 Rust 的测试）", () => {
+describe("K-4 文件类型白名单", () => {
   it("K-4 允许 Markdown 和 Marko 用到的图片类型", () => {
+    expect(isMarkdownPath("article.MD")).toBe(true);
+    expect(imageContentType("article.md")).toBeNull();
     const cases: Array<[string, string]> = [
-      ["article.md", "text/markdown; charset=utf-8"],
       ["image.svg", "image/svg+xml"],
       ["image.png", "image/png"],
       ["image.JPG", "image/jpeg"],
@@ -22,13 +23,14 @@ describe("K-4 文件类型白名单（改写自旧版 Rust 的测试）", () => 
       ["image.avif", "image/avif"],
     ];
     for (const [file, expected] of cases) {
-      expect(contentTypeOf(file)).toBe(expected);
+      expect(imageContentType(file)).toBe(expected);
     }
   });
 
   it("K-4 拒绝白名单以外的类型", () => {
     for (const file of ["script.js", "page.html", "archive.zip", "secret", "image.ico", "a.constructor"]) {
-      expect(contentTypeOf(file)).toBeNull();
+      expect(imageContentType(file)).toBeNull();
+      expect(isMarkdownPath(file)).toBe(false);
     }
   });
 });
@@ -60,7 +62,7 @@ describe("通用规则 4 路径整理", () => {
   });
 });
 
-describe("K-4 资源的真实位置（改写自旧版 Rust 的测试）", () => {
+describe("K-4 资源的真实位置", () => {
   async function vaultWithDocs(): Promise<{ vault: string; docs: string }> {
     const vault = await tempDir("assets");
     const docs = path.join(vault, "docs");
@@ -89,14 +91,23 @@ describe("K-4 资源的真实位置（改写自旧版 Rust 的测试）", () => 
     await expect(resolveVaultAsset(vault, "docs/folder.png")).rejects.toMatchObject({ code: "bad_request" });
   });
 
-  it("K-4 拒绝指向 docs 外面的链接", async (context) => {
+  it("K-4 拒绝经目录链接读取 docs 外的图片", async () => {
+    const { vault, docs } = await vaultWithDocs();
+    const outside = path.join(vault, "outside");
+    await fs.mkdir(outside);
+    await fs.writeFile(path.join(outside, "picture.png"), "outside");
+    await fs.symlink(outside, path.join(docs, "images"), process.platform === "win32" ? "junction" : "dir");
+    await expect(resolveVaultAsset(vault, "docs/images/picture.png")).rejects.toMatchObject({ code: "bad_request" });
+  });
+
+  it("K-4 拒绝指向 docs 外的图片文件链接", async (context) => {
     const { vault, docs } = await vaultWithDocs();
     const outside = path.join(vault, "outside.png");
     await fs.writeFile(outside, "outside");
     try {
       await fs.symlink(outside, path.join(docs, "linked.png"), "file");
-    } catch {
-      // Windows 上没开开发者模式时不能建符号链接，和旧版一样跳过
+    } catch (error) {
+      if (process.platform !== "win32" || (error as NodeJS.ErrnoException).code !== "EPERM") throw error;
       context.skip();
     }
     await expect(resolveVaultAsset(vault, "docs/linked.png")).rejects.toMatchObject({ code: "bad_request" });

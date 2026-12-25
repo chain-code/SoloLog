@@ -1,9 +1,13 @@
+import path from "node:path";
 import dayjs from "dayjs";
-import { AppError } from "../contract/errors.ts";
+import { AppError, errorMessage } from "../contract/errors.ts";
 import { hasStagedChanges, requireBranch, requireGitRepo, runGit } from "../git/git.ts";
-import { splitCommandLine } from "../jobs/process.ts";
+import { requireLegacyDelivery } from "../git/isolation.ts";
+import { commandNotFound, resolveProgram, runStreaming, splitCommandLine } from "../jobs/process.ts";
 import type { JobContext, JobOutcome } from "../jobs/runner.ts";
-import { isDirectory } from "../util/fsx.ts";
+import { fieldError } from "../settings/vaultCheck.ts";
+import { SITE_VERSIONS, verifyTheme } from "../site/bundle.ts";
+import { isDirectory, isFile } from "../util/fsx.ts";
 import {
   basePathsOf,
   buildsDrafts,
@@ -17,6 +21,7 @@ import {
 } from "./privateCheck.ts";
 
 export interface PublishInput {
+  vaultRoot?: string;
   hugoRoot: string;
   deployRoot: string;
   /** C-4 的构建命令，默认 hugo */
@@ -26,6 +31,77 @@ export interface PublishInput {
 
 /** 修改时间的误差：构建开始前这么久以内写的也算这次构建生成的 */
 const MTIME_SLACK_MS = 1000;
+
+/** CFG-03 只运行 Hugo 构建。工程、主题和输出目录不能由参数替换。 */
+export function buildArgs(command: string): string[] {
+  const argv = splitCommandLine(command);
+  if (!argv[0]) throw fieldError("buildCommand", "构建命令不能为空");
+  if (buildsDrafts(argv)) {
+    throw fieldError("buildCommand", "构建命令会把私有文章构建进站点");
+  }
+  const redirected = /^--(?:source|config|configDir|contentDir|themesDir|theme|destination|publishDir|environment)(?:=|$)|^-[^-]*[scdte]/;
+  if (hugoProgram(argv) !== argv[0] || argv.slice(1).some((arg) => !arg.startsWith("-") || redirected.test(arg))) {
+    throw fieldError("buildCommand", "请使用 Hugo 构建命令，不能直接部署或指定其他工程、主题和输出目录");
+  }
+  return argv;
+}
+
+/** CFG-03 不执行构建，也不加载工程提供的脚本。只向选定的 Hugo 询问版本。 */
+export async function checkSite(input: PublishInput, themePath: string, branch: string) {
+  const [program] = buildArgs(input.buildCommand);
+  const info: string[] = [];
+  const problems: string[] = [];
+  if (!(await isHugoProject(input.hugoRoot))) problems.push("请选择含 Hugo 配置的工程目录");
+  if (!branch) problems.push("请填写部署仓库目录和部署仓库地址");
+  else info.push("部署分支 " + branch);
+  await checkHugo(program, input.hugoRoot || process.cwd(), info, problems);
+  try {
+    const theme = await verifyTheme(themePath);
+    info.push("SoloBase " + theme.version + " · Hextra " + theme.hextra);
+  } catch (error) {
+    problems.push("主题包检查失败，" + errorMessage(error));
+  }
+  const ok = problems.length === 0;
+  return { ok, message: [...info, ...problems, ...(ok ? ["版本与主题包匹配"] : [])].join("\n") };
+}
+
+async function checkHugo(program: string, cwd: string, info: string[], problems: string[]) {
+  try {
+    const resolved = await resolveProgram(program, undefined, cwd);
+    if (!resolved) throw commandNotFound(program);
+    info.push(resolved);
+    const { exitCode, stdout } = await runStreaming(resolved, ["version"], { cwd, signal: AbortSignal.timeout(10_000) });
+    const actual = stdout.split(/\r?\n/)[0].trim();
+    if (actual) info.push(actual);
+    if (exitCode || !compatibleHugo(actual, SITE_VERSIONS.hugo)) problems.push("需要 Hugo " + SITE_VERSIONS.hugo);
+  } catch (error) {
+    problems.push(errorMessage(error) + "，需要 Hugo " + SITE_VERSIONS.hugo);
+  }
+}
+
+async function isHugoProject(root: string) {
+  if (!root) return false;
+  if (await isDirectory(path.join(root, "config"))) return true;
+  for (const name of ["hugo", "config"]) {
+    for (const suffix of ["toml", "yaml", "yml", "json"]) {
+      if (await isFile(path.join(root, name + "." + suffix))) return true;
+    }
+  }
+  return false;
+}
+
+export function compatibleHugo(output: string, target: string) {
+  const [version, variant] = target.split("+");
+  const build = /^hugo\s+(v\d+\.\d+\.\d+)(?:-[\w.-]+)?((?:\+[\w.-]+)+)(?:\s|$)/i.exec(output);
+  return build?.[1] === version && build[2].split("+").includes(variant);
+}
+
+/** IN-01 切库不会改变 Hugo 工程的挂载，content 仍可能指向上一个资料根。 */
+async function checkLegacyInputs({ vaultRoot, hugoRoot }: PublishInput): Promise<void> {
+  if (vaultRoot) await requireLegacyDelivery(vaultRoot);
+  const content = path.join(hugoRoot, "content");
+  if (await isDirectory(content)) await requireLegacyDelivery(content);
+}
 
 /**
  * 一键发布（P-4、P-5，docs/architecture.md 5.4 节）：在 Hugo 工程里构建 → 私有检查（hugo list all）→ 部署仓库 add、commit、push。
@@ -44,16 +120,11 @@ export async function runPublish(context: JobContext, input: PublishInput): Prom
   }
   await requireGitRepo(deployRoot, "部署仓库", "deployRepoPath");
   await requireBranch(deployRoot, "部署仓库");
-  const commandLine = input.buildCommand.trim() || "hugo";
-  const argv = splitCommandLine(commandLine);
+  const commandLine = input.buildCommand.trim();
+  const argv = buildArgs(commandLine);
   const [program, ...args] = argv;
-  if (!program) {
-    throw new AppError("not_configured", "构建命令是空的，请先在设置里填写", { setting: "buildCommand" });
-  }
-  if (buildsDrafts(argv)) {
-    return { status: "failed", message: "构建命令会把私有文章构建进站点" };
-  }
 
+  await checkLegacyInputs(input);
   context.stage("build");
   const builtAfter = Date.now() - MTIME_SLACK_MS;
   await context.run(program, args, { cwd: hugoRoot, display: commandLine });

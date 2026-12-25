@@ -25,3 +25,19 @@ jobs:
       - run: node node_modules/electron/install.js
       - run: npm run check
       - run: npm test
+      - name: WEB-01 预备固定 Hugo 和 Chromium
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fLsS --retry 3 https://github.com/gohugoio/hugo/releases/download/v0.172.4/hugo_withdeploy_0.172.4_darwin-universal.pkg -o hugo.pkg
+          echo '28613bbd38361dec88ff05294199ed885834956ec78b4878fd39f39b28ace704  hugo.pkg' | shasum -a 256 -c -
+          pkgutil --expand-full hugo.pkg hugo-unpacked
+          binary=$(find "$RUNNER_TEMP/hugo-unpacked" -type f -name hugo -print -quit)
+          test -x "$binary"
+          echo "HUGO_BIN=$binary" >> "$GITHUB_ENV"
+          cd "$GITHUB_WORKSPACE"
+          node node_modules/@playwright/test/cli.js install chromium --only-shell
+      - name: WEB-01 离线构建与只读浏览
+        if: runner.os == 'macOS'
+        run: npm run test:site

@@ -11,6 +11,20 @@ export async function tempDir(name = "test"): Promise<string> {
   return dir;
 }
 
+const FAKE_HUGO = path.join(import.meta.dirname,"fixtures","fake-hugo.mjs");
+/** 在临时目录里放一个叫 hugo 的可执行文件（Windows 上是 hugo.cmd），转给 fake-hugo.mjs */
+export async function fakeHugoBin(): Promise<string> {
+  const bin = await tempDir("bin");
+  if (process.platform === "win32") {
+    const shim = path.join(bin, "hugo.cmd");
+    await fs.writeFile(shim, `@"${process.execPath}" "${FAKE_HUGO}" %*\r\n`);
+    return shim;
+  }
+  const shim = path.join(bin, "hugo");
+  await fs.writeFile(shim, `#!/bin/sh\nexec "${process.execPath}" "${FAKE_HUGO}" "$@"\n`, { mode: 0o755 });
+  return shim;
+}
+
 export async function cleanupTempDirs(): Promise<void> {
   while (created.length > 0) {
     const dir = created.pop();

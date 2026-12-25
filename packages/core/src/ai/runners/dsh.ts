@@ -1,6 +1,6 @@
 import path from "node:path";
-import type { AiToolEvent } from "../../contract/ai.ts";
-import { jsonObjectOf } from "../../util/text.ts";
+import type { AiModel, AiModelOptions, AiToolEvent } from "../../contract/ai.ts";
+import { isPlainObject, jsonObjectOf } from "../../util/text.ts";
 import { type McpServer, NOTE_TOOL_PREFIX, noteActivity, NOTES_SERVER } from "./notes.ts";
 
 /**
@@ -13,7 +13,7 @@ import { type McpServer, NOTE_TOOL_PREFIX, noteActivity, NOTES_SERVER } from "./
  *   大的工具结果（长文章、大网页）它另存的全文放进这次的临时目录（默认放在系统的临时目录里、留 30 天）。
  * - 打开 credentials：headless 默认不读存好的凭据，不打开的话用户在它的 Models 页填的 key 用不上。
  * 插件的 id 按 `--dump-config` 找的（写错的 id 它不报错）。实测办法：`DSH_HOME` 指到临时目录、接口指到本机的假服务，
- * 看它发出来的请求：不联网时没有工具，联网时只有 web_search、web_fetch，问答时再加上知识库的三个；结束后磁盘上没有提示词。
+ * 看它发出来的请求：不联网时没有工具，联网时只有 web_search、web_fetch，问答时再接入只读知识库；结束后磁盘上没有提示词。
  */
 const PATCH_FILE = "dsh.patch.yml";
 /** MCP 服务最多等它启动这么久：不设的话卡住的服务要等两次 60 秒（启动完之前它一行都不输出），先撞上「一直没有输出」 */
@@ -44,6 +44,17 @@ const COMMON = [...switched([...NO_TOOLS, ...NO_TRACE], true), ...switched(["cre
 /** 字符串都写成 JSON 的样子（也是 YAML 的双引号字符串）：路径里的反斜杠、空格、引号都不用另外处理 */
 const q = (value: string) => JSON.stringify(value);
 
+function defaultModel({ model, effort }: AiModelOptions): string[] {
+  if (!model) return [];
+  return [
+    "- id: agent-default-model",
+    "  config:",
+    "    provider: deepseek-official",
+    `    model: ${q(model)}`,
+    ...(effort ? [`    reasoningEffort: ${q(effort)}`] : []),
+  ];
+}
+
 /** 插进去的 MCP 客户端（dsh-mcp-client）：起不来时它照样回答，只是没有知识库的工具 */
 function notesServer(mcp: McpServer): string[] {
   return [
@@ -63,10 +74,11 @@ function notesServer(mcp: McpServer): string[] {
 }
 
 /** 拉起前写进这次的临时目录（scratch）的文件：叠加的配置 */
-export function files(web: boolean, scratch: string, mcp?: McpServer): Record<string, string> {
+export function files(web: boolean, scratch: string, mcp?: McpServer, options: AiModelOptions = {}): Record<string, string> {
   const lines = [
     web ? `# SoloLog：只留网页搜索、抓取${mcp ? "和知识库" : ""}，不留会话` : "# SoloLog：没有工具、不留会话",
     ...COMMON,
+    ...defaultModel(options),
     ...(web ? [] : switched(["tool-web"], true)),
     ...(mcp ? notesServer(mcp) : []),
     "- id: spill-local",
@@ -83,6 +95,36 @@ export function args(_web: boolean, scratch: string): string[] {
 }
 
 export const versionArgs = ["-V"];
+
+function field(node: unknown, ...keys: string[]): unknown {
+  return keys.reduce<unknown>((item, key) => isPlainObject(item) ? item[key] : undefined, node);
+}
+
+function entries(node: unknown, ...keys: string[]): Record<string, unknown>[] {
+  const items = field(node, ...keys);
+  return Array.isArray(items) ? items.filter(isPlainObject) : [];
+}
+
+function effortValues(schema: unknown): string[] {
+  return entries(schema, "anyOf").flatMap((option) => typeof option.const === "string" ? [option.const] : effortValues(option));
+}
+
+/** headless 的配置编号随插件变化。只沿官方 API key 插件的本地引用取模型和档位，排除账号线路。 */
+export function models(stdout: string): AiModel[] {
+  const defs = jsonObjectOf(stdout)?.$defs;
+  const provider = entries(defs, "entry", "allOf").find((item) =>
+    field(item, "if", "properties", "name", "const") === "@deepseek-ai/dsh-llm-deepseek-api-key",
+  );
+  const configs = entries(provider, "then", "properties", "config", "anyOf");
+  return configs.flatMap(({ $ref }) => {
+    const key = typeof $ref === "string" && /^#\/\$defs\/([^/]+)$/.exec($ref)?.[1];
+    if (!key) return [];
+    return entries(defs, key, "anyOf").flatMap(({ properties }) => {
+      const efforts = effortValues(field(properties, "reasoningEffort"));
+      return entries(properties, "models", "default").flatMap(({ id }) => typeof id === "string" ? [{ id, efforts }] : []);
+    });
+  });
+}
 
 /** 命令行方式要用 DeepSeek 的 API key（A-1）：缺 key、走账号线路时说清楚去哪里配 */
 const KEY_HINT =

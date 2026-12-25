@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import type { ChangeEntry, ChangesView, FileDiff } from "@sololog/core/contract";
-import { ElAlert, ElButton, ElDialog, ElSkeleton, ElTag } from "element-plus";
+import type { ChangeEntry, FileDiff, UploadApproval, UploadReview } from "@sololog/core/contract";
+import { ElAlert, ElButton, ElDialog, ElRadio, ElRadioGroup, ElSkeleton, ElTag } from "element-plus";
 import { computed, ref, watch } from "vue";
 import { api, messageOf } from "../../api/index.ts";
 import DiffView from "../../components/DiffView.vue";
 import { textPatch } from "../../components/textPatch.ts";
+import { useDocStore } from "../../stores/doc.ts";
+import { useWorkspaceStore } from "../../stores/workspace.ts";
 
 /**
  * P-3 未上传的改动：内容仓库里还没提交的文件，新增、修改、删除、改名各有标记；点一个看差异（新增的显示全文）。
@@ -20,13 +22,26 @@ const KINDS: Record<ChangeEntry["kind"], { label: string; type: "success" | "war
   conflicted: { label: "冲突", type: "danger" },
 };
 
-const view = ref<ChangesView | null>(null);
+const view = ref<UploadReview | null>(null);
 const loading = ref(false);
 const error = ref("");
+const access = ref<UploadApproval["access"]>();
+const blocked = computed(() => access.value === "public" && !!view.value?.sensitive.length);
+const approval = computed<UploadApproval | undefined>(() => {
+  if (loading.value || !access.value || !view.value?.token || view.value.problems.length || blocked.value) return;
+  return { token: view.value.token, access: access.value };
+});
+defineExpose({ approval });
 
 async function load(): Promise<void> {
   loading.value = true;
+  access.value = undefined;
+  view.value = null;
   try {
+    if (!await useWorkspaceStore().flush() || !await useDocStore().flushBeforeLeave()) {
+      error.value = "请先保存编辑内容，再刷新上传清单";
+      return;
+    }
     view.value = await api.git.changes.query();
     error.value = "";
   } catch (failure) {
@@ -50,7 +65,7 @@ async function showDiff(entry: ChangeEntry): Promise<void> {
   diff.value = null;
   diffError.value = "";
   try {
-    diff.value = await api.git.diff.query({ path: entry.path });
+    diff.value = await api.git.diff.query({ path: entry.path, scope: entry.scope ?? "worktree" });
   } catch (failure) {
     diffError.value = messageOf(failure, "读取差异失败");
   }
@@ -71,6 +86,12 @@ const patch = computed(() => {
 
 <template>
   <section class="changes">
+    <p
+      v-if="view?.remote"
+      class="note target"
+    >
+      {{ view.branch }} → {{ view.remote }} · {{ view.destination }}
+    </p>
     <header class="changes-head">
       <span class="changes-title">
         未上传的改动<template v-if="view">（{{ view.entries.length }} 个）</template>
@@ -107,7 +128,7 @@ const patch = computed(() => {
     >
       <li
         v-for="entry in view.entries"
-        :key="entry.path"
+        :key="entry.scope + ':' + entry.path"
       >
         <button
           type="button"
@@ -122,6 +143,7 @@ const patch = computed(() => {
             {{ KINDS[entry.kind].label }}
           </ElTag>
           <span class="path">{{ entry.from ? `${entry.from} → ${entry.path}` : entry.path }}</span>
+          <span class="scope">{{ entry.scope === 'index' ? '已暂存' : '工作区' }}</span>
         </button>
       </li>
     </ul>
@@ -131,6 +153,58 @@ const patch = computed(() => {
     >
       另有 {{ view.ahead }} 个提交还没推送，上传时一起推送
     </p>
+    <div
+      v-if="view?.pending.length"
+      class="pending"
+    >
+      <details
+        v-for="item in view.pending"
+        :key="item.commit"
+      >
+        <summary>{{ item.commit.slice(0, 12) }} · {{ item.paths.length }} 个文件</summary>
+        <p
+          v-for="file in item.paths"
+          :key="file"
+          class="note"
+        >
+          {{ file }}
+        </p>
+      </details>
+    </div>
+    <p
+      v-if="view?.problems.length"
+      class="note error"
+    >
+      {{ view.problems.join("、") }}
+    </p>
+    <template v-else-if="view?.token">
+      <p class="note">
+        请核实本次地址、分支与待推范围。无法确认时请停止上传。
+      </p>
+      <ElRadioGroup
+        v-model="access"
+        aria-label="源仓库访问范围"
+      >
+        <ElRadio value="private">
+          已核实仅本人或授权人员可访问
+        </ElRadio>
+        <ElRadio value="public">
+          已核实为公开仓库
+        </ElRadio>
+      </ElRadioGroup>
+      <p
+        v-if="access === 'public'"
+        class="note"
+      >
+        任何人都能从公开 Git 仓库读取私有文章及其提交历史。文章的私有标记只限制 Hugo 发布。
+      </p>
+      <p
+        v-if="blocked"
+        class="note error"
+      >
+        公开仓库不能接收其他私有资料或敏感历史。请核对 {{ view.sensitive.join("、") }}
+      </p>
+    </template>
   </section>
 
   <ElDialog
@@ -152,12 +226,19 @@ const patch = computed(() => {
       :rows="6"
       animated
     />
-    <p
+    <section
       v-else-if="diff.binary"
       class="note"
     >
-      二进制文件（图片等），不显示差异
-    </p>
+      二进制只比较版本、大小和 SHA-256。上传会包含文件本体。
+      <p
+        v-for="(record, i) in [diff.before, diff.after]"
+        :key="i"
+        class="target"
+      >
+        {{ i ? "变更后" : "变更前" }} · {{ record ? record.version + ' · ' + record.size + ' 字节 · ' + record.digest : '无文件' }}
+      </p>
+    </section>
     <p
       v-else-if="diff.tooLarge"
       class="note"
@@ -181,6 +262,27 @@ const patch = computed(() => {
 <style scoped>
 .changes {
   margin-bottom: 12px;
+  max-height: 39vh;
+  overflow: auto;
+}
+
+.target, .note.error, .pending {
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.pending, .scope {
+  color: var(--text-secondary);
+  font-size: var(--font-size-small);
+}
+
+.pending summary {
+  cursor: pointer;
+}
+
+.scope {
+  flex: none;
+  margin-left: auto;
 }
 
 .changes-head {

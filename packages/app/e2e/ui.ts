@@ -1,4 +1,4 @@
-import { type ElectronApplication, expect, type Page } from "@playwright/test";
+import { type ElectronApplication, expect, type Page, type Locator } from "@playwright/test";
 
 /** 正则：整段文字就是 text（两头可以有空白） */
 export function exact(text: string): RegExp {
@@ -22,17 +22,24 @@ export function saveStatus(window: Page) {
   return window.locator(".toolbar .save-status");
 }
 
-/** 点工具栏上的「设置」（U-2），返回设置窗口 */
+/** 点主导航的「设置」（WS-02），返回设置窗口 */
 export async function openSettings(window: Page) {
-  await window.locator(".toolbar").getByRole("button", { name: "设置", exact: true }).click();
+  await window.locator(".sb-nav").getByRole("button", { name: "设置", exact: true }).click();
   const dialog = window.getByRole("dialog", { name: "设置" });
   await dialog.waitFor();
   return dialog;
 }
 
-/** 命令面板的输入框（S-5；工具栏上有个同名的按钮） */
+/** 命令面板的输入框（S-5） */
 export function paletteInput(window: Page) {
   return window.getByRole("textbox", { name: "命令面板" });
+}
+
+/** 只重读知识库，避免误用全库重读命令。 */
+export async function reloadLibrary(window: Page) {
+  await window.keyboard.press(process.platform === "darwin" ? "Meta+Shift+P" : "Control+Shift+P");
+  await paletteInput(window).fill("重新加载知识库");
+  await paletteInput(window).press("Enter");
 }
 
 /** 把窗口的内容区改成这么大 */
@@ -152,4 +159,25 @@ export async function typeAtEnd(window: Page, text: string): Promise<void> {
   await window.locator(".reader .ProseMirror").click();
   await window.keyboard.press("Control+End");
   await window.keyboard.type(text);
+}
+
+// 原生菜单不在 DOM 内。截获这一次菜单弹出，点选它实际注册的条目。
+export async function choose(app:ElectronApplication, row:Locator, label:string) {
+  await app.evaluate(({ Menu }, choice) => {
+    const original = Menu.prototype.popup;
+    Menu.prototype.popup = function(options) {
+      Menu.prototype.popup = original;
+      const item = this.items.find(entry => entry.label === choice);
+      if (item) Reflect.apply(item.click, item, []);
+      options?.callback?.();
+    };
+  }, label);
+  await row.click({ button:"right" });
+}
+
+/** CAP-01 原有六类资料仍可从首页直达。 */
+export async function openOriginals(page:Page,title:string,selected=title){
+  await page.getByRole("button",{name:"首页",exact:true}).click();
+  await page.locator(".sb-home .sb-card b").filter({hasText:exact(title)}).click();
+  await expect(page.locator(".toolbar .title")).toHaveText(selected);
 }

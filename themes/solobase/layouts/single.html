@@ -1,0 +1,4 @@
+{{ define "main" }}
+  {{ if .Params.card }}{{ partial "solobase/bookmark" . }}
+  {{ else }}{{ partial "solobase/resource" . }}{{ end }}
+{{ end }}

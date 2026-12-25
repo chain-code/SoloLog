@@ -1,9 +1,12 @@
 import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as programs from "../../src/jobs/process.ts";
 import { dshInstallPaths, findTool, findTools, runTool } from "../../src/ai/tools.ts";
 import type { AiActivity, AiTool } from "../../src/contract/ai.ts";
 import { cleanupTempDirs, fakeAiTool, tempDir } from "../helpers.ts";
+import { capabilities, installationProbe } from "../../src/ai/install.ts";
+import { projectModel } from "../../src/ai/project.ts";
 
 /** 假工具每次被拉起时记下的（fake-ai-cli.mjs） */
 interface Call {
@@ -82,6 +85,32 @@ function alive(pid: number): boolean {
     return false;
   }
 }
+
+it("PROJ-02 三种客户端只收取选中的证据，禁用网页和文库连接，不以项目为工作目录", async () => {
+  const status = {tool:"codex" as const, tools:await findTools(dataDir, command)};
+  const ask = projectModel(dataDir, async () => status);
+  const signal = new AbortController().signal;
+  const prompt = "仅本次证据";
+  await script({ text:"项目预览" });
+  for (const tool of ["claude","codex","dsh"] as const) {
+    expect(await ask({ tool,prompt,signal })).toBe("项目预览");
+  }
+  const log = await calls();
+  expect(log.length).toBe(3);
+  for (const call of log) {
+    expect(call.prompt).toBe(prompt);
+    expect(call.web).toBe(false);
+    expect(call.args.join(" ")).not.toContain("--vault");
+    expect(existsSync(call.cwd)).toBe(false);
+  }
+  await expect(ask({ tool:"dsh",effort:"high",prompt,signal })).rejects.toThrow(/强度/);
+  await expect(ask({ tool:"codex",prompt,signal:AbortSignal.abort() })).rejects.toMatchObject({code:"cancelled"});
+  await expect(ask({tool:"codex",model:"codex-local-test",effort:"high",prompt,signal})).rejects.toThrow(/强度/);
+  expect(await calls()).toHaveLength(3);
+  expect(await ask({tool:"codex",model:"codex-local-test",effort:"xhigh",prompt,signal})).toBe("项目预览");
+  expect((await calls()).at(-1)?.args).toContain("model_reasoning_effort=xhigh");
+  await expect(projectModel(dataDir,async () => ({tool:"claude",tools:[]}))({ tool:"claude",prompt,signal })).rejects.toMatchObject({ code:"command_not_found" });
+});
 
 describe("拉起 AI 工具（A-1、A-2，docs/architecture.md 7.1 节）", () => {
   it("A-1 提示词从标准输入给；工作目录是数据目录下新建的空临时目录，用完删掉；三个工具的回答、用量都翻成统一的样子", async () => {
@@ -212,11 +241,21 @@ describe("找 AI 工具（A-1）", () => {
   it("A-1 测试用的假工具：三个工具都用它；版本从 --version（dsh 是 -V）的输出里取", async () => {
     expect(await findTool("dsh", command)).toEqual({ path: command, outsidePath: false });
     expect(await findTool("claude", path.join(dataDir, "没有.cmd"))).toBeNull();
-    expect(await findTools(dataDir, command)).toEqual([
+    const tools = await findTools(dataDir, command);
+    expect(tools.map(({tool,path,version,outsidePath})=>({tool,path,version,outsidePath}))).toEqual([
       { tool: "claude", path: command, version: "1.0.0", outsidePath: false },
       { tool: "codex", path: command, version: "1.0.0", outsidePath: false },
       { tool: "dsh", path: command, version: "0.2.2-rc.5", outsidePath: false },
     ]);
+    const five = ["low", "medium", "high", "xhigh", "max"];
+    const dsh = ["off", "low", "high", "max"];
+    expect(tools.map(tool => tool.models)).toEqual([
+      [{id:"claude-opus-5-5", efforts:five}],
+      [{id:"gpt-6.3-astra", efforts:five}, {id:"codex-local-test", efforts:["low","xhigh"]}],
+      [{id:"deepseek-flash", efforts:dsh}, {id:"deepseek-v4-pro", efforts:dsh}],
+    ]);
+    expect(await calls()).toEqual([]);
+    expect(await fs.readdir(dataDir)).toEqual([]);
   });
 
   it("A-1 DeepSeek Harness 不在 PATH 里时按安装位置找", () => {
@@ -225,4 +264,42 @@ describe("找 AI 工具（A-1）", () => {
     ]);
     expect(dshInstallPaths({}, "darwin")).toEqual(["/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh"]);
   });
+});
+
+it("PROJ-05 未核实的版本与未适配的客户端仅允许本机关联", async () => {
+  const probe = installationProbe(dataDir,command);
+  expect(await probe("claude")).toEqual({ version:"1.0.0", skill:false, readOnlyAgent:false });
+  expect(await probe("dsh")).toMatchObject({ skill:false, readOnlyAgent:false });
+  expect(await installationProbe(dataDir,scriptFile)("codex")).toMatchObject({ skill:false, readOnlyAgent:false });
+});
+
+it("PROJ-05 只匹配隔离项目验证过的客户端和精确版本", () => {
+  expect(capabilities("claude","")).toEqual({ version:"版本待核实",skill:false,readOnlyAgent:false });
+  expect(capabilities("claude","2.1.353")).toEqual({ version:"2.1.353",skill:true,readOnlyAgent:true });
+  expect(capabilities("codex","0.179.0")).toEqual({ version:"0.179.0",skill:true,readOnlyAgent:false });
+  expect(capabilities("claude","2.1.353-beta")).toMatchObject({ skill:false,readOnlyAgent:false });
+  expect(capabilities("codex","0.180.0").skill).toBe(true);
+  expect(capabilities("claude","2.1.358").skill).toBe(true);
+  expect(capabilities("codex","2.1.353").skill).toBe(false);
+  expect(capabilities("dsh","0.179.0").skill).toBe(false);
+});
+
+it("PROJ-05 按客户端核对命令，缺另一端或仅有 PowerShell 脚本时不借用同名命令",async()=>{
+  const lookup=vi.spyOn(programs,"resolveProgram");
+  try{
+    const pattern=path.join(dataDir,"{tool}.cmd");
+    const codex=pattern.replace("{tool}","codex");
+    await fs.writeFile(codex,"");
+    expect(await findTool("codex",pattern)).toEqual({path:codex,outsidePath:false});
+    expect(await findTool("claude",pattern)).toBeNull();
+    expect(lookup).not.toHaveBeenCalled();
+    lookup.mockResolvedValueOnce(path.join(dataDir,"codex.ps1"));
+    expect(await findTool("codex")).toEqual({path:codex,outsidePath:false});
+    lookup.mockResolvedValueOnce(path.join(dataDir,"claude.ps1"));
+    expect(await findTool("claude")).toBeNull();
+    lookup.mockResolvedValueOnce(codex);
+    expect(await findTool("codex")).toEqual({path:codex,outsidePath:false});
+    lookup.mockResolvedValueOnce(null);
+    expect(await findTool("claude")).toBeNull();
+  }finally{lookup.mockRestore();}
 });

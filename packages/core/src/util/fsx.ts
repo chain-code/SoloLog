@@ -3,20 +3,15 @@ import { promises as fs, type Stats } from "node:fs";
 import path from "node:path";
 import { writeFile } from "atomically";
 
-/**
- * 原子写的临时文件名（docs/architecture.md 3.3 节）：同目录下的 .<文件名>.<随机串>.sololog-tmp。
- * 以 . 开头，目录树不显示；文件监听按这个后缀忽略。
- */
-/** 原子写的临时文件名的后缀；进程在写到一半时被结束会留下这种文件，上传时不提交（git/upload.ts） */
+/** 同目录原子写的临时文件。即使进程中断，目录树、文件监听和上传也会忽略它。 */
 export const TEMP_FILE_SUFFIX = ".sololog-tmp";
 
-/** 是不是原子写留下的临时文件 */
 export function isTempFile(name: string): boolean {
   return name.endsWith(TEMP_FILE_SUFFIX);
 }
 
 export function tempFileFor(file: string): string {
-  return path.join(path.dirname(file), `.${path.basename(file)}.${randomBytes(4).toString("hex")}.sololog-tmp`);
+  return path.join(path.dirname(file), `.${path.basename(file)}.${randomBytes(4).toString("hex")}${TEMP_FILE_SUFFIX}`);
 }
 
 /**

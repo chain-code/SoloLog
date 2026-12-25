@@ -1,13 +1,19 @@
 <script setup lang="ts">
-import type { AiSource, AiTurn } from "@sololog/core/contract";
-import { useClipboard } from "@vueuse/core";
-import { ElAlert, ElButton, ElDropdown, ElDropdownItem, ElDropdownMenu, ElInput, ElScrollbar } from "element-plus";
+import { aiEffortName, type AiSource, type AiTurn, type AiChange, type AiReview } from "@sololog/core/contract";
+import { until, useClipboard } from "@vueuse/core";
+import { ElAlert, ElButton, ElDialog, ElDropdown, ElDropdownItem, ElDropdownMenu, ElInput, ElOption, ElScrollbar, ElSelect } from "element-plus";
 import { ArrowUp, Check, ChevronDown, Copy, LoaderCircle, Square, SquarePen, Trash2 } from "lucide-vue-next";
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { confirmDanger } from "../../components/confirm.ts";
-import { messageOf } from "../../api/index.ts";
+import { api, messageOf } from "../../api/index.ts";
+import { useAssistantMaterials } from "../../stores/assistantMaterials.ts";
 import { useAssistantStore } from "../../stores/assistant.ts";
-import { hasDocument } from "../../stores/treeUtils.ts";
+import { findNode, hasDocument } from "../../stores/treeUtils.ts";
+import { useDocStore } from "../../stores/doc.ts";
+import { useResourcesStore } from "../../stores/resources.ts";
+import { useNavigation } from "../../shell/navigation.ts";
+import { useArticleActions } from "../../shell/useLibraryActions.ts";
+import { runCommand } from "../../shell/commands.ts";
 import { useUiStore } from "../../stores/ui.ts";
 import { useVaultStore } from "../../stores/vault.ts";
 import { useOpenAtSection } from "../../shell/openAtSection.ts";
@@ -15,6 +21,7 @@ import { markdownHtml } from "./answerHtml.ts";
 import { onAnswerLinkClick } from "./answerLinks.ts";
 import AnswerView from "./AnswerView.vue";
 import SaveAsDocDialog from "./SaveAsDocDialog.vue";
+import MaterialPicker from "./MaterialPicker.vue";
 
 /**
  * 右边栏的「AI 助手」（A-2～A-4、A-6、A-10～A-12）：上面是对话（新建、历史、删除），中间是问答（划词的「问 AI」「AI 搜索」
@@ -22,9 +29,59 @@ import SaveAsDocDialog from "./SaveAsDocDialog.vue";
  * 生成中可以停止，已经生成的部分保留。鼠标移到问题上，气泡左边出现复制按钮。
  */
 const assistant = useAssistantStore();
+const sources = useAssistantMaterials();
+const inspecting = ref<AiChange>();
 const vault = useVaultStore();
+const model = computed(() => vault.view?.settings.ai.model);
 const ui = useUiStore();
 const openAtSection = useOpenAtSection();
+const nav = useNavigation();
+const docs = useDocStore();
+const { trashDoc } = useArticleActions();
+const catalog = useResourcesStore();
+const checking = ref(false);
+const reviewLabel:Record<AiReview["action"],string> = {
+  delete:"核对删除影响",visibility:"核对公开范围",replaceFile:"核对工具文件",batch:"逐项核对",
+};
+
+/** 只转到已选对象的原有操作界面。模型不能传入新文件、开关值或删除确认。 */
+async function openReview(review:AiReview):Promise<void> {
+  const { type,id,action,path,version } = review;
+  const binding = catalog.binding;
+  const matches = () => type === "article" ? docs.doc?.path === path : catalog.detail?.id === id && catalog.detail.type === type;
+  async function verify():Promise<void> {
+    const current = type === "article" ? await api.doc.read.query({ path }) : await api.library.detail.query({ binding,ref:{ type,id } });
+    if (binding !== catalog.binding || current.version !== version || !matches() || sources.current?.version !== version
+        || docs.dirty || catalog.editing) throw new Error("目标已变化，请重新核对");
+  }
+  if (checking.value || assistant.busy) return;
+  checking.value = true;
+  try {
+    if (docs.dirty || catalog.editing) throw new Error("请先保存或取消当前编辑");
+    if (action === "replaceFile" && type !== "tool") throw new Error("请指定要替换文件的工具");
+    if (!matches()) {
+      await nav.openResource(review);
+      await until(matches).toBe(true,{ timeout:3500,throwOnTimeout:true });
+    }
+    await verify();
+    if (type !== "article") {
+      if (action !== "delete") catalog.editing = true;
+      else if (!runCommand("resource.remove")) ui.error("请先打开目标资料");
+    } else if (action === "delete") {
+      const node = findNode(vault.tree,path);
+      if (node?.type !== "article") throw new Error("首页或目录页不能作为文章删除");
+      await trashDoc(node,verify);
+    } else if (action === "visibility") {
+      ui.closeOverlay();
+      ui.inspectorVisible = true;
+      ui.inspectorTab = "properties";
+    }
+  } catch (error) {
+    ui.error(messageOf(error,"无法打开目标，请核对后重试"));
+  } finally {
+    checking.value = false;
+  }
+}
 
 const draft = ref("");
 const scroller = ref<InstanceType<typeof ElScrollbar> | null>(null);
@@ -70,18 +127,26 @@ async function send(): Promise<void> {
   if (!question || assistant.busy) {
     return;
   }
-  draft.value = "";
-  keepTab();
-  await assistant.ask(question);
+  if (await assistant.ask(question) && draft.value.trim() === question) draft.value = "";
 }
 
-/**
- * 首页只有「AI」一个页签，显示它不等于选了它：在这里提问、点出处以后，把「AI」记成选中的页签，
- * 换到别的文章时右边栏还停在对话上（不然会落回「大纲」）
- */
-function keepTab(): void {
-  ui.inspectorTab = "assistant";
+async function skill(turn:AiTurn):Promise<void> {
+  const conversationId = assistant.conversation?.id;
+  if (!conversationId) return;
+  try {
+    const input = await api.ai.skill.query({ conversationId,turnId:turn.id });
+    if (assistant.conversation?.id === conversationId) assistant.extraction = input;
+  } catch (error) {
+    ui.error(messageOf(error));
+  }
 }
+
+async function retry():Promise<void> {
+  const previous = assistant.pending?.question;
+  await assistant.retry();
+  if (previous === draft.value.trim() && !assistant.pending?.error) draft.value = "";
+}
+
 
 function onKeydown(event: Event | KeyboardEvent): void {
   if (event instanceof KeyboardEvent && event.key === "Enter" && !event.shiftKey && !event.isComposing) {
@@ -92,7 +157,6 @@ function onKeydown(event: Event | KeyboardEvent): void {
 
 /** 以前的回答里的出处（A-3）：在中间打开那篇、滚到那个小节 */
 function openSource(source: AiSource): void {
-  keepTab();
   void openAtSection(source.path, { heading: source.heading, headingNo: source.headingNo });
 }
 
@@ -105,7 +169,6 @@ function openDoc(path: string, heading: string): void {
     ui.error(`找不到这篇文章：${path}`);
     return;
   }
-  keepTab();
   void openAtSection(path, heading ? { heading, headingNo: 1 } : undefined);
 }
 
@@ -251,7 +314,7 @@ const dateFormat = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "nu
         v-if="assistant.turns.length === 0 && !assistant.pending"
         class="welcome"
       >
-        想问什么就问什么。要不要查知识库、读正在看的这篇、上网搜索，AI 会按问题自己决定；回答里提到的文章点了就能打开。在正文里选中一段文字，还可以「问 AI」「AI 搜索」。
+        可以用《资料标题》点名查找，或选择下方的引用。默认不附当前页面，已发送的问答仍留在本次对话。需要改动原件时，单独选择「修改资料」。
       </p>
       <article
         v-for="turn in assistant.turns"
@@ -259,6 +322,18 @@ const dateFormat = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "nu
         class="turn"
       >
         <div class="ask">
+          <div
+            v-if="turn.references?.length"
+            class="record"
+          >
+            引用 · {{ turn.references.map(item => item.title).join("、") }}
+          </div>
+          <div
+            v-if="turn.target"
+            class="record"
+          >
+            修改目标 · {{ turn.target.title }}
+          </div>
           <blockquote
             v-if="turn.quote"
             class="quote-ref"
@@ -299,7 +374,49 @@ const dateFormat = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "nu
           @open-source="openSource"
           @open-doc="openDoc"
           @save="saveTurn(turn)"
+          @skill="skill(turn)"
         />
+        <template
+          v-for="review in [sources.reviews.get(turn.id)]"
+          :key="review?.id"
+        >
+          <ElButton
+            v-if="review"
+            :disabled="assistant.busy || checking"
+            @click="openReview(review)"
+          >
+            {{ reviewLabel[review.action] }}
+          </ElButton>
+        </template>
+        <template
+          v-for="entry in [sources.outcomes.get(turn.id)]"
+          :key="entry?.change.token"
+        >
+          <div
+            v-if="entry"
+            class="outcome"
+            role="status"
+            :class="{ failed:entry.error }"
+          >
+            {{ entry.status }}
+            <ElButton
+              link
+              type="primary"
+              @click="inspecting = entry.change"
+            >
+              查看修改
+            </ElButton>
+            <ElButton
+              v-if="entry.undo"
+              link
+              type="primary"
+              :disabled="assistant.busy"
+              @click="sources.commit(turn.id,entry.change,true)"
+            >
+              撤销修改
+            </ElButton>
+          </div>
+        </template>
       </article>
       <article
         v-if="assistant.pending"
@@ -361,7 +478,7 @@ const dateFormat = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "nu
             <ElButton
               size="small"
               type="primary"
-              @click="assistant.retry()"
+              @click="retry"
             >
               重试
             </ElButton>
@@ -397,6 +514,7 @@ const dateFormat = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "nu
     </ElScrollbar>
 
     <footer class="composer">
+      <MaterialPicker :busy="assistant.busy" />
       <ElInput
         v-model="draft"
         type="textarea"
@@ -409,10 +527,29 @@ const dateFormat = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "nu
       <div class="composer-actions">
         <span
           class="tool-name"
-          :title="assistant.toolProblem ?? undefined"
-        >{{ assistant.toolName ? `用 ${assistant.toolName} 回答` : "" }}{{ assistant.toolProblem ? "（没找到命令）" : "" }}</span>
+          :title="assistant.toolProblem ?? model ?? '客户端默认模型'"
+        >{{ model ?? (assistant.toolName ? `用 ${assistant.toolName} 回答` : "") }}{{ assistant.toolProblem ? "（没找到命令）" : "" }}</span>
+        <ElSelect
+          v-model="assistant.effort"
+          class="effort"
+          size="small"
+          aria-label="本次思考强度"
+          placeholder="跟随默认"
+          :disabled="!assistant.levels.length"
+        >
+          <ElOption
+            value=""
+            label="跟随默认"
+          />
+          <ElOption
+            v-for="level in assistant.levels"
+            :key="level"
+            :value="level"
+            :label="aiEffortName(level)"
+          />
+        </ElSelect>
         <ElButton
-          v-if="assistant.busy"
+          v-if="assistant.busy && !sources.saving"
           class="send"
           title="停止"
           aria-label="停止"
@@ -424,9 +561,9 @@ const dateFormat = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "nu
           v-else
           class="send"
           type="primary"
-          title="发送（Enter）"
-          aria-label="发送"
-          :disabled="!draft.trim()"
+          :title="sources.target ? '发送并修改（Enter）' : '发送（Enter）'"
+          :aria-label="sources.target ? '发送并修改' : '发送'"
+          :disabled="!draft.trim() || assistant.busy"
           @click="send"
         >
           <ArrowUp />
@@ -435,6 +572,23 @@ const dateFormat = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "nu
     </footer>
 
     <SaveAsDocDialog v-model:target="saveTarget" />
+    <ElDialog
+      append-to-body
+      :model-value="!!inspecting"
+      title="查看修改"
+      width="min(720px,85vw)"
+      @close="inspecting = undefined"
+    >
+      <div
+        v-if="inspecting"
+        class="comparison"
+      >
+        <strong>{{ inspecting.title }} · 原内容</strong>
+        <pre>{{ inspecting.original }}</pre>
+        <strong>本轮修改</strong>
+        <pre>{{ inspecting.proposed }}</pre>
+      </div>
+    </ElDialog>
   </div>
 </template>
 
@@ -534,6 +688,12 @@ const dateFormat = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "nu
 .turn {
   padding: 4px 0 12px;
 }
+.record, .outcome { color:var(--text-secondary); font-size:var(--font-size-small); overflow-wrap:anywhere; }
+.record { text-align:right; margin-bottom:4px; }
+.outcome { margin-top:6px; padding:8px; border-radius:var(--radius-small); background:var(--group-bg); }
+.outcome.failed { color:var(--danger-text); }
+.comparison { max-height:62vh; overflow:auto; user-select:text; }
+.comparison pre { white-space:pre-wrap; overflow-wrap:anywhere; }
 
 /* 问题：右边的蓝色气泡，左边是复制按钮（A-12） */
 .question-row {
@@ -671,6 +831,7 @@ const dateFormat = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "nu
 
 .composer-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   margin-top: 4px;
@@ -678,13 +839,18 @@ const dateFormat = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "nu
 
 .tool-name {
   overflow: hidden;
-  flex: 1;
+  flex: 1 1 90px;
   min-width: 0;
   color: var(--text-secondary);
   font-size: var(--font-size-tiny);
   text-align: right;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.effort {
+  width: 100px;
+  margin-left: auto;
 }
 
 .send {

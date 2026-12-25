@@ -15,18 +15,12 @@ import { isIgnoredPath } from "../vault/watcher.ts";
 import { type Chunk, chunkDoc } from "./chunk.ts";
 import { type QueryWord, queryWords, tokenize } from "./tokenize.ts";
 
-/** 缓存的格式；切词、切片段的规则变了就加一，旧缓存作废重建（6：去掉了链接和快速打开的小索引） */
+/** 切词、切片段的规则变化时递增，旧缓存作废重建。 */
 const CACHE_VERSION = 6;
 const READ_CONCURRENCY = 16;
-/**
- * 有改动以后，这么久没有新的改动、也没人搜索，才写缓存：写的时候整个索引要序列化，worker 卡一阵（295 篇约 0.6 秒，
- * 2950 篇约 4 秒，M4 核查量的），不能落在有人搜索的时候。没来得及写（崩溃、强行退出）也不要紧，下次打开时按修改时间补上。
- */
+/** 搜索空闲时再序列化整个索引。意外退出缺少的改动可按文件时间补上。 */
 const IDLE_SAVE_MS = 120_000;
-/**
- * 打开仓库时重建了（第一次、或者改了很多）：空闲这么久就写，不等两分钟。缓存只在关闭时写的话，退出时没写完
- * （3000 篇要 6 秒）、线程崩了重开，下次都要从头建（3000 篇要一分多钟，M4 复核提醒的）
- */
+/** 首次或大批量重建后尽早落盘，避免短时间重启重复建索引。 */
 const IDLE_SAVE_AFTER_OPEN_MS = 10_000;
 /** 一篇文章最多列几个命中的小节 */
 const SECTIONS_PER_HIT = 3;
@@ -36,16 +30,17 @@ export interface IndexBatch {
   changed: string[];
   removed: string[];
   bulk: boolean;
+  /** WS-06 主动重读时不能只信文件大小和时间。 */
+  reread?: boolean;
 }
 
 export interface SearchOptions {
   dir?: string;
+  /** MCP-02 在计算排名、条数之前限制可见路径。 */
+  allowedPaths?: string[];
 }
 
-/**
- * 全文搜索（S-1，docs/architecture.md 6.2 节；问答时 AI 经 MCP 的 search_notes 用它，6.4 节）。应用里跑在 worker 线程（worker.ts），
- * MCP、测试在进程内直接用 SearchService；两者都实现这个接口。
- */
+/** S-1 桌面全文搜索与 MCP search_notes 共用的索引接口。 */
 export interface SearchIndex {
   /** 打开一个内容仓库：先载入缓存，再按文件的变化补上。建好之前搜索是空的 */
   open(vaultRoot: string): Promise<void>;
@@ -64,15 +59,6 @@ interface DocRecord {
   size: number;
   version: string;
   chunks: number;
-}
-
-interface ChunkFields {
-  id: string;
-  path: string;
-  docTitle: string;
-  heading: string;
-  headingNo: number;
-  text: string;
 }
 
 interface CacheFile {
@@ -187,11 +173,11 @@ export class SearchService implements SearchIndex {
   /** docs/ 的真实路径：文件的真实位置要在它里面才进索引 */
   #docsReal = "";
   #cacheFile = "";
-  #fulltext = new MiniSearch<ChunkFields>(FULLTEXT_OPTIONS);
+  #fulltext = new MiniSearch<Chunk>(FULLTEXT_OPTIONS);
   #docs = new Map<string, DocRecord>();
   #texts = new Map<string, string>();
   #status: IndexStatus = { ready: false, done: 0, total: 0 };
-  #queue: Promise<unknown> = Promise.resolve();
+  readonly #serial = pLimit(1);
   #saveTimer: NodeJS.Timeout | undefined;
   /** 等着写缓存的那次要空闲多久（推迟时照这个算） */
   #saveDelay = IDLE_SAVE_MS;
@@ -210,15 +196,8 @@ export class SearchService implements SearchIndex {
     this.#writeCache = options.writeCache ?? true;
   }
 
-  /** 改索引的操作一个接一个来 */
-  #serial<T>(task: () => Promise<T>): Promise<T> {
-    const run = this.#queue.then(task, task);
-    this.#queue = run.catch(() => undefined);
-    return run;
-  }
-
   #reset(): void {
-    this.#fulltext = new MiniSearch<ChunkFields>(FULLTEXT_OPTIONS);
+    this.#fulltext = new MiniSearch<Chunk>(FULLTEXT_OPTIONS);
     this.#docs.clear();
     this.#texts.clear();
     this.#dirty = false;
@@ -278,7 +257,7 @@ export class SearchService implements SearchIndex {
       }
       const before = this.#changes;
       if (batch.bulk) {
-        await this.#sync(generation, false);
+        await this.#sync(generation, false, batch.reread);
       } else {
         for (const docPath of [...batch.changed, ...batch.removed]) {
           if (docPath && docPath.toLowerCase().endsWith(".md")) {
@@ -330,7 +309,9 @@ export class SearchService implements SearchIndex {
     });
     const [first, ...rest] = perWord;
     const dirPrefix = options.dir ? `${options.dir.replace(/\/+$/, "")}/` : "";
+    const allowed = options.allowedPaths && new Set(options.allowedPaths);
     const ranked = [...(first?.keys() ?? [])]
+      .filter(path => !allowed || allowed.has(path))
       .filter((docPath) => (!dirPrefix || docPath.startsWith(dirPrefix)) && rest.every((byDoc) => byDoc.has(docPath)))
       .flatMap((docPath) => {
         const record = this.#docs.get(docPath);
@@ -422,7 +403,7 @@ export class SearchService implements SearchIndex {
    * 和磁盘上的文件对一遍：没了的删掉，新的、变了的重建（先比修改时间和大小，再比内容的版本号）。
    * report 为真时（打开仓库）推进度；又打开了别的仓库（代号变了）就停下。
    */
-  async #sync(generation: number, report: boolean): Promise<void> {
+  async #sync(generation: number, report: boolean, reread = false): Promise<void> {
     const files = await this.#listFiles();
     if (generation !== this.#generation) {
       return;
@@ -434,7 +415,7 @@ export class SearchService implements SearchIndex {
     }
     const pending = [...files].filter(([docPath, info]) => {
       const record = this.#docs.get(docPath);
-      return !record || record.mtimeMs !== info.mtimeMs || record.size !== info.size;
+      return reread || !record || record.mtimeMs !== info.mtimeMs || record.size !== info.size;
     });
     let done = 0;
     if (report) {
@@ -512,7 +493,7 @@ export class SearchService implements SearchIndex {
       version,
       chunks: 0,
     };
-    const chunks = chunkDoc({ path: docPath, title: record.title, body: split.body, private: record.private });
+    const chunks = chunkDoc({ path: docPath, title: record.title, body: split.body });
     record.chunks = chunks.length;
     this.#add(record, chunks);
   }
@@ -521,16 +502,7 @@ export class SearchService implements SearchIndex {
     this.#changes += 1;
     this.#dirty = true;
     this.#docs.set(record.path, record);
-    this.#fulltext.addAll(
-      chunks.map((chunk) => ({
-        id: chunk.id,
-        path: chunk.path,
-        docTitle: chunk.docTitle,
-        heading: chunk.heading,
-        headingNo: chunk.headingNo,
-        text: chunk.text,
-      })),
-    );
+    this.#fulltext.addAll(chunks);
     chunks.forEach((chunk) => this.#texts.set(chunk.id, chunk.text));
   }
 
@@ -563,7 +535,7 @@ export class SearchService implements SearchIndex {
     }
     try {
       const cache = raw as unknown as CacheFile;
-      this.#fulltext = MiniSearch.loadJS<ChunkFields>(cache.fulltext as Parameters<typeof MiniSearch.loadJS>[0], FULLTEXT_OPTIONS);
+      this.#fulltext = MiniSearch.loadJS<Chunk>(cache.fulltext as Parameters<typeof MiniSearch.loadJS>[0], FULLTEXT_OPTIONS);
       this.#docs = new Map(cache.docs.map((record) => [record.path, record]));
       this.#texts = new Map(cache.texts);
     } catch (error) {

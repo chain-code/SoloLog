@@ -1,11 +1,12 @@
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { AI_TOOL_INFO, AI_TOOLS, type AiActivity, type AiTool, type AiToolEvent, type AiToolStatus, type AiUsage } from "../contract/ai.ts";
+import { AI_TOOL_INFO, AI_TOOLS, supportsAiOptions, type AiStatus, type AiActivity, type AiModelOptions, type AiTool, type AiToolEvent, type AiToolStatus, type AiUsage } from "../contract/ai.ts";
 import { AppError, isAppError } from "../contract/errors.ts";
 import { resolveProgram, runStreaming, tail } from "../jobs/process.ts";
 import type { Logger } from "../logger.ts";
 import { isFile } from "../util/fsx.ts";
+import { probeModels } from "./catalog.ts";
 import * as claude from "./runners/claude.ts";
 import * as codex from "./runners/codex.ts";
 import * as dsh from "./runners/dsh.ts";
@@ -19,14 +20,14 @@ interface ToolRunner {
    * web：放开网页搜索、抓取；servers：要关掉的它登记的 MCP 服务（listServersArgs 列出来的）；
    * mcp：问答时接的知识库（应用自带的 MCP 服务，只读）
    */
-  args(web: boolean, scratch: string, servers: readonly string[], mcp?: McpServer): string[];
+  args(web: boolean, scratch: string, servers: readonly string[], mcp?: McpServer, options?: AiModelOptions): string[];
   versionArgs: readonly string[];
   parser(): (line: string) => AiToolEvent[];
   /** 列出它登记的 MCP 服务，拉起时逐个关掉（Codex 没有一次全关的办法）；输出认不出来时 serverNames 是 null */
   listServersArgs?: readonly string[];
   serverNames?(stdout: string): string[] | null;
   /** 拉起前写进这次的临时目录（scratch）的文件（Claude Code 的 MCP 配置、DeepSeek Harness 叠加的配置） */
-  files?(web: boolean, scratch: string, mcp?: McpServer): Record<string, string>;
+  files?(web: boolean, scratch: string, mcp?: McpServer, options?: AiModelOptions): Record<string, string>;
 }
 
 const RUNNERS: Record<AiTool, ToolRunner> = { claude, codex, dsh };
@@ -41,7 +42,7 @@ const DONE_GRACE_MS = 3_000;
 /** 没找到命令（A-1、A-2）：说明是哪个工具、去哪里看 */
 export function toolNotFound(tool: AiTool): AppError {
   const { name, command } = AI_TOOL_INFO[tool];
-  return new AppError("command_not_found", `没找到 ${name} 的命令 ${command}：先装好、在终端里登录一次，再到设置的「AI」页点「测试」`, {
+  return new AppError("command_not_found", `没找到 ${name} 的命令 ${command}：先装好、在终端里登录一次，再到设置的「AI 助手」页点「测试」`, {
     command,
   });
 }
@@ -65,15 +66,19 @@ export function dshInstallPaths(env: NodeJS.ProcessEnv = process.env, platform: 
  * 找一个工具的命令（A-1，7.1 节）：先按 PATH 找（which，Windows 上补 .exe、.cmd；PowerShell 用的 .ps1 不用，换成同目录的 .cmd），
  * DeepSeek Harness 再按安装位置找。override 是测试用的假工具（没打包时的 SOLOLOG_AI_TOOL_PATH）：三个工具都用它
  */
+async function onPathCommand(tool:AiTool) {
+  const command=await resolveProgram(AI_TOOL_INFO[tool].command);
+  if(!command || !/\.ps1$/i.test(command))return command;
+  const cmd=command.replace(/\.ps1$/i,".cmd");
+  return (await isFile(cmd))?cmd:null;
+}
+
 export async function findTool(tool: AiTool, override?: string): Promise<{ path: string; outsidePath: boolean } | null> {
   if (override) {
+    override=override.replace("{tool}",tool);
     return (await isFile(override)) ? { path: override, outsidePath: false } : null;
   }
-  let onPath = await resolveProgram(AI_TOOL_INFO[tool].command);
-  if (onPath && /\.ps1$/i.test(onPath)) {
-    const cmd = onPath.replace(/\.ps1$/i, ".cmd");
-    onPath = (await isFile(cmd)) ? cmd : null;
-  }
+  const onPath=await onPathCommand(tool);
   if (onPath) {
     return { path: onPath, outsidePath: false };
   }
@@ -88,7 +93,7 @@ export async function findTool(tool: AiTool, override?: string): Promise<{ path:
 }
 
 /** 工具的版本：跑一次 --version（-V），取输出里的版本号；不行就是 null */
-async function toolVersion(tool: AiTool, command: string, cwd: string): Promise<string | null> {
+export async function toolVersion(tool: AiTool, command: string, cwd: string): Promise<string | null> {
   try {
     const output = await runStreaming(command, RUNNERS[tool].versionArgs, { cwd, signal: AbortSignal.timeout(VERSION_TIMEOUT_MS) });
     const text = `${output.stdout}\n${output.stderr}`;
@@ -98,19 +103,28 @@ async function toolVersion(tool: AiTool, command: string, cwd: string): Promise<
   }
 }
 
-/** 三个工具找没找到、版本（ai.status，A-1）；三个一起找 */
-export async function findTools(cwd: string, override?: string): Promise<AiToolStatus[]> {
-  return Promise.all(
-    AI_TOOLS.map(async (tool) => {
-      const found = await findTool(tool, override);
-      return {
-        tool,
-        path: found?.path ?? null,
-        version: found ? await toolVersion(tool, found.path, cwd) : null,
-        outsidePath: found?.outsidePath ?? false,
-      };
-    }),
-  );
+/** AI-03 探测失败时，只沿用同一命令、同一已知版本的上次清单。 */
+async function inspectTool(tool: AiTool, cwd: string, override: string | undefined, previous: AiToolStatus[]): Promise<AiToolStatus> {
+  const found = await findTool(tool, override);
+  if (!found) return {tool, path: null, version: null, outsidePath: false, models: []};
+  const [version, models] = await Promise.all([
+    toolVersion(tool, found.path, cwd),
+    probeModels(tool, found.path, cwd, AbortSignal.timeout(VERSION_TIMEOUT_MS)).catch(() => null),
+  ]);
+  const cached = previous.find(item => item.tool === tool && item.path === found.path && version && version === item.version);
+  return { tool, ...found, version, models: models ?? cached?.models ?? [] };
+}
+
+export function findTools(cwd: string, override?: string, previous: AiToolStatus[] = []): Promise<AiToolStatus[]> {
+  return Promise.all(AI_TOOLS.map(tool => inspectTool(tool, cwd, override, previous)));
+}
+
+/** 先按这一份清单复核，再使用同一份状态中的命令。 */
+export function aiCommand(ai: AiModelOptions & {tool: AiTool}, status: AiStatus) {
+  if (!supportsAiOptions(ai, status)) throw new AppError("bad_request", "模型或思考强度不可用，请在 AI 助手设置中重新选择");
+  const found = status.tools.find(item => item.tool === ai.tool);
+  if (!found?.path) throw toolNotFound(ai.tool);
+  return {command:found.path, version:found.version};
 }
 
 /** 这个工具登记的 MCP 服务的名字（要关掉的）；列不出来就不拉起它：连着能写的 MCP 服务，提示词注入就能借它做事（第 9 节） */
@@ -129,7 +143,7 @@ async function registeredServers(run: ToolRun, cwd: string): Promise<string[]> {
   return names;
 }
 
-export interface ToolRun {
+export interface ToolRun extends AiModelOptions {
   tool: AiTool;
   /** 找到的命令（findTool 的结果） */
   command: string;
@@ -173,8 +187,10 @@ export async function runTool(run: ToolRun): Promise<ToolRunResult> {
   const scratch = await fs.mkdtemp(path.join(tmp, "ai-"));
   const cwd = path.join(scratch, "work");
   await fs.mkdir(cwd);
-  for (const [file, content] of Object.entries(runner.files?.(run.web, scratch, run.mcp) ?? {})) {
-    await fs.writeFile(path.join(scratch, file), content);
+  if (runner.files) {
+    for (const [file, content] of Object.entries(runner.files(run.web, scratch, run.mcp, run))) {
+      await fs.writeFile(path.join(scratch, file), content);
+    }
   }
   const parse = runner.parser();
   /** 收到的：逐字给的文字、用量、全文、工具报的错（在逐行的回调里改） */
@@ -204,7 +220,7 @@ export async function runTool(run: ToolRun): Promise<ToolRunResult> {
   };
   try {
     const servers = await registeredServers(run, cwd);
-    const output = await runStreaming(run.command, runner.args(run.web, scratch, servers, run.mcp), {
+    const output = await runStreaming(run.command, runner.args(run.web, scratch, servers, run.mcp, run), {
       cwd,
       signal: kill.signal,
       input: run.prompt,

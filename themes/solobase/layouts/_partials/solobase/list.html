@@ -1,0 +1,15 @@
+  <main id="content" class="sb-skill">
+    <h1>{{ .Title }}</h1>
+    <ul class="sb-skill-list">
+      {{ range partial "solobase/pages" . }}
+        <li>
+          <a href="{{ .RelPermalink }}">
+            {{ partial "solobase/icon" (cond .IsSection "Folder" (index (where hugo.Data.libraries "key" .Section) 0).icon) }}
+            {{ .Title }}
+          </a>
+        </li>
+      {{ else }}
+        <li class="sb-empty-message">暂无公开内容</li>
+      {{ end }}
+    </ul>
+  </main>

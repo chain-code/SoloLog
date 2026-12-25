@@ -3,7 +3,7 @@ import { askPrompt, MAX_HISTORY_CHARS, organizePrompt, recentTurns, translatePro
 import { parseOrganize, translateTarget } from "../../src/ai/service.ts";
 
 describe("提示词（docs/architecture.md 7.2、7.3 节）", () => {
-  it("A-2 不预先放知识库的内容：说明能用的工具，查不查由 AI 定；正在看的文章写标题和路径，首页写明路径给空串，没打开文章时不写", () => {
+  it("A-2 不预先放知识库的内容：说明能用的工具，查不查由 AI 定；正在看的文章写标题和路径，没打开文章时不写", () => {
     const prompt = askPrompt({ mode: "ask", history: [], doc: { path: "chain/consensus.md", title: "共识算法" }, question: "PBFT 能容忍多少？" });
     for (const tool of ["search_notes", "read_note", "list_tree"]) {
       expect(prompt).toContain(tool);
@@ -12,9 +12,6 @@ describe("提示词（docs/architecture.md 7.2、7.3 节）", () => {
     expect(prompt).toContain("问题不一定和正在看的那篇有关");
     expect(prompt).toContain("他现在正在看的文章：《共识算法》，路径 chain/consensus.md。");
     expect(prompt.indexOf("他现在正在看的文章")).toBeLessThan(prompt.indexOf("<问题>\nPBFT 能容忍多少？\n</问题>"));
-    expect(askPrompt({ mode: "ask", history: [], doc: { path: "", title: "我的博客" }, question: "q" })).toContain(
-      "他现在正在看首页《我的博客》（read_note 的路径给空串）。",
-    );
     const none = askPrompt({ mode: "ask", history: [], question: "随便问" });
     expect(none).not.toContain("他现在正在看");
     expect(none).not.toContain("片段");

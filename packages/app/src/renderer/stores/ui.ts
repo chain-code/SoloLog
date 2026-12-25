@@ -9,14 +9,14 @@ export interface UiMessage {
   action?: { label: string; run: () => void };
 }
 
-/** 设置窗口的分类（C-*）：内容仓库、写作、图床、AI、MCP 服务 */
-export type SettingsPage = "vault" | "writing" | "image" | "ai" | "mcp";
+/** 设置窗口的分类（CFG-01～03、AI-03）。MCP 服务从主导航单独打开。 */
+export type SettingsPage = "vault" | "image" | "ai" | "site" | "memory";
 
 /** 窄窗口时浮出来的是哪一侧的边栏（U-5） */
-export type Overlay = "sidebar" | "inspector" | null;
+export type Overlay = "navigation" | "sidebar" | "inspector" | "assistant" | null;
 
 /** 右边栏的页签（U-1）：大纲、属性、AI 助手（A-2） */
-export type InspectorTab = "outline" | "properties" | "assistant";
+export type InspectorTab = "outline" | "properties";
 
 /** 成功的消息停多久（U-3）；失败的一直留着 */
 export const MESSAGE_MS = 4000;
@@ -25,6 +25,7 @@ export const MESSAGE_MS = 4000;
 export const useUiStore = defineStore("ui", () => {
   const message = ref<UiMessage | null>(null);
   const settingsOpen = ref(false);
+  const mcpOpen = ref(false);
   /** 设置窗口打开时在哪一页；还没配图床、AI 出错时「打开设置」直接到那一页（E-10、A-2） */
   const settingsPage = ref<SettingsPage>("vault");
   /** 正在保存设置：这时不能重新加载（K-5） */
@@ -65,6 +66,7 @@ export const useUiStore = defineStore("ui", () => {
   return {
     message,
     settingsOpen,
+    mcpOpen,
     settingsPage,
     openSettings,
     settingsSaving,

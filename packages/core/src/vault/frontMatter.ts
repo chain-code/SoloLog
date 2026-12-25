@@ -11,8 +11,7 @@ export interface FrontMatterFields {
 
 /**
  * 解析 front matter 的字段（inner 是两行 --- 之间的内容，拆分见 frontMatterEdit.ts 的 splitFile）：
- * 用 yaml 解析；解析失败时退回旧版的按行读法（「字段: 值」，去引号，认整数和 true/false），
- * 标题、排序和旧版保持一致。字段名转成小写。
+ * YAML 解析失败时按行识别键值，保留可读的标题和排序。字段名统一为小写。
  */
 export function parseFrontMatterInner(inner: string): FrontMatterFields {
   if (!inner.trim()) {
