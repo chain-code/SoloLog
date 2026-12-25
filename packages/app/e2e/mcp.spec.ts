@@ -198,7 +198,7 @@ test("M-5 应用开着时，AI 工具经 MCP 改的文章自动刷新，新建�
 
     // 「未上传的改动」里能看到这两处
     await window.getByRole("button", { name: "上传", exact: true }).click();
-    await window.getByRole("dialog",{name:"选择上传内容"}).getByRole("button",{name:"资料库"}).click();
+    await window.getByRole("dialog",{name:"选择上传方式"}).getByRole("button",{name:"资料库"}).click();
     const panel = window.getByRole("dialog", { name: "上传" });
     await expect(panel.locator(".changes-title")).toHaveText(exact("未上传的改动（2 个）"));
     await expect(panel.locator(".entry", { hasText: "docs/示例 demo/other.md" })).toContainText("修改");

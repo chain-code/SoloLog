@@ -307,7 +307,7 @@ void memory.refresh();
         <ChevronRight :size="15" />
       </ElButton>
       <footer>
-        <small>共 {{ result.total }} 条 · 仅保存在本机服务，资料上传和发布均不包含记忆</small>
+        <small>共 {{ result.total }} 条 · 记忆保存在本机，手动导出的记忆包可随资料上传</small>
         <ElPagination
           v-if="result.total>MEMORY_PAGE_SIZE"
           v-model:current-page="page"

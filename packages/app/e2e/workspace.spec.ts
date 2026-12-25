@@ -97,9 +97,9 @@ test("CAP-01 MEM-06 MEM-09 统一能力入口，未连接时引导接入，只�
     await expect(page.getByRole("button",{name:"接入 Hindsight",exact:true})).toBeVisible();
     await expect(page.getByText(/自动扫描|添加记忆|导出记忆/)).toHaveCount(0);
     await click("上传");
-    const dialog=page.getByRole("dialog",{name:"选择上传内容"});
+    const dialog=page.getByRole("dialog",{name:"选择上传方式"});
     await dialog.getByRole("button",{name:"个人记忆"}).click();
-    await expect(page.getByRole("dialog",{name:"上传个人记忆"})).toContainText("hindsight.zip");
+    await expect(page.getByRole("dialog",{name:"导出记忆包"})).toContainText("hindsight.zip");
   });
 });
 

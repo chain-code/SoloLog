@@ -10,25 +10,22 @@ import { cleanupTempDirs, makeVault, tempDir, writeFiles } from "../helpers.ts";
 
 afterEach(cleanupTempDirs);
 
-it("UP-01 核准令只对本次目标和本次范围有效，公开敏感历史须明确确认", () => {
+it("UP-01 私有仓只校验当次范围，敏感资料和疑似凭据无需另行确认", () => {
   const view: UploadReview = {
     repo: "资料", branch: "main", destination: "目标", pending: [], remote: "example", ahead: 0,
     token: "本次范围", entries: [], credentials: [], sensitive: [], problems: [],
   };
-  const current = { access: "public" as const, token: view.token };
+  const current = { token: view.token };
   expect(() => approve(view)).toThrow("重新核对");
+  expect(() => approve({ ...view, token: "" }, { token: "" })).toThrow("重新核对");
   expect(() => approve(view, { ...current, token: "上次范围" })).toThrow("重新核对");
   expect(() => approve(view, current)).not.toThrow();
   view.credentials.push("教程.txt");
-  expect(() => approve(view, { ...current, access: "private" })).toThrow("确认");
-  expect(() => approve(view, { ...current, access: "private", confirmedWarnings: true })).not.toThrow();
-  view.credentials = [];
+  expect(() => approve(view, current)).not.toThrow();
   view.sensitive.push("旧记录");
-  expect(() => approve(view, current)).toThrow("确认");
-  expect(() => approve(view, { ...current, confirmedWarnings:true })).not.toThrow();
-  expect(() => approve(view, { ...current, access: "private" })).not.toThrow();
+  expect(() => approve(view, current)).not.toThrow();
   view.problems.push("需处理");
-  expect(() => approve(view, { ...current, access: "private" })).toThrow("需处理");
+  expect(() => approve(view, current)).toThrow("需处理");
 });
 
 it("UP-01 已知平台单文件上限不扩展到其他远端", () => {
@@ -113,14 +110,13 @@ it("UP-01 正常约定可读，跨块检查只保留边界，仓外路径拒绝�
   await expect(inspectFile(root,"../outside","","sha1",issues)).rejects.toThrow("仓库");
 });
 
-it("UP-01 私有文章可随公开和私有 Git 同步，合法非标准写法取文章头",async()=>{
+it("UP-01 私有文章可随资料同步，合法非标准写法取文章头",async()=>{
   for (const header of ["{title: x, draft: true}","'draft': true","draft: true",'"Draft": "true"']) {
     const root=await makeVault({"docs/a.md":"---\n"+header+"\n---\n正文"});
     const entry:UploadReview={repo:root,branch:"main",destination:"本地",pending:[],remote:"example",ahead:0,
       token:"范围",entries:[],credentials: [], sensitive: [],problems:[]};
     await inspectFile(root,"docs/a.md",entry.remote,"sha1",entry);
-    expect(()=>approve(entry,{access:"private",token:"范围"})).not.toThrow();
-    expect(()=>approve(entry,{access:"public",token:"范围"})).not.toThrow();
+    expect(()=>approve(entry,{token:"范围"})).not.toThrow();
   }
 });
 

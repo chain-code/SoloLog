@@ -139,13 +139,6 @@ export interface UploadReview extends ChangesView {
 
 export interface UploadApproval {
   token: string;
-  access: "private" | "public";
-  confirmedWarnings?: boolean;
-}
-
-/** 公开目标的私有内容与任何目标的疑似凭据都要明确确认。 */
-export function needsUploadConfirmation(view: UploadReview, access?: UploadApproval["access"]) {
-  return view.credentials.length > 0 || (access === "public" && view.sensitive.length > 0);
 }
 
 export interface BinaryVersion {

@@ -28,7 +28,7 @@
 | 接口 | tRPC + electron-trpc | 主进程定义路由，界面按路由的类型调用；走 IPC，不开端口（第 4 节） |
 | 校验 | zod | 命令的参数、设置文件、AI 的结构化输出 |
 | front matter | `yaml`（Document 模型） | 改字段时保留注释、顺序、引号风格（3.2 节） |
-| 本机个人记忆 | Hindsight 官方 REST、Docker CLI、hindsight-admin、私有 Git | core/memory | MEM-06～09 |
+| 本机个人记忆 | Hindsight 官方 REST、Docker CLI、hindsight-admin | core/memory | MEM-06～09 |
 | 全文索引 | MiniSearch + `Intl.Segmenter` | 纯 JS，不用原生模块（6.2 节） |
 | AI | 本机的命令行 AI 工具：Claude Code（`claude`）、Codex（`codex`）、DeepSeek Harness（`dsh`），每次用时拉起一次 | 不用 SDK、不存 AI 的密钥；AI 服务由应用注入 core，只在主进程里用（第 7 节） |
 | 图床 | `ali-oss`（阿里云官方的 Node SDK） | 只在主进程里用，由应用注入 core（3.7 节） |
@@ -111,7 +111,7 @@
 |---|---|
 | Hugo Book 目录树的规则：排序、特殊目录、空目录、私有、默认展开、过滤时上层目录匹配就留下下面的全部（`core/vault/tree.ts`、`renderer/features/library/treeUtils.ts`） | 业务规则；展开收起、过滤、键盘操作交给 ElTree |
 | SoloBase 六库页面、Book 内容适配与公开检索数据 | 采用本仓的资源类型、目录和公开规则。由 core 生成获准输入，主题复用 Hextra 部件，模板不再判权 |
-| 本机记忆 | 复用 [Hindsight](proposals/personal-memory/08-hindsight-native.md) 的采集、提取、召回、归纳和完整备份。桌面仅管理本机服务、查看修改和单独上传 |
+| 本机记忆 | 复用 [Hindsight](proposals/personal-memory/08-hindsight-native.md) 的采集、提取、召回、归纳和完整备份。桌面管理本机服务、查看修改，手动导出后走资料上传 |
 | 本机项目的片段选择、接收方许可和预览收集 | 按问题用现有分词器定位有限片段，复验项目归属、版本和接收范围。只交给受限客户端，按结果逐份转入已有待办流程。由 Node.js 核对真实目录和文件身份，沿用 zod 与 Element Plus |
 | 路径规则：拒绝 `..`、盘符、备用数据流，按真实路径判断在不在 `docs/` 里（`core/vault/paths.ts`） | 安全规则（通用规则 4），判断「在不在里面」用 is-path-inside |
 | front matter 的拆分；YAML 解析失败时按行提取标题（`core/vault/frontMatter.ts`） | 保留格式异常文章的标题和排序。gray-matter 用的是 js-yaml，写回时不保留格式 |
@@ -259,7 +259,7 @@ packages/core/src/
 ├── install/               安装计划、专属目录、账本及来源查询
 ├── runs/                  单步批准、状态推进、执行和本机恢复凭据
 ├── site/                  获准输入、离线主题、静态产物审核
-├── memory/                本机 Hindsight 连接与维护
+├── memory/                本机 Hindsight 连接、维护和官方 ZIP 导出
 ├── platform.ts             平台能力的接口：SecretStore、Trash、ExternalOpener（实现由装配时传入）
 ├── settings/
 │   ├── dataDir.ts          应用数据目录的位置（2.3 节），应用和 MCP 共用
@@ -268,6 +268,7 @@ packages/core/src/
 │   ├── state.ts            每个仓库的状态：上次打开（R-9）
 │   └── secrets.ts          密钥的存取（secrets.json，现在只有图床的 AccessKey Secret；加解密由装配方给，3.7 节）
 ├── vault/
+│   ├── backup.ts           MEM-09 固定路径的记忆包核对与替换
 │   ├── paths.ts            路径规则、真实位置、文件类型白名单（通用规则 4、K-4，3.1 节）
 │   ├── frontMatter.ts      拆分、读字段、只改一个字段、补默认（E-3、E-7、X-2，3.2 节）
 │   ├── tree.ts             目录树：扫描、标题、排序、特殊目录、空目录、私有；常驻内存、按变化更新（L-1～L-6、L-13，3.4 节）
@@ -766,7 +767,7 @@ SoloBase 首批补 `vault.reread`（WS-06，无参数，返回重读后的树）
 | `state.get`、`state.opened` | → 上次打开 / `{ path }` | R-9 |
 | `search.fulltext` | `{ q, limit }` → 按文章合并的结果（命中的小节、片段、高亮位置） | S-1 |
 | `search.status` | → 索引是否建好、进度 | S-1 |
-| `jobs.start` | `{ kind, review? }` → 任务 ID。上传提交当次范围摘要、访问范围和可选的 `confirmedWarnings`，同一种在跑时返回 `busy` | J-1、J-2、P-1、P-4、UP-01 |
+| `jobs.start` | `{ kind, review? }` → 任务 ID。上传仅提交当次范围摘要 `{ token }`，同一种在跑时返回 `busy` | J-1、J-2、P-1、P-4、UP-01 |
 | `jobs.get`、`jobs.last`、`jobs.cancel` | `{ id }` → 任务全量 / → 每种最近一次 / `{ id }` | J-1、J-4、J-5 |
 | `git.changes`、`git.diff` | → 目标、分支、工作区、暂存区、待推历史、范围摘要、凭据和敏感位置提示与阻断项。`{ path, scope? }` → 对应位置的文本差异或二进制摘要 | P-3、UP-01 |
 | `publish.deleteStale` | `{ jobId, files }` → 删掉的文件；只认那个发布任务私有检查里「以前留下的」文件 | P-5 |
@@ -852,9 +853,11 @@ SoloBase 首批补 `vault.reread`（WS-06，无参数，返回重读后的树）
 
 - 资料仓库检查沿当前分支的 Git 配置核对拉取与推送目标，考虑分支的 `pushRemote` 和 `remote.pushDefault`。部署仓库核对实际推送目标。已绑定地址的任务启动时重新核对，仅设置路径时也检查源与部署是否同仓。克隆经 `runStreaming` 在空目录执行 `git clone -- <地址> .`，不在日志里记录凭据。
 
-### 5.3 上传（P-1～P-3、UP-01）
+### 5.3 上传（P-1～P-3、UP-01、MEM-09）
 
-- 源仓上传只检查 Git 变更。疑似凭据和公开源仓下的敏感资料由本人勾选确认，提示和日志不回显值。Hugo 继续按资料清单和公开范围独立校验。
+- `memory.backupInfo` 读取当前资料仓库、分支、包摘要和本地 Git 状态。`memory.backup` 接收容器、资料绑定和预期旧摘要。生成与核验由 memory 完成。composition/delivery 注入受限接口，vault 在仓锁内复验并原子替换根目录的 `hindsight.zip`。仓库和路径均不由界面传入。导出完成后由用户打开同一上传面板。
+
+- 私有资料源仓只检查 Git 变更。疑似凭据提示位置且不回显值，无访问范围和提示确认字段。Hugo 只用公开输入。旧工程无法隔离根目录记忆包时停止发布。
 
 `vault/format.ts` 盘点根目录的保留名和格式标记。首次启用资料源前，本人确认各设备的旧交付入口已停用，仓锁内复验成功后才创建格式标记。`git/isolation.ts` 检查索引与提交，覆盖工作区已删除的文件。纯文库发布在调用 Hugo 前核对资料根和工程的 `content/`，避免切库后继续挂载原资料。其他挂载由本人核对。
 
@@ -1207,6 +1210,7 @@ WEB-01 主责和协作边界查 [02 第 3.5 节](proposals/workspace/02-architec
 | J-1～J-5 任务 | `jobs/runner.ts`、`jobs/process.ts` | `router.ts`（订阅） | `features/jobs`、`stores/jobs.ts` |
 | P-1、P-2 上传、冲突，P-4、IN-01 首写隔离 | `upload/managed.ts`、`upload/conflicts.ts`、`git/isolation.ts`、`vault/format.ts` | — | `features/jobs` |
 | P-3 未上传的改动 | `upload/changes.ts` | — | `features/jobs` |
+| MEM-09 手动导出记忆包 | `memory/index.ts`、`memory/infrastructure/backup.ts`、`composition/delivery.ts`、`vault/backup.ts` | `router.ts` | `features/memory/MemoryUpload.vue`、`features/jobs` |
 | UP-01 Git 变更核对与上传确认 | `upload/service.ts`、`upload/review.ts`、`upload/scope.ts`、`git/objects.ts`、`upload/managed.ts`、`upload/changes.ts`、`jobs/runner.ts` | `router.ts` | `features/jobs`、`stores/jobs.ts` |
 | P-4、P-5 发布、私有检查 | `publish/deploy.ts`、`publish/privateCheck.ts` | — | `features/jobs` |
 | P-7 找不到命令 | `jobs/process.ts` | — | — |

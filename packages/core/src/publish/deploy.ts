@@ -2,7 +2,7 @@ import path from "node:path";
 import dayjs from "dayjs";
 import { AppError, errorMessage } from "../contract/errors.ts";
 import { hasStagedChanges, requireBranch, requireGitRepo, runGit } from "../git/git.ts";
-import { requireLegacyDelivery } from "../git/isolation.ts";
+import { excludeBackup, requireLegacyDelivery } from "../git/isolation.ts";
 import { commandNotFound, resolveProgram, runStreaming, splitCommandLine } from "../jobs/process.ts";
 import type { JobContext, JobOutcome } from "../jobs/runner.ts";
 import { fieldError } from "../settings/vaultCheck.ts";
@@ -103,33 +103,11 @@ async function checkLegacyInputs({ vaultRoot, hugoRoot }: PublishInput): Promise
   if (await isDirectory(content)) await requireLegacyDelivery(content);
 }
 
-/**
- * 一键发布（P-4、P-5，docs/architecture.md 5.4 节）：在 Hugo 工程里构建 → 私有检查（hugo list all）→ 部署仓库 add、commit、push。
- * 私有检查不通过时任务失败，不提交、不推送。构建命令带 -D 时连构建都不做：构建出来的私有页面会留在部署仓库里。
- */
-export async function runPublish(context: JobContext, input: PublishInput): Promise<JobOutcome> {
-  const { hugoRoot, deployRoot } = input;
-  const now = input.now ?? (() => new Date());
-  if (hugoRoot) context.log("info", `Hugo 工程：${hugoRoot}`);
-  if (deployRoot) context.log("info", `部署仓库：${deployRoot}`);
-  if (!hugoRoot) {
-    throw new AppError("not_configured", "没有设置 Hugo 工程，请先在设置里选择", { setting: "hugoProjectPath" });
-  }
-  if (!(await isDirectory(hugoRoot))) {
-    throw new AppError("not_configured", `Hugo 工程不存在：${hugoRoot}`, { setting: "hugoProjectPath" });
-  }
-  await requireGitRepo(deployRoot, "部署仓库", "deployRepoPath");
-  await requireBranch(deployRoot, "部署仓库");
-  const commandLine = input.buildCommand.trim();
-  const argv = buildArgs(commandLine);
-  const [program, ...args] = argv;
-
-  await checkLegacyInputs(input);
-  context.stage("build");
-  const builtAfter = Date.now() - MTIME_SLACK_MS;
-  await context.run(program, args, { cwd: hugoRoot, display: commandLine });
-
+/** 旧发布会暂存整个部署目录。公开检查和记忆包隔离必须先于 git add。 */
+async function checkLegacyOutput(context: JobContext, { hugoRoot, deployRoot }: PublishInput,
+  argv: string[], builtAfter: number): Promise<JobOutcome | undefined> {
   context.stage("check");
+  await excludeBackup(deployRoot);
   const hugo = hugoProgram(argv);
   const listing = await context.run(hugo, listArgs(argv), { cwd: hugoRoot, quietStdout: true });
   const pages = parsePages(listing.stdout);
@@ -158,6 +136,37 @@ export async function runPublish(context: JobContext, input: PublishInput): Prom
     return { status: "failed", message: `${check.findings.length} 篇私有文章还在部署仓库里，已中止发布` };
   }
   context.log("success", `私有检查通过：${privates.length} 篇私有文章都不在站点里`);
+  return undefined;
+}
+
+/**
+ * 一键发布（P-4、P-5，docs/architecture.md 5.4 节）：在 Hugo 工程里构建 → 私有检查（hugo list all）→ 部署仓库 add、commit、push。
+ * 私有检查不通过时任务失败，不提交、不推送。构建命令带 -D 时连构建都不做：构建出来的私有页面会留在部署仓库里。
+ */
+export async function runPublish(context: JobContext, input: PublishInput): Promise<JobOutcome> {
+  const { hugoRoot, deployRoot } = input;
+  const now = input.now ?? (() => new Date());
+  if (hugoRoot) context.log("info", `Hugo 工程：${hugoRoot}`);
+  if (deployRoot) context.log("info", `部署仓库：${deployRoot}`);
+  if (!hugoRoot) {
+    throw new AppError("not_configured", "没有设置 Hugo 工程，请先在设置里选择", { setting: "hugoProjectPath" });
+  }
+  if (!(await isDirectory(hugoRoot))) {
+    throw new AppError("not_configured", `Hugo 工程不存在：${hugoRoot}`, { setting: "hugoProjectPath" });
+  }
+  await requireGitRepo(deployRoot, "部署仓库", "deployRepoPath");
+  await requireBranch(deployRoot, "部署仓库");
+  const commandLine = input.buildCommand.trim();
+  const argv = buildArgs(commandLine);
+  const [program, ...args] = argv;
+
+  await checkLegacyInputs(input);
+  context.stage("build");
+  const builtAfter = Date.now() - MTIME_SLACK_MS;
+  await context.run(program, args, { cwd: hugoRoot, display: commandLine });
+
+  const failure = await checkLegacyOutput(context, input, argv, builtAfter);
+  if (failure) return failure;
 
   context.stage("add");
   await runGit(context, deployRoot, ["add", "."], { killable: false });

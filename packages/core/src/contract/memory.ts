@@ -36,8 +36,6 @@ const projectId = z.uuid().optional();
 const scope = z.object({ instance, projectId, bank:segment }).strict();
 const item = scope.extend({id:segment});
 const source = z.enum(AI_TOOLS).optional();
-const repo = z.string().trim().regex(/^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}\/[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,99}$/);
-const target = z.object({repo, digest:z.hash("sha256")}).strict();
 const version = z.string().regex(/^\d+\.\d+\.\d+$/);
 
 export const memoryInputs = {
@@ -58,9 +56,7 @@ export const memoryInputs = {
   "memory.applyModel":z.object({instance,ticket:z.uuid(),confirmed:z.literal(true)}).strict(),
   "memory.manage":z.object({instance, action:z.enum(["start","stop","restart","auto","manual","unbind"])}).strict(),
   "memory.upgrade":z.object({instance,version,confirmed:z.literal(true)}).strict(),
-  "memory.backup":z.object({instance,confirmed:z.literal(true)}).strict(),
-  "memory.preview":target,
-  "memory.push":target.extend({head:z.hash("sha1"),confirmed:z.literal(true)}),
+  "memory.backup":z.object({instance,confirmed:z.literal(true),binding:z.uuid(),expected:z.hash("sha256").nullable()}).strict(),
 };
 export type MemoryDeploy = z.infer<typeof deploy>;
 export interface MemoryItem {
@@ -89,3 +85,10 @@ export interface MemoryHost {
 }
 export interface MemoryProgress { stage:string; busy:boolean }
 export interface MemoryBackup { digest:string; size:number; at:string; version:string; file:string }
+export interface MemoryBackupInfo {
+  binding:string;
+  root:string;
+  branch:string;
+  backup:MemoryBackup|null;
+  state:"missing"|"ignored"|"changed"|"pending"|"synced"|"local";
+}

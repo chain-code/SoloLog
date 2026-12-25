@@ -40,10 +40,12 @@ it("PUB-01 PUB-02 发布侧拿不到私有正文、角色指令与权限", async
 });
 
 it("PUB-02 核对时展示实际站点地址，空格和大小写与主题路由一致",async()=>{
-  const {files} = await setup({"docs/Web 页面.md":"发布试验"});
+  const {files} = await setup({"docs/Web 页面.md":"发布试验","hindsight.zip":"MEMORY_PRIVATE_ONLY"});
   const result = await snapshot(files,["docs"]);
   expect(result.items.map(item=>item.route)).toContain("docs/web-页面");
-  expect(siteInputs(result.record.batch)).toHaveProperty(["docs/Web 页面.md"]);
+  const inputs = siteInputs(result.record.batch);
+  expect(inputs).toHaveProperty(["docs/Web 页面.md"]);
+  expect(JSON.stringify(inputs)).not.toMatch(/hindsight\.zip|MEMORY_PRIVATE_ONLY/);
 });
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aMsAAAAASUVORK5CYII=","base64");
 

@@ -4,6 +4,25 @@ import { mkdirSync,readFileSync,writeFileSync } from "node:fs";
 import path from "node:path";
 import { launch,makeDataDir,makeFixtureVault,removeDir } from "./launch.ts";
 import { openSettings,resizeWindow } from "./ui.ts";
+import { git, makeRepo } from "./git.ts";
+
+function dockerShim(dir:string,fake:string){
+  if(process.platform==="win32"){
+    writeFileSync(path.join(dir,"docker.cmd"),`@"${process.execPath}" "${fake}" %*\r\n`);
+  }else{
+    writeFileSync(path.join(dir,"docker"),`#!/bin/sh\nexec "${process.execPath}" "${fake}" "$@"\n`,{mode:0o700});
+  }
+}
+
+function mockHost(dir:string,id:string,api:number){
+  const port=(value:number)=>[{HostIp:"127.0.0.1",HostPort:String(value)}];
+  const host={Id:id,Name:"/hindsight-test",Config:{Image:"images.hindsight.ai/hindsight:1.4.1"},State:{Running:true},
+    Mounts:[{Type:"volume",Name:"test-data",Destination:"/home/hindsight/.pg0"}],
+    HostConfig:{RestartPolicy:{Name:"no"},PortBindings:{"8888/tcp":port(api),"9999/tcp":port(9999)}}};
+  mkdirSync(path.join(dir,"hindsight"));
+  writeFileSync(path.join(dir,"hindsight/binding.json"),JSON.stringify({instance:id}));
+  writeFileSync(path.join(dir,"host.json"),JSON.stringify(host));
+}
 
 test("MEM-08 引导部署锁定表单，重开设置显示阶段，失败保留参数可重试",async()=>{
   const vault=makeFixtureVault();
@@ -18,11 +37,7 @@ test("MEM-08 引导部署锁定表单，重开设置显示阶段，失败保留�
       setTimeout(()=>process.exit(1),15000);
     }
   `);
-  if(process.platform==="win32"){
-    writeFileSync(path.join(dir,"docker.cmd"),`@"${process.execPath}" "${fake}" %*\r\n`);
-  }else{
-    writeFileSync(path.join(dir,"docker"),`#!/bin/sh\nexec "${process.execPath}" "${fake}" "$@"\n`,{mode:0o700});
-  }
+  dockerShim(dir,fake);
   const {app,window:page,errors}=await launch(dir,{PATH:dir+path.delimiter+process.env.PATH});
   const settings=async()=>{
     const dialog=await openSettings(page);
@@ -92,13 +107,7 @@ test("MEM-06 MEM-07 MEM-08 实例就绪，直接编辑与冲突核对，来源�
   await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));
   const address=server.address();
   if(!address || typeof address==="string") throw new Error("临时 API 未启动");
-  const port=(value:number)=>[{HostIp:"127.0.0.1",HostPort:String(value)}];
-  const host={Id:id,Name:"/hindsight-test",Config:{Image:"images.hindsight.ai/hindsight:1.4.1"},State:{Running:true},
-    Mounts:[{Type:"volume",Name:"test-data",Destination:"/home/hindsight/.pg0"}],
-    HostConfig:{RestartPolicy:{Name:"no"},PortBindings:{"8888/tcp":port(address.port),"9999/tcp":port(9999)}}};
-  mkdirSync(path.join(dir,"hindsight"));
-  writeFileSync(path.join(dir,"hindsight/binding.json"),JSON.stringify({instance:id}));
-  writeFileSync(path.join(dir,"host.json"),JSON.stringify(host));
+  mockHost(dir,id,address.port);
   if(process.platform==="win32"){
     writeFileSync(path.join(dir,"docker.cmd"),'@echo off\r\nif "%~1"=="context" (echo npipe:////./pipe/mock) else (type "%~dp0host.json")\r\n');
   } else {
@@ -165,5 +174,68 @@ test("MEM-06 MEM-07 MEM-08 实例就绪，直接编辑与冲突核对，来源�
     server.close();
     removeDir(dir);
     removeDir(vault);
+  }
+});
+
+test("MEM-09 UP-01 记忆包只导出到资料仓，两处上传打开同一份清单",async()=>{
+  const vault=makeFixtureVault();
+  const dir=makeDataDir(vault);
+  const remote=makeRepo(vault,makeDataDir());
+  const head=git(remote,"rev-parse","main");
+  const bytes="PK\x03\x04\0example-test-memory";
+  const server=createServer((_req,res)=>res.end("{}"));
+  await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));
+  const address=server.address();
+  if(!address || typeof address==="string") throw new Error("临时 API 未启动");
+  mockHost(dir,"b".repeat(64),address.port);
+  const fake=path.join(dir,"docker.cjs");
+  writeFileSync(fake,`
+    const fs=require("node:fs");
+    const zip=Buffer.from(${JSON.stringify(bytes)});
+    if(process.argv[2]==="context") console.log("unix:///tmp/mock");
+    if(process.argv[4]==="container") console.log(fs.readFileSync(__dirname+"/host.json","utf8"));
+    if(process.argv.includes("sha256sum")) console.log(require("node:crypto").createHash("sha256").update(zip).digest("hex"));
+    if(process.argv[4]==="cp") fs.writeFileSync(process.argv.at(-1),zip);
+  `);
+  dockerShim(dir,fake);
+  writeFileSync(path.join(vault,"article.txt"),"其他资料");
+  const {app,window:page,errors}=await launch(dir,{PATH:dir+path.delimiter+process.env.PATH});
+  try {
+    const picker=page.getByRole("dialog",{name:"选择上传方式"});
+    const dialog=page.getByRole("dialog",{name:"导出记忆包"});
+    await page.getByRole("button",{name:"上传",exact:true}).click();
+    await picker.getByRole("button",{name:"个人记忆"}).click();
+    await expect(dialog).toContainText("待导出");
+    await expect(dialog.getByRole("textbox")).toHaveCount(0);
+    await dialog.getByRole("button",{name:"导出记忆包"}).click();
+    await expect(dialog).toContainText("已导出到资料库",{timeout:15000});
+    expect(readFileSync(path.join(vault,"hindsight.zip"),"utf8")).toBe(bytes);
+    expect(git(vault,"diff","--cached","--name-only")).toBe("");
+    expect(git(remote,"rev-parse","main")).toBe(head);
+    await dialog.getByRole("button",{name:"重新导出"}).click();
+    await page.locator(".el-message-box:visible").getByRole("button",{name:"取消"}).click();
+    await dialog.getByRole("button",{name:"上传",exact:true}).click();
+    const panel=page.getByRole("dialog",{name:"上传",exact:true});
+    await expect(panel.locator(".changes")).toContainText("hindsight.zip");
+    await expect(panel.locator(".changes")).toContainText("article.txt");
+    await expect(panel.getByRole("radio")).toHaveCount(0);
+    await expect(panel.getByRole("checkbox")).toHaveCount(0);
+    await panel.locator(".el-dialog__headerbtn").click();
+    await expect(panel).toBeHidden();
+    await page.getByRole("button",{name:"上传",exact:true}).click();
+    await picker.getByRole("button",{name:"资料库"}).click();
+    await expect(panel.locator(".changes")).toContainText("hindsight.zip");
+    await panel.getByRole("button",{name:"开始上传"}).click();
+    await expect(panel).toContainText("上传完成",{timeout:30000});
+    expect(git(remote,"show","main:hindsight.zip")).toBe(bytes);
+    expect(git(remote,"show","main:article.txt")).toBe("其他资料");
+    expect(git(remote,"rev-parse","main^")).toBe(head);
+    expect(errors).toEqual([]);
+  } finally {
+    await app.close();
+    server.close();
+    removeDir(dir);
+    removeDir(vault);
+    removeDir(remote);
   }
 });

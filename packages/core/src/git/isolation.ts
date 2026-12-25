@@ -22,6 +22,13 @@ async function checkGit(root: string): Promise<void> {
   }
 }
 
+export async function excludeBackup(root: string) {
+  const names = await readdir(root);
+  if (names.some(name => /^\.?hindsight\.zip(?:\..*\.sololog-tmp)?$/i.test(name))) {
+    throw new AppError("conflict", "目录含记忆包，旧发布无法隔离，请使用隔离站点发布");
+  }
+}
+
 /** 阶段 2 只允许纯旧文库沿用旧交付，不能靠构建后再查或只排除工作区文件。 */
 export async function requireLegacyDelivery(root: string): Promise<void> {
   const { sourceId, problem } = await inspectFormat(root);
@@ -29,6 +36,7 @@ export async function requireLegacyDelivery(root: string): Promise<void> {
     const reason = sourceId ? "资料仓库已启用新格式" : problem;
     throw new AppError("conflict", reason + "，旧上传和旧发布已暂停");
   }
+  await excludeBackup(root);
   await checkGit(root);
 }
 

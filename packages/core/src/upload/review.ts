@@ -1,6 +1,6 @@
 import path from "node:path";
 import type { FileStatusResult } from "simple-git";
-import { needsUploadConfirmation, type ChangeEntry, type UploadApproval, type UploadReview } from "../contract/jobs.ts";
+import type { ChangeEntry, UploadApproval, UploadReview } from "../contract/jobs.ts";
 import { repositoryId, type Settings } from "../contract/settings.ts";
 import { credential, safeJobText } from "../jobs/runner.ts";
 import { isErrno } from "../util/fsx.ts";
@@ -155,7 +155,7 @@ export async function reviewUpload(files: WorkspaceFiles, settings: Settings, bi
   return { view, target, approved, sourceId };
 }
 
-/** 访问范围、上游或资料不完整时仍可查看未上传改动，不发放开始上传所需的摘要。 */
+/** 目标、上游或资料不完整时仍可查看未上传改动，不发放开始上传所需的摘要。 */
 export async function blockedReview(repo: string, error: unknown): Promise<UploadReview> {
   const view = await listChanges(repo);
   const message = safeJobText(error instanceof Error ? error.message : "请核对仓库和上游");
@@ -164,6 +164,5 @@ export async function blockedReview(repo: string, error: unknown): Promise<Uploa
 
 export function approve(view: UploadReview, review?: UploadApproval) {
   if (view.problems.length) stop(view.problems.join("\n"));
-  if (!review || review.token !== view.token) stop("资料、分支或待推范围尚未核实或已变化，请刷新后重新核对");
-  if (needsUploadConfirmation(view, review.access) && review.confirmedWarnings !== true) stop("请先核对提示并确认继续上传");
+  if (!review?.token || review.token !== view.token) stop("资料、分支或待推范围尚未核实或已变化，请刷新后重新核对");
 }

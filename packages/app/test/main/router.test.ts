@@ -154,9 +154,9 @@ describe("命令（docs/architecture.md 4.1、4.2 节）", () => {
     expect(isUnexpected(error)).toBe(true);
   });
 
-  it("UP-01 上传风险确认只接受布尔值", async () => {
+  it("UP-01 上传不再接受旧的访问范围和额外确认字段", async () => {
     const api = await caller();
-    const review = { token:"a".repeat(64), access:"private" as const, confirmedWarnings:"yes" as unknown as boolean };
+    const review = { token:"a".repeat(64), access:"private", confirmedWarnings:true };
     expect((await failure(api.jobs.start({kind:"upload",review}))).code).toBe("BAD_REQUEST");
   });
 

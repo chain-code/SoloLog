@@ -29,6 +29,9 @@ function checkEntry([source,target]) {
       throw new Error("未登记模块 " + name + "，请先核对职责及入口");
     }
   }
+  if (target==="vault/backup.ts" && source!=="composition/delivery.ts") {
+    throw new Error("越界引用 " + source + " → " + target);
+  }
   if (from===to || hosts.has(from) || support.has(to) || consumers[from]?.includes(target)) return;
   throw new Error("越界引用 " + source + " → " + target);
 }

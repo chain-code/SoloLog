@@ -129,6 +129,12 @@ module.exports = {
       to: { path: ["^packages/core/src/memory/(infrastructure/|index[.]ts)", "^(node:)?(fs|sqlite)(/|$)", "node_modules/chokidar/"] },
     },
     {
+      name: "backup-storage-only",
+      severity: "error",
+      from: { path: "^packages/core/src/", pathNot: "^packages/core/src/composition/delivery[.]ts$" },
+      to: { path: "^packages/core/src/vault/backup[.]ts$" },
+    },
+    {
       name: "memory-private",
       severity: "error",
       comment: "助手、项目、站点、资料上传与发布不能直接依赖记忆",

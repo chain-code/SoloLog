@@ -35,7 +35,7 @@ import type { Core, CoreOptions, CoreEvents } from "./composition/api.ts";
 import { createBinding } from "./workspace/binding.ts";
 import { createPreferences } from "./workspace/preferences.ts";
 import { createArticles } from "./library/application/articles.ts";
-import { delivery } from "./composition/delivery.ts";
+import { backupStorage, delivery } from "./composition/delivery.ts";
 import { assistant } from "./composition/assistant.ts";
 export type { Core, CoreOptions, CoreEvents, CoreMode } from "./composition/api.ts";
 export type { SettingsPatch } from "./workspace/preferences.ts";
@@ -82,7 +82,7 @@ export async function createCore(options: CoreOptions): Promise<Core> {
   const registry = projectRegistry(options.dataDir, () => settings.value, requireVault);
   const memory=createMemory({
     dataDir:options.dataDir, projects: { list: registry.list, project: registry.project }, cipher:options.mode==="mcp"?undefined:options.cipher,
-    repositories:()=>[settings.value.vaultUrl,settings.value.deployRepoUrl],
+    backupStorage:backupStorage(access,session.current),
     emit:event=>events.emit("memory.event",event),
   });
   const captures = createCaptures(session, requireVault);

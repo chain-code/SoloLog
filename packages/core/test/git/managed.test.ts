@@ -43,8 +43,8 @@ async function fixture(extra: Record<string, string> = {}) {
 
   await writeFiles(work, { [tool]: Buffer.from([0, 1, 2, 255]) });
   const plan = () => reviewUpload(files, settings);
-  const upload = (token: string, access: "private" | "public" = "private", confirmedWarnings = false) =>
-    runJob("upload", job => uploadChecked(job, files, settings, { token, access, confirmedWarnings }));
+  const upload = (token: string) =>
+    runJob("upload", job => uploadChecked(job, files, settings, { token }));
   return { work, remote, files, plan, upload };
 }
 
@@ -70,7 +70,7 @@ it("UP-01 只检查 Git 变化，旧文章和未变的自定义文件不拦截�
   expect(git(remote, "ls-tree", "-r", "--name-only", "main")).not.toMatch(/ignored\.local|demo\.exe/);
 });
 
-it("UP-01 疑似凭据需本次单独确认，改内容使确认失效，确认后能推送且不泄露值", repeatedUpload, async () => {
+it("UP-01 疑似凭据只提示位置，改内容使摘要失效，刷新后能直接推送且不泄露值", repeatedUpload, async () => {
   const { work, remote, plan, upload } = await fixture();
   const key = "extra/.env";
   await writeFiles(work, { [key]: "token=example-first" });
@@ -78,12 +78,12 @@ it("UP-01 疑似凭据需本次单独确认，改内容使确认失效，确认�
   expect(view.problems).toEqual([]);
   expect(view.credentials).toEqual([key]);
   expect(JSON.stringify(view)).not.toContain("example-first");
-  const denied = await upload(view.token);
+  const denied = await upload("过期摘要");
   expect(denied.status).toBe("failed");
   expect(git(work, "diff", "--cached", "--name-only")).toBe("");
   await writeFiles(work, { [key]: "token=example-second" });
-  expect((await upload(view.token, "private", true)).status).toBe("failed");
-  const job = await upload((await plan()).view.token, "private", true);
+  expect((await upload(view.token)).status).toBe("failed");
+  const job = await upload((await plan()).view.token);
   expect(job, job.message ?? "").toMatchObject({ status:"success" });
   expect(JSON.stringify(job)).not.toContain("example-second");
   expect(git(remote, "show", "main:" + key)).toBe("token=example-second");
@@ -95,7 +95,7 @@ it("UP-01 未核实不暂存，改目标、改暂存内容或改原件后不能�
   const { view } = await plan();
   expect(view).toMatchObject({ branch: "main", destination: "main", remote, ahead: 0, problems: [] });
   expect((await upload("")).status).toBe("failed");
-  expect((await upload(view.token, "public")).status).toBe("failed");
+  expect((await upload("过期摘要")).status).toBe("failed");
   expect(git(work, "diff", "--cached", "--name-only")).toBe("");
   git(work, "add", "--", tool);
   expect((await upload(view.token)).status).toBe("failed");
@@ -125,14 +125,14 @@ it("UP-01 已核实的原件按字节推到当前分支，推送后断联再重�
   expect(git(remote, "rev-parse", "main").trim()).toBe(head);
 });
 
-it("UP-01 暂存和待推历史单独核对凭据，不显示值，确认后补推", repeatedUpload, async () => {
+it("UP-01 暂存和待推历史单独核对凭据，不显示值，可直接补推", repeatedUpload, async () => {
   const { work, plan, upload } = await fixture();
   await writeFiles(work, { "project/code.ts": "password=fixture_staged" });
   git(work, "add", "project/code.ts");
   await fs.unlink(path.join(work, "project/code.ts"));
   const staged = await plan();
   expect(staged.view.credentials).toEqual(["暂存区 project/code.ts"]);
-  expect((await upload(staged.view.token)).status).toBe("failed");
+  expect((await upload("旧摘要")).status).toBe("failed");
   expect(git(work, "show", ":project/code.ts")).toBe("password=fixture_staged");
   git(work, "reset", "-q", "HEAD", "project/code.ts");
   const secret = "fixture-only-secret";
@@ -145,8 +145,7 @@ it("UP-01 暂存和待推历史单独核对凭据，不显示值，确认后补�
   expect(view.problems).toEqual([]);
   expect(view.credentials).toEqual([view.pending[0].commit.slice(0, 12) + " docs/a.md"]);
   expect(JSON.stringify(view)).not.toContain(secret);
-  expect((await upload(view.token)).status).toBe("failed");
-  expect((await upload(view.token, "private", true)).status).toBe("success");
+  expect((await upload(view.token)).status).toBe("success");
 });
 
 it("UP-01 被忽略的工具不添加也不阻止其他改动", repeatedUpload, async () => {
@@ -195,19 +194,18 @@ it("UP-01 Git 正常换行转换可上传，工作区原件保留", async () => 
   expect(await fs.readFile(path.join(work, "docs/a.md"), "utf8")).toBe("原件\r\n");
 });
 
-it("UP-01 提交钩子新增疑似凭据须重新核对提交说明，确认后可补推", repeatedUpload, async () => {
+it("UP-01 提交钩子新增疑似凭据须重新核对提交说明，刷新后可补推", repeatedUpload, async () => {
   const { work, remote, plan, upload } = await fixture();
   const before = git(remote, "rev-parse", "main");
   const hook = path.join(work, ".git/hooks/commit-msg");
   await fs.writeFile(hook, '#!/bin/sh\necho "password=hook_example" >> "$1"\n', { mode: 0o755 });
-  const result = await upload((await plan()).view.token, "public", true);
+  const result = await upload((await plan()).view.token);
   expect(result).toMatchObject({ status: "failed", message: expect.stringContaining("提交说明") });
   expect(JSON.stringify(result)).not.toContain("hook_example");
   expect(git(remote, "rev-parse", "main")).toBe(before);
   const { view } = await plan();
   expect(view.credentials).toEqual(["提交说明 " + view.pending[0].commit]);
-  expect((await upload(view.token)).status).toBe("failed");
-  expect((await upload(view.token, "public", true)).status).toBe("success");
+  expect((await upload(view.token)).status).toBe("success");
   expect(git(remote, "rev-parse", "main")).toBe(view.pending[0].commit + "\n");
 });
 

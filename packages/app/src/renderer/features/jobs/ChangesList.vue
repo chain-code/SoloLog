@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { needsUploadConfirmation, type ChangeEntry, type FileDiff, type UploadApproval, type UploadReview } from "@sololog/core/contract";
-import { ElAlert, ElButton, ElCheckbox, ElDialog, ElRadio, ElRadioGroup, ElSkeleton, ElTag } from "element-plus";
+import type { ChangeEntry, FileDiff, UploadApproval, UploadReview } from "@sololog/core/contract";
+import { ElAlert, ElButton, ElDialog, ElSkeleton, ElTag } from "element-plus";
 import { computed, ref, watch } from "vue";
 import { api, messageOf } from "../../api/index.ts";
 import DiffView from "../../components/DiffView.vue";
@@ -25,21 +25,14 @@ const KINDS: Record<ChangeEntry["kind"], { label: string; type: "success" | "war
 const view = ref<UploadReview | null>(null);
 const loading = ref(false);
 const error = ref("");
-const access = ref<UploadApproval["access"]>();
-const confirmedWarnings = ref(false);
-const needsConfirmation = computed(() => view.value && needsUploadConfirmation(view.value, access.value));
 const approval = computed<UploadApproval | undefined>(() => {
-  if (loading.value || !access.value || !view.value?.token || view.value.problems.length) return;
-  if (needsConfirmation.value && !confirmedWarnings.value) return;
-  return { token: view.value.token, access: access.value, confirmedWarnings: confirmedWarnings.value };
+  if (loading.value || !view.value?.token || view.value.problems.length) return;
+  return { token: view.value.token };
 });
-watch(access, () => { confirmedWarnings.value = false; });
 defineExpose({ approval });
 
 async function load(): Promise<void> {
   loading.value = true;
-  access.value = undefined;
-  confirmedWarnings.value = false;
   view.value = null;
   try {
     if (!await useWorkspaceStore().flush() || !await useDocStore().flushBeforeLeave()) {
@@ -181,56 +174,21 @@ const patch = computed(() => {
     >
       {{ view.problems.join("、") }}
     </p>
-    <template v-else-if="view?.token">
-      <p class="note">
-        请核实本次地址、分支与待推范围。无法确认时请停止上传。
+    <div
+      v-else-if="view?.credentials.length"
+      class="pending"
+    >
+      <p class="note error">
+        以下位置发现疑似凭据，请核对。
       </p>
-      <ElRadioGroup
-        v-model="access"
-        aria-label="源仓库访问范围"
-      >
-        <ElRadio value="private">
-          已核实仅本人或授权人员可访问
-        </ElRadio>
-        <ElRadio value="public">
-          已核实为公开仓库
-        </ElRadio>
-      </ElRadioGroup>
       <p
-        v-if="access === 'public'"
+        v-for="item in view.credentials"
+        :key="item"
         class="note"
       >
-        任何人都能从公开 Git 仓库读取私有文章及其提交历史。文章的私有标记只限制 Hugo 发布。
+        {{ item }}
       </p>
-      <p
-        v-if="access === 'public' && view.sensitive.length"
-        class="note error"
-      >
-        以下资料和历史可能包含私有内容，上传后将公开。{{ view.sensitive.join("、") }}
-      </p>
-      <div
-        v-if="view.credentials.length"
-        class="pending"
-      >
-        <p class="note error">
-          发现疑似凭据，上传后仓库访问者可读取相关内容。请先核对以下位置。
-        </p>
-        <p
-          v-for="item in view.credentials"
-          :key="item"
-          class="note"
-        >
-          {{ item }}
-        </p>
-      </div>
-      <ElCheckbox
-        v-if="needsConfirmation"
-        v-model="confirmedWarnings"
-        :disabled="!access"
-      >
-        我已核对以上提示，确认继续上传
-      </ElCheckbox>
-    </template>
+    </div>
   </section>
 
   <ElDialog

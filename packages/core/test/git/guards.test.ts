@@ -40,7 +40,7 @@ let pushed = false;
 const review = () => reviewUpload(files, settings);
 const exercise = async () => {
   const { view } = await review();
-  return runJob("upload", job => uploadChecked(job, files, settings, { token: view.token, access: "private" }));
+  return runJob("upload", job => uploadChecked(job, files, settings, { token: view.token }));
 };
 
 beforeEach(async () => {
@@ -151,7 +151,7 @@ it("UP-01 已暂存、改名和冲突记录区分显示，Git 列出的临时文
   expect(blocked.problems.join()).not.toContain("secret-value");
 });
 
-it("UP-01 公开源仓允许工作区、暂存和待推历史的私有文章，不依赖标签前缀",async()=>{
+it("UP-01 资料仓允许工作区、暂存和待推历史的私有文章，不依赖标签前缀",async()=>{
   const name="docs/旧 提交/note.md";
   await writeFiles(files.root,{[name]:"---\ndraft: true\n---\n工作区"});
   trace["ls-files"]+="100644 staged 0\t"+name+"\0";
@@ -164,7 +164,7 @@ it("UP-01 公开源仓允许工作区、暂存和待推历史的私有文章，�
   expect(view.sensitive).toEqual([]);
   expect(transport.lookup).toHaveBeenCalledWith(["blob","staged"]);
   expect(transport.lookup).toHaveBeenCalledWith(["blob","committed"]);
-  expect(()=>approve(view,{access:"public",token:view.token})).not.toThrow();
+  expect(()=>approve(view,{token:view.token})).not.toThrow();
   transport.lookup.mockImplementation(args=>Buffer.from("---\ndraft: true\n---\n"+(args[1]==="staged"?'{"private":true}':"password=fixture_only")));
   const changed=await inspect();
   expect(changed.sensitive).toContain("暂存区 "+name);

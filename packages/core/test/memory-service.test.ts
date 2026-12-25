@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach,expect,it,vi } from "vitest";
 import { createMemory } from "../src/memory/index.ts";
-import { HINDSIGHT_IMAGE,memoryInputs } from "../src/contract/memory.ts";
+import { HINDSIGHT_IMAGE,memoryInputs,type MemoryBackup } from "../src/contract/memory.ts";
 import { sha256Hex } from "../src/util/hash.ts";
 
 const cli=vi.hoisted(()=>vi.fn());
@@ -26,7 +26,12 @@ async function fixture(){
   let tag=image;
   const projects={list:async()=>[{id:projectId,root:"/work/SoloLog"}],project:async()=>({root:"/work/SoloLog"})};
   const cipher={available:()=>true,encrypt:(plain:string)=>Buffer.from(plain),decrypt:(value:Uint8Array)=>Buffer.from(value).toString()};
-  const service=createMemory({dataDir,cipher,projects,repositories:()=>[],emit:e=>events.push(e.stage)});
+  let backup:MemoryBackup|null=null;
+  const service=createMemory({dataDir,cipher,projects,backupStorage:async request=>{
+    if(request) backup={...request.source,file:path.join(dataDir,"vault","hindsight.zip")};
+    const file = backup && !request ? {...backup,version:"",at:"文件时间"} : backup;
+    return {binding:projectId,root:path.join(dataDir,"vault"),branch:"main",backup:file,state:"changed" as const};
+  },emit:e=>events.push(e.stage)});
   const plan={name:"test",model:"llama3",automatic:true,...await service.ports()};
   const run=async(args:string[])=>{
     const op=args[0];
@@ -128,7 +133,7 @@ it("MEM-08 测试回执过期、换实例或重测失败后不能启动切换，
 });
 
 
-it("MEM-08 缺少 Docker、上下文不符、服务异常均不创建模型配置，缺少导出包阻止上传",async()=>{
+it("MEM-08 缺少 Docker、上下文不符、服务异常均不创建模型配置，未导出时没有记忆包",async()=>{
   const {service}=await fixture();
   cli.mockRejectedValueOnce(Object.assign(new Error(),{code:"ENOENT"}));
   expect((await service.inspect()).state).toBe("missing");
@@ -136,7 +141,33 @@ it("MEM-08 缺少 Docker、上下文不符、服务异常均不创建模型配�
   expect((await service.inspect()).state).toBe("unsupported");
   cli.mockRejectedValueOnce(new Error());
   expect((await service.inspect()).state).toBe("unavailable");
-  await expect(service.preview({repo:"private/memory",digest:instance})).rejects.toThrow(/导出包/);
+  expect((await service.backupInfo()).backup).toBeNull();
+  const schema=memoryInputs["memory.backup"];
+  const input={instance,confirmed:true,binding:projectId,expected:null};
+  expect(schema.safeParse(input).success).toBe(true);
+  expect(schema.safeParse({...input,repo:"user/repo"}).success).toBe(false);
+  expect(schema.safeParse({...input,expected:undefined}).success).toBe(false);
+});
+
+it("MEM-09 只为当前资料仓中校验值一致的记忆包显示导出信息，旧本机包不迁移",async()=>{
+  const {service,dataDir,plan,state}=await fixture();
+  await service.deploy(plan);
+  const old=path.join(dataDir,"hindsight","hindsight.zip");
+  const receipt=path.join(dataDir,"hindsight","backup.json");
+  await writeFile(old,"本机旧包");
+  expect((await service.backupInfo()).backup).toBeNull();
+  const input={instance,confirmed:true,binding:projectId,expected:null} as const;
+  const {backup}=await service.backup(input);
+  expect(backup?.file).toBe(path.join(dataDir,"vault","hindsight.zip"));
+  expect(await readFile(old,"utf8")).toBe("本机旧包");
+  expect((await service.backupInfo()).backup).toEqual(backup);
+  for(const other of [{...backup,digest:"f".repeat(64)},{...backup,file:old},{}]){
+    await writeFile(receipt,JSON.stringify(other));
+    expect((await service.backupInfo()).backup).toMatchObject({version:"",at:"文件时间"});
+  }
+  state.fail="backup";
+  await expect(service.backup({...input,expected:sha256Hex(zip)})).rejects.toThrow(/校验/);
+  expect((await readdir(path.dirname(old))).filter(file=>file.endsWith(".zip"))).toEqual(["hindsight.zip"]);
 });
 
 it("MEM-08 MEM-09 部署自动核验，在途任务拒绝并发写，升级独立备份失败不停止，成功才切换",async()=>{
@@ -144,7 +175,8 @@ it("MEM-08 MEM-09 部署自动核验，在途任务拒绝并发写，升级独�
   const deployment=service.deploy(plan);
   expect(()=>service.deploy(plan)).toThrow(/正在处理/);
   await deployment;
-  const backup=await service.backup({instance,confirmed:true});
+  const backup=await service.backup({instance,confirmed:true,binding:projectId,expected:null});
+  expect(backup.backup).toMatchObject({digest:sha256Hex(zip),version:image});
   expect(await service.backupInfo()).toEqual(backup);
   const request={instance,version:"1.4.2",confirmed:true} as const;
   state.fail="backup";

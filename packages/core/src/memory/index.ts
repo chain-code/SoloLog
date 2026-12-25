@@ -1,20 +1,26 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
-import { readFile } from "node:fs/promises";
+import { readFile,unlink } from "node:fs/promises";
 import { execa } from "execa";
 import { z } from "zod";
 import { AppError,conflict } from "../contract/errors.ts";
 import type { CommandArgs } from "../contract/commands.ts";
-import { memoryInputs,type MemoryProgress,type MemoryHost,type MemoryDeploy } from "../contract/memory.ts";
+import { memoryInputs,type MemoryProgress,type MemoryHost,type MemoryDeploy,type MemoryBackup,type MemoryBackupInfo } from "../contract/memory.ts";
 import { isErrno,writeFileAtomic } from "../util/fsx.ts";
 import type { SecretCipher } from "../settings/secrets.ts";
 import { modelProfiles,modelTarget,profilesFor,publicModels,selectProfile,type Profiles } from "./application/profiles.ts";
 import { listModels,probeModel } from "./infrastructure/models.ts";
 import { deployment } from "./domain/deploy.ts";
 import { hindsight } from "./infrastructure/api.ts";
-import { exportZip,github,privateGit } from "./infrastructure/backup.ts";
+import { exportZip } from "./infrastructure/backup.ts";
 import { available,discover,docker,dockerEngine,inspect,localPorts,waitReady,type Docker } from "./infrastructure/docker.ts";
 import { checkImage,latest,switchModel,upgrade } from "./infrastructure/upgrade.ts";
+
+export interface BackupWrite {
+  binding:string;
+  expected:string|null;
+  source:MemoryBackup;
+}
 
 interface Host {
   dataDir:string;
@@ -23,12 +29,12 @@ interface Host {
     list():Promise<{id:string;root:string}[]>;
     project(id:string):Promise<{root:string}>;
   };
-  repositories():string[];
+  backupStorage(request?:BackupWrite):Promise<MemoryBackupInfo>;
   emit(event:MemoryProgress):void;
 }
 
 const connection=z.object({instance:z.hash("sha256"),plan:memoryInputs["memory.deploy"].optional(),profiles:modelProfiles.optional()});
-const receipt=z.object({digest:z.hash("sha256"),size:z.number(),at:z.string(),version:z.string()});
+const receipt=z.object({file:z.string(),digest:z.hash("sha256"),size:z.number(),at:z.string(),version:z.string()});
 
 async function load<T>(file:string,schema:z.ZodType<T>){
   try {
@@ -67,7 +73,6 @@ class MemoryService {
   private readonly dir:string;
   private readonly settings:string;
   private readonly receiptFile:string;
-  private readonly zip:string;
   private tested?:{ticket:string;instance:string;expires:number;profiles:Profiles};
   private readonly history:string[]=[];
   private progress:MemoryProgress={busy:false,stage:""};
@@ -77,7 +82,6 @@ class MemoryService {
     this.host=host;
     this.dir=path.join(host.dataDir,"hindsight");
     this.settings=path.join(this.dir,"binding.json");
-    this.zip=path.join(this.dir,"hindsight.zip");
     this.receiptFile=path.join(this.dir,"backup.json");
   }
   private binding(){return load(this.settings,connection.nullable());}
@@ -169,13 +173,15 @@ class MemoryService {
     if(action!=="stop") await waitReady(run,instance);
   }
   async backupInfo(){
-    const data=await load(this.receiptFile,receipt);
-    return data && {...data,file:this.zip};
-  }
-  private async target(digest:string){
-    const backup=await this.backupInfo();
-    if(!backup || backup.digest!==digest) conflict("请重新核对导出包");
-    return {backup,git:privateGit(github,this.host.repositories())};
+    const view=await this.host.backupStorage();
+    const {backup}=view;
+    if(!backup) return view;
+    const last=await load(this.receiptFile,receipt).catch(()=>null);
+    if(last?.file===backup.file && last.digest===backup.digest) {
+      backup.version=last.version;
+      backup.at=last.at;
+    }
+    return view;
   }
 
   status(){return this.readStatus();}
@@ -252,19 +258,20 @@ class MemoryService {
     const model=current?modelTarget({instance,id:current.id,url:current.url},profiles!,this.host.cipher):undefined;
     await upgrade({run,host:item,plan,model,version,directory:this.dir,stage:(message)=>this.stage(message),bind:next=>this.store(next,plan,profiles)});
   });
-  backup=({instance}:CommandArgs<"memory.backup">)=>this.exclusive("正在生成并核验完整 ZIP",async()=>{
+  backup=({instance,binding,expected}:CommandArgs<"memory.backup">)=>this.exclusive("正在生成并核验完整 ZIP",async()=>{
     const run=await dockerEngine();
     const {item}=await this.active(instance,run);
-    const data=await exportZip(run,item,this.zip);
-    await writeFileAtomic(this.receiptFile,JSON.stringify(data));
-    return data;
-  });
-  async preview({repo,digest}:CommandArgs<"memory.preview">){
-    return (await this.target(digest)).git.preview(repo);
-  }
-  push=({repo,digest,head}:CommandArgs<"memory.push">)=>this.exclusive("正在上传并核对私有仓库",async()=>{
-    const {git,backup}=await this.target(digest);
-    await git.push(repo,head,backup);
+    // 容器导出期间不占用资料仓锁，未核验的临时文件不进入 Git 工作区。
+    const temp=path.join(this.dir,randomUUID()+".zip");
+    try {
+      const source=await exportZip(run,item,temp);
+      this.stage("正在写入资料仓库");
+      const view=await this.host.backupStorage({binding,expected,source});
+      await writeFileAtomic(this.receiptFile,JSON.stringify(view.backup)).catch(()=>{});
+      return view;
+    } finally {
+      await unlink(temp).catch(()=>{});
+    }
   });
   async close(){await this.current?.catch(()=>{});}
 }

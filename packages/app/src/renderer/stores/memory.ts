@@ -16,7 +16,6 @@ export const useMemoryStore=defineStore("memory",()=>{
   const deployment=ref<{plan:MemoryDeploy; pending:boolean; error:string}>();
   const nextBank=ref("");
   const choosing=ref(false);
-  const uploading=ref(false);
   const dirty=ref(false);
   const problem=ref("");
   let flushEditor:(()=>Promise<boolean>)|undefined;
@@ -69,5 +68,5 @@ export const useMemoryStore=defineStore("memory",()=>{
   }
   function register(fn?:()=>Promise<boolean>){flushEditor=fn;}
   const flush=async()=>!dirty.value || !!await flushEditor?.();
-  return {modelOpen,guardModel,leaveModel,status,instance,progress,ready,loading,deployment,deploy,problem,nextBank,choosing,uploading,dirty,connect,refresh,register,flush,external};
+  return {modelOpen,guardModel,leaveModel,status,instance,progress,ready,loading,deployment,deploy,problem,nextBank,choosing,dirty,connect,refresh,register,flush,external};
 });

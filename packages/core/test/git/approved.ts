@@ -5,10 +5,10 @@ import { VaultSession } from "../../src/vault/session.ts";
 import { runJob } from "../jobRun.ts";
 
 /** 每次都用本次 Git 变更重新核对，测试远端为本机裸仓库。 */
-export async function upload(vaultPath: string, access: "private" | "public" = "private") {
+export async function upload(vaultPath: string) {
   const session = new VaultSession(silentLogger, false, () => {});
   const settings = settingsSchema.parse({ vaultPath });
   const { token } = await sourceCommands(session, () => vaultPath, () => settings).changes();
-  const job = uploadJob(settings, session, { token, access });
+  const job = uploadJob(settings, session, { token });
   return runJob(job.kind, job.run);
 }

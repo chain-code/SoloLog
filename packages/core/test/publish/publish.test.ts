@@ -67,6 +67,16 @@ async function setup(drafts = [PRIVATE], deployFiles: Record<string, string> = {
   return { hugoRoot, deployRoot, remote, hugo, publish };
 }
 
+it("P-4 MEM-09 旧部署目录混入记忆包时不暂存、不推送", async () => {
+  const {deployRoot, remote, publish} = await setup([]);
+  const head = git(remote, "rev-parse", "main");
+  await writeFiles(deployRoot, { "HINDSIGHT.ZIP": "PRIVATE_ZIP_ONLY" });
+  const job = await publish();
+  expect(job).toMatchObject({status:"failed",message:expect.stringContaining("记忆包")});
+  expect(git(deployRoot, "diff", "--cached", "--name-only")).toBe("");
+  expect(git(remote, "rev-parse", "main")).toBe(head);
+});
+
 it("P-4 IN-01 另一台电脑取回新目录后，未发现默认挂载也不能启动旧构建", async () => {
   const { hugoRoot, deployRoot, remote, hugo } = await setup();
   const { work: vaultRoot } = await makeRepoPair({

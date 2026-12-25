@@ -15,7 +15,7 @@ async function newCore() {
 
 async function confirmUpload(core: Awaited<ReturnType<typeof newCore>>) {
   const { token } = await core.git.changes();
-  return { token, access: "private" as const };
+  return { token };
 }
 
 async function finished(core: Awaited<ReturnType<typeof newCore>>, id: string) {
@@ -113,7 +113,7 @@ describe("任务的装配（J-1～J-5）", () => {
       const review = await core.git.changes();
       expect(review.problems).toEqual([]);
       expect(review.sensitive.join()).toContain("inbox/");
-      const denied = core.jobs.start("upload", { token: review.token, access: "public" });
+      const denied = core.jobs.start("upload", { token: "0".repeat(64) });
       expect((await finished(core, denied.id)).status).toBe("failed");
       const started = core.jobs.start("upload", await confirmUpload(core));
       const result = await finished(core, started.id);

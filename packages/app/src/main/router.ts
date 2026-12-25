@@ -195,7 +195,6 @@ export const appRouter = t.router({
     ports: procedure.query(({ctx})=>ctx.core.memory.ports()),
     command: procedure.input(input["memory.command"]).query(({ctx,input})=>ctx.core.memory.command(input)),
     check: procedure.query(({ctx})=>ctx.core.memory.check()),
-    preview: procedure.input(input["memory.preview"]).query(({ctx,input})=>ctx.core.memory.preview(input)),
     backupInfo: procedure.query(({ctx})=>ctx.core.memory.backupInfo()),
     desktop: procedure.mutation(({ctx})=>ctx.core.memory.desktop()),
     bind: procedure.input(input["memory.bind"]).mutation(({ctx,input})=>ctx.core.memory.bind(input)),
@@ -206,7 +205,6 @@ export const appRouter = t.router({
     manage: procedure.input(input["memory.manage"]).mutation(({ctx,input})=>ctx.core.memory.manage(input)),
     save: procedure.input(input["memory.save"]).mutation(({ctx,input})=>ctx.core.memory.save(input)),
     backup: procedure.input(input["memory.backup"]).mutation(({ctx,input})=>ctx.core.memory.backup(input)),
-    push: procedure.input(input["memory.push"]).mutation(({ctx,input})=>ctx.core.memory.push(input)),
     upgrade: procedure.input(input["memory.upgrade"]).mutation(({ctx,input})=>ctx.core.memory.upgrade(input)),
     onEvent: procedure.subscription(async function* ({ctx,signal}) {
       for await (const [event] of on(ctx.core.events,"memory.event",{signal})) yield event as MemoryProgress;

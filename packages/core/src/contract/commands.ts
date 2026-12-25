@@ -137,8 +137,6 @@ export const commandInputs = {
     kind: z.enum(JOB_KINDS),
     review: z.object({
       token: z.string().regex(/^[a-f0-9]{64}$/),
-      access: z.enum(["private", "public"]),
-      confirmedWarnings: z.boolean().optional(),
     }).strict().optional(),
     publication: publishApproval.optional(),
   }).strict().refine(({ kind, publication, review }) => !publication || (kind === "publish" && !review)),

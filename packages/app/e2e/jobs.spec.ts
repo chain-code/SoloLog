@@ -33,7 +33,7 @@ function fakeHugo(): string {
 /** 打开一种任务的面板（顶栏按钮），点主按钮 */
 async function openPanel(window: Page, name: "上传" | "发布") {
   await window.getByRole("button", { name, exact: true }).click();
-  if (name === "上传") await window.getByRole("dialog", { name: "选择上传内容" }).getByRole("button", { name: "资料库" }).click();
+  if (name === "上传") await window.getByRole("dialog", { name: "选择上传方式" }).getByRole("button", { name: "资料库" }).click();
   const panel = window.getByRole("dialog", { name, exact: true });
   await expect(panel).toBeVisible();
   return panel;
@@ -87,11 +87,9 @@ test("P-3 P-1 上传：先列出未上传的改动、看差异；上传后推到
     await expect(diff.locator("td.d2h-ins:not(.d2h-code-linenumber)")).toContainText("改过的正文");
     await diff.locator(".el-dialog__headerbtn").click();
     await expect(diff).toBeHidden();
-    await expect(panel.getByRole("button", { name: "开始上传" })).toBeDisabled();
-    await panel.getByText("已核实为公开仓库", { exact:true }).click();
-    await expect(panel).toContainText("任何人都能从公开 Git 仓库读取私有文章及其提交历史");
-    await expect(panel.getByRole("button", { name: "开始上传" })).toBeEnabled();
-    await panel.getByText("已核实仅本人或授权人员可访问", { exact: true }).click();
+    await expect(panel.getByRole("radio")).toHaveCount(0);
+    await expect(panel.getByRole("checkbox")).toHaveCount(0);
+    await expect(panel).not.toContainText("公开仓库");
     await panel.getByRole("button", { name: "开始上传" }).click();
     await expect(panel.locator(".el-alert")).toContainText(/上传完成：docs: update \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/, { timeout: 30000 });
     await expect(panel.locator(".el-alert")).toContainText("提交信息：docs: update");
@@ -103,7 +101,7 @@ test("P-3 P-1 上传：先列出未上传的改动、看差异；上传后推到
   }
 });
 
-test("UP-01 仅本次变更提示疑似凭据，确认后上传，刷新清除确认", async () => {
+test("UP-01 仅本次变更提示疑似凭据，刷新后也无需勾选即可上传", async () => {
   const vault = makeFixtureVault();
   dirs.push(vault);
   writeVaultFile(vault, "docs/历史.md", "token=old_example");
@@ -115,24 +113,13 @@ test("UP-01 仅本次变更提示疑似凭据，确认后上传，刷新清除�
   try {
     const panel = await openPanel(window, "上传");
     const start = panel.getByRole("button", { name: "开始上传" });
-    const confirm = panel.getByRole("checkbox", { name: "我已核对以上提示，确认继续上传" });
     await expect(panel).toContainText("疑似凭据");
     await expect(panel).toContainText("教程.txt");
     await expect(panel).not.toContainText(/历史\.md|example_only/);
-    await expect(confirm).toBeDisabled();
-    await panel.getByText("已核实仅本人或授权人员可访问").click();
-    await expect(start).toBeDisabled();
-    await panel.getByText("我已核对以上提示，确认继续上传").click();
     await expect(start).toBeEnabled();
-    await panel.getByText("已核实为公开仓库", { exact: true }).click();
-    await expect(confirm).not.toBeChecked();
-    await expect(start).toBeDisabled();
-    await panel.getByText("我已核对以上提示，确认继续上传").click();
     await panel.getByRole("button", { name: "刷新" }).click();
-    await expect(confirm).not.toBeChecked();
-    await panel.getByText("已核实仅本人或授权人员可访问").click();
-    await expect(start).toBeDisabled();
-    await panel.getByText("我已核对以上提示，确认继续上传").click();
+    await expect(panel.getByRole("radio")).toHaveCount(0);
+    await expect(panel.getByRole("checkbox")).toHaveCount(0);
     await start.click();
     await expect(panel).toContainText("上传完成", { timeout: 30000 });
     expect(remoteHead(remote)).toMatch(/^docs: update /);
