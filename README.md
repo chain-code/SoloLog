@@ -159,7 +159,7 @@ Claude Code 和 Codex 共用一份工作约定 `.harness/agent-protocol/working-
 - 约定只改 `working-agreement.md`，两个入口文件不复制正文。
 - 它每次会话都进上下文，只放 AI 自己推断不出、几乎每个任务都用得上的规则；做法细节写进 `docs/`，约定里只指路。新加一条前先问它是否仍然必要，过时就删。
 - 所有代码实现自动遵循 [ub-mode](.harness/ub-mode/SKILL.md)，无需手动调用。质量工具的安装和用法见技能正文。
-- 加技能（skill）时，正文放 `.harness/<名字>/SKILL.md`，在 `CLAUDE.md`、`AGENTS.md` 各加一条入口，两边不复制正文。发版和维护应用内 AI 分别见 [release](.harness/release/SKILL.md) 和 [ai-assistant](.harness/ai-assistant/SKILL.md)。
+- 加技能（skill）时，正文放 `.harness/<名字>/SKILL.md`，在 `CLAUDE.md`、`AGENTS.md` 各加一条入口，两边不复制正文。发版、维护应用内 AI 和本机 Hindsight 的 Ollama 模型分别见 [release](.harness/release/SKILL.md)、[ai-assistant](.harness/ai-assistant/SKILL.md) 和 [local-memory](.harness/local-memory/SKILL.md)。
 
 ### 目录
 

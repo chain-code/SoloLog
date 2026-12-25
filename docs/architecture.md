@@ -1283,7 +1283,8 @@ SoloLog/
 │   ├── agent-protocol/working-agreement.md  两者共用的工作约定正文
 │   ├── ub-mode/             代码实现必读的 SKILL.md、LICENSE 和质量工具 requirements.txt，工具装在本地 .venv/ 中
 │   ├── release/             发版的技能：SKILL.md、等运行和核对 Release 的脚本（11.3 节）
-│   └── ai-assistant/        维护应用内 AI 的技能：SKILL.md（工具升级后核对、录样本、改提示词）、核对脚本 probe-tools.mjs（7.1 节）
+│   ├── ai-assistant/        维护应用内 AI 的技能：SKILL.md（工具升级后核对、录样本、改提示词）、核对脚本 probe-tools.mjs（7.1 节）
+│   └── local-memory/        本机 Hindsight 的 Ollama 模型：SKILL.md（安装、拉模型、SoloLog 连接与排查）
 ├── .github/
 │   ├── workflows/ci.yml     推到 main、PR：Windows、macOS 上跑检查和单元测试
 │   ├── workflows/release.yml 推版本号标签：打包、发 GitHub Release（11.3 节）
