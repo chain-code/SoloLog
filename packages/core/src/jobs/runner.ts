@@ -37,6 +37,8 @@ export interface RunCommandOptions {
   allowFailure?: boolean;
   /** 标准输出不进日志（输出是给程序读的，比如 hugo list all 的 CSV）；错误输出照记 */
   quietStdout?: boolean;
+  /** 标准错误里用回车刷新的进度也实时进日志 */
+  stderrProgress?: boolean;
   /** 取消时能不能中途结束，默认能；写 .git/index 的步骤传 false，跑完再在下一个阶段停（docs/architecture.md 5.2 节） */
   killable?: boolean;
 }
@@ -314,6 +316,7 @@ export class JobRunner {
         this.log(record, "command", `$ ${display}`);
         const output = await runStreaming(program, args, {
           cwd: options.cwd,
+          stderrProgress: options.stderrProgress,
           ...(options.env ? { env: options.env } : {}),
           signal,
           ...(options.killable === false

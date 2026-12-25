@@ -117,7 +117,7 @@ async function push(job: JobContext, files: WorkspaceFiles, settings: Settings, 
   if (current.head !== target.head || current.base !== target.base) stop("待推范围已变化，请重新核实");
   files.check();
   job.stage("push");
-  const result = await runGit(job, repo, ["push", "--no-follow-tags", "--recurse-submodules=no", "--", target.name, target.head + ":" + target.ref], { allowFailure: true });
+  const result = await runGit(job, repo, ["push", "--progress", "--no-follow-tags", "--recurse-submodules=no", "--", target.name, target.head + ":" + target.ref], { allowFailure: true });
   if (result.exitCode) stop("git push 未确认成功，请核对日志和远端，重试将先拉取对账");
   await confirmRemote(job, repo, target, target.head);
   if (message) return { status: "success", message: `上传完成：${message}` };

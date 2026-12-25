@@ -1,4 +1,5 @@
 import path from "node:path";
+import { createInterface } from "node:readline";
 import { execa } from "execa";
 import { parseArgsStringToArgv } from "string-argv";
 import which from "which";
@@ -156,6 +157,8 @@ export interface StreamOptions {
   onForceKill?: () => void;
   /** 开始结束它以后最多再等多久（默认 ABANDON_AFTER_KILL_MS，测试用） */
   abandonMs?: number;
+  /** 标准错误里的单独回车也结束一行（Git 推送进度） */
+  stderrProgress?: boolean;
   /** 每一行输出（已去掉 \r，空行不报） */
   onLine?: (stream: "stdout" | "stderr", line: string) => void;
   /** 从标准输入交给它的内容（AI 工具的提示词，docs/architecture.md 7.1 节）；不给就不接标准输入 */
@@ -171,6 +174,11 @@ export interface CommandOutput {
 /** 一行输出里去掉 \r：行尾的去掉；进度条那样用 \r 覆盖的，只留最后一段 */
 export function cleanLine(line: string): string {
   return (line.replace(/\r+$/, "").split("\r").pop() ?? "").trimEnd();
+}
+
+function reportLine(options: StreamOptions, stream: "stdout" | "stderr", line: string) {
+  const text = cleanLine(line);
+  if (text) options.onLine?.(stream, text);
 }
 
 /** 不中途结束的步骤：取消后最多等它这么久 */
@@ -199,10 +207,7 @@ export async function runStreaming(program: string, args: readonly string[], opt
   }
   const report = (stream: "stdout" | "stderr") =>
     function* (line: unknown) {
-      const text = cleanLine(String(line));
-      if (text) {
-        options.onLine?.(stream, text);
-      }
+      reportLine(options, stream, String(line));
       yield line;
     };
   const killable = options.killable ?? true;
@@ -229,13 +234,19 @@ export async function runStreaming(program: string, args: readonly string[], opt
       windowsHide: true,
       ...(options.input === undefined ? { stdin: "ignore" as const } : { input: options.input }),
       stdout: report("stdout"),
-      stderr: report("stderr"),
+      stderr: options.stderrProgress ? "pipe" : report("stderr"),
       stripFinalNewline: true,
       // 应用退出时 execa 默认结束子进程；不中途结束的步骤不让它结束（macOS 上它会自己跑完）。Windows 上子进程
       // 在 Node 的 job object 里，应用一退出照样结束，所以退出时要先等它跑完（JobRunner.cancelAll）
       cleanup: killable,
       ...(cancelSignal ? { cancelSignal, ...KILL_OPTIONS } : {}),
     });
+    // execa 的逐行转换会等到换行。readline 收到单独的回车就报进度，原始输出和管道错误仍交给 execa。
+    if (options.stderrProgress) {
+      const progress = createInterface({ input: subprocess.stderr, crlfDelay: Infinity });
+      progress.on("line", (line) => reportLine(options, "stderr", line));
+      progress.on("error", () => progress.close());
+    }
     result = await waitOrAbandon(subprocess, cancelSignal, options.abandonMs ?? ABANDON_AFTER_KILL_MS);
   } finally {
     clearTimeout(lateTimer);

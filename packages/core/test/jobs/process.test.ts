@@ -77,6 +77,34 @@ describe("拉起命令（docs/architecture.md 5.2 节）", () => {
     expect(output.stdout).toContain("第二行");
   });
 
+  it("J-3 P-1 推送只写回车还没换行，日志已能看到进度，此时仍可取消", async () => {
+    const controller = new AbortController();
+    const lines: string[] = [];
+    const running = runStreaming(node, ["-e", "process.stderr.write('Writing objects: 33%\\r'); setTimeout(() => {}, 5000)"], {
+      cwd: process.cwd(),
+      stderrProgress: true,
+      signal: controller.signal,
+      onLine: (_, line) => lines.push(line),
+    });
+    const visible = await waitUntil(() => lines.length > 0, 3000);
+    controller.abort();
+    await expect(running).rejects.toMatchObject({ code: "cancelled" });
+    expect(visible).toBe(true);
+    expect(lines).toEqual(["Writing objects: 33%"]);
+  });
+
+  it("J-3 推送保留数据量、速率和远端警告，回车换行不重复，原始错误输出不变", async () => {
+    const lines: string[] = [];
+    const text = "写入对象: 33%, 1 MiB | 240 KiB/s  \r写入对象: 100%, done.\r\nremote: warning: 大文件";
+    const output = await runStreaming(node, ["-e", "process.stderr.write(" + JSON.stringify(text) + ")"], {
+      cwd: process.cwd(),
+      stderrProgress: true,
+      onLine: (stream, line) => lines.push(stream + " " + line),
+    });
+    expect(lines).toEqual(["stderr 写入对象: 33%, 1 MiB | 240 KiB/s", "stderr 写入对象: 100%, done.", "stderr remote: warning: 大文件"]);
+    expect(output.stderr).toBe(text);
+  });
+
   it("P-7 程序不存在时报 command_not_found", async () => {
     await expect(runStreaming("sololog-no-such-program", [], { cwd: process.cwd() })).rejects.toMatchObject({
       code: "command_not_found",

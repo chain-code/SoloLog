@@ -50,6 +50,7 @@ export function runGit(
   return context.run("git", [...GIT_CONFIG.flatMap((item) => ["-c", item]), ...args], {
     cwd: repo,
     env: gitStepEnv(),
+    stderrProgress: args.includes("--progress"),
     display: `git ${args.map((arg) => (/\s/.test(arg) ? JSON.stringify(arg) : arg)).join(" ")}`,
     ...options,
   });

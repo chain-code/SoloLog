@@ -27,11 +27,22 @@ describe("P-1 UP-01 核对资料后上传", () => {
         expect.stringContaining("$ git commit -m "),
         "$ git fetch --no-tags -- origin",
         "$ git merge --no-edit @{upstream}",
-        expect.stringContaining("$ git push --no-follow-tags --recurse-submodules=no -- origin "),
+        expect.stringContaining("$ git push --progress --no-follow-tags --recurse-submodules=no -- origin "),
       ]),
     );
+    expect(job.logs.some((line) => line.level === "stderr" && /\b[1-9]\d?%/.test(line.text))).toBe(true);
     expect(logText(job).join("\n")).toContain("docs/新文章.md");
     expect(git(work, "status", "--porcelain")).toBe("");
+  });
+
+  it("P-1 UP-01 推送进度达到 100% 后远端仍可拒绝，保留原因并报告失败", async () => {
+    const { remote, work } = await vaultPair({});
+    await fs.writeFile(path.join(remote, "hooks/pre-receive"), "#!/bin/sh\necho 'rejected by test remote' >&2\nexit 1\n", { mode: 0o755 });
+    await writeFiles(work, { "hindsight.zip": "test archive" });
+    const job = await upload(work);
+    expect(job).toMatchObject({ status: "failed", stage: "push", message: expect.stringContaining("git push 未确认成功") });
+    expect(logText(job).join("\n")).toMatch(/100%[\s\S]*rejected by test remote/);
+    expect(remoteHeadMessage(remote)).toBe("init");
   });
 
   it("P-1 按 .gitignore 排除应用临时文件，也不算未上传的改动", async () => {

@@ -843,7 +843,7 @@ SoloBase 首批补 `vault.reread`（WS-06，无参数，返回重读后的树）
 
 - 用 execa 拉起，不经过 shell；它负责逐行读输出、按 `signal` 取消。构建命令这类设置里的命令行字符串用 string-argv 切分（支持引号）。带路径的程序（`./bin/hugo`）按命令执行的目录找。
 - 环境变量：继承应用的环境；macOS 上应用启动时用 fix-path 从登录 shell 取 PATH（从访达启动时 PATH 只有系统目录），再在后面补 `/opt/homebrew/bin`、`/usr/local/bin` 兜底（P-7）。git 另设 `GIT_TERMINAL_PROMPT=0`：要输密码时直接失败，不会卡住；SSH 免密照旧靠你自己的配置。
-- 输出按 UTF-8 逐行进日志，去掉 `\r`；标准输出、错误输出分开记级别。逐行用 execa 的生成器转换（`stdout`、`stderr` 各给一个，拿到一行记一行），不另外拆分输出。
+- 输出按 UTF-8 逐行进日志，去掉 `\r`。标准输出、错误输出分开记级别。通常用 execa 的生成器逐行读取。资料上传使用 `git push --progress`，用 Node 的 readline 读取这一步的标准错误，遇到单独的 `\r` 也立即记一行。日志仍按原规则脱敏和限行。
 - 找不到程序（`ENOENT`）时按 P-7 的文字报错。
 - 取消（J-4）：交给 execa 的 `cancelSignal` 加 `killDescendants`（连同子进程一起结束：Windows 上是 `taskkill /T`，macOS 上是整个进程组）。macOS 上先发 SIGTERM，3 秒后还在就强行结束（git 收到 SIGTERM 会自己清掉锁文件）；Windows 上没有信号，execa 直接 `taskkill /T /F` 强行结束。中途结束的只有联网的 `git fetch`、`git push`、构建命令和 AI 工具这类，它们不写 `.git/index`，强行结束也不留锁。
 - 开始结束命令（取消、超时）以后最多再等 5 秒（`ABANDON_AFTER_KILL_MS`）：Windows 上 git 钩子、脚本里拉起的程序（MSYS2 的 `sleep` 这类）会脱离命令的进程树（它的父进程是 MSYS2 fork 出来又退出了的中间进程），`taskkill /T` 够不着它；它一直占着输出管道，execa 要等管道关掉才算结束。过了就关掉我们这头的管道，按结束处理。
