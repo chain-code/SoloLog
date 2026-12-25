@@ -1,11 +1,12 @@
 import type { UploadApproval } from "../contract/jobs.ts";
 import type { Settings } from "../contract/settings.ts";
-import { commandFailed, type JobContext, type JobOutcome } from "../jobs/runner.ts";
+import { commandFailed, credential, type JobContext, type JobOutcome } from "../jobs/runner.ts";
 import dayjs from "dayjs";
 import type { WorkspaceFiles } from "../vault/workspace.ts";
-import { conflictFiles, hasStagedChanges, mergeInProgress, runGit, unpushedCommits } from "../git/git.ts";
-import { assertTree, readTree, stop } from "../git/objects.ts";
-import { approve, reviewUpload, targetOf, type Inventory, type UploadPlan } from "./review.ts";
+import { conflictFiles, gitQuery, hasStagedChanges, mergeInProgress, runGit, unpushedCommits } from "../git/git.ts";
+import { assertTree, uploadTree, stop } from "../git/objects.ts";
+import { approve, reviewUpload, targetOf, uploadRange, type UploadPlan } from "./review.ts";
+import { normalizedLineEndings } from "./scope.ts";
 import { conflictNotes, unresolvedConflicts } from "./conflicts.ts";
 
 type Target = UploadPlan["target"];
@@ -16,16 +17,23 @@ function sameTarget(before: Target, after: Target) {
   }
 }
 
-/** 路径均来自已确认的快照。删除取旧名，改名两侧均暂存，文件名不作为 Git 通配符。 */
+/** 已暂存的变更保留原样。只向 Git 传入审阅过的工作区路径。 */
 function toStage(plan: UploadPlan) {
-  const names = new Set(plan.view.entries.filter(item => item.scope === "worktree").map(item => item.path));
-  for (const [key, id] of plan.approved) {
-    if (plan.index.get(key) !== id) names.add(key);
+  return plan.view.entries.filter(item => item.scope === "worktree").map(item => ":(literal)" + item.path);
+}
+
+async function verifyStage(repo: string, plan: UploadPlan) {
+  const staged = await uploadTree(repo);
+  for (const entry of plan.view.entries) {
+    if (entry.scope !== "worktree") continue;
+    const key = entry.path;
+    const before = plan.approved.get(key);
+    const after = staged.get(key);
+    if (before && after && before !== after && await normalizedLineEndings(repo, key, before, after)) {
+      plan.approved.set(key, after);
+    }
   }
-  for (const key of plan.index.keys()) {
-    if (!plan.approved.has(key)) names.add(key);
-  }
-  return [...names].map(key => ":(literal)" + key);
+  assertTree(plan.approved, staged, "暂存区");
 }
 
 async function stage(job: JobContext, files: WorkspaceFiles, plan: UploadPlan) {
@@ -43,7 +51,7 @@ async function stage(job: JobContext, files: WorkspaceFiles, plan: UploadPlan) {
   }
   files.check();
   if (batch.length) await runGit(job, files.root, ["add", "--", ...batch], { killable: false });
-  assertTree(plan.approved, await readTree(files.root), "暂存区");
+  await verifyStage(files.root, plan);
 }
 
 async function commit(job: JobContext, files: WorkspaceFiles, plan: UploadPlan) {
@@ -59,7 +67,7 @@ async function commit(job: JobContext, files: WorkspaceFiles, plan: UploadPlan) 
   const message = "docs: update " + dayjs().format("YYYY-MM-DD HH:mm:ss");
   job.result({ commitMessage: message });
   await runGit(job, repo, ["commit", "-m", message], { killable: false });
-  assertTree(plan.approved, await readTree(repo, "HEAD"), "提交树");
+  assertTree(plan.approved, await uploadTree(repo, "HEAD"), "提交树");
   return message;
 }
 
@@ -85,21 +93,24 @@ async function confirmRemote(job: JobContext, repo: string, target: Target, expe
   }
 }
 
-function unchangedRange(before: UploadPlan, after: UploadPlan, message: string) {
-  sameTarget(before.target, after.target);
+async function verifyPush(repo: string, before: UploadPlan, after: Awaited<ReturnType<typeof uploadRange>>, message: string) {
+  const { target, commits } = after;
   if (before.sourceId !== after.sourceId) stop("资料来源已改变，请重新核对");
   const expected = before.view.pending.map(item => item.commit);
-  const actual = after.view.pending.map(item => item.commit);
-  if (message) actual.pop();
-  if (before.target.base !== after.target.base || expected.join() !== actual.join()) stop("待推历史已变化，请重新核实合并结果");
-  assertTree(before.approved, after.headTree, "待推提交");
+  if (message) expected.push(target.head);
+  if (before.target.base !== target.base || expected.join() !== commits.join()) stop("待推历史已变化，请重新核实合并结果");
+  assertTree(before.approved, await uploadTree(repo, target.head), "待推提交");
+  assertTree(before.approved, await uploadTree(repo), "合并后的暂存区");
+  // 提交钩子可能改写本次新建的提交说明。之前的提交说明已按提交 ID 核对过。
+  if (message && credential(await gitQuery(repo).raw(["show", "-s", "--format=%B", target.head]))) {
+    stop("提交说明含疑似凭据，请重新核对");
+  }
 }
 
 /** UP-01 没有远端回执时，重试按 fetch 后的真实提交对账。只推一个核准的对象到一个分支。 */
-async function push(job: JobContext, files: WorkspaceFiles, settings: Settings, plan: UploadPlan, message: string): Promise<JobOutcome> {
+async function push(job: JobContext, files: WorkspaceFiles, settings: Settings, target: Target, message: string): Promise<JobOutcome> {
   const repo = files.root;
   const previous = message ? 0 : await unpushedCommits(repo);
-  const { target } = plan;
   await confirmRemote(job, repo, target, target.base);
   const current = await targetOf(settings);
   sameTarget(target, current);
@@ -114,10 +125,10 @@ async function push(job: JobContext, files: WorkspaceFiles, settings: Settings, 
 }
 
 export async function uploadChecked(
-  job: JobContext, files: WorkspaceFiles, settings: Settings, inventory: Inventory, approval?: UploadApproval, binding = "",
+  job: JobContext, files: WorkspaceFiles, settings: Settings, approval?: UploadApproval, binding = "",
 ): Promise<JobOutcome> {
   const repo = files.root;
-  const plan = await reviewUpload(files, settings, inventory, binding);
+  const plan = await reviewUpload(files, settings, binding);
   const { remote, destination } = plan.target;
   job.log("info", `资料仓库 ${repo} → ${remote} · ${destination}`);
   const conflicts = await unresolvedConflicts(repo);
@@ -131,14 +142,12 @@ export async function uploadChecked(
   sameTarget(plan.target, await targetOf(settings));
   const conflict = await pull(job, files, plan.target);
   if (conflict) return conflict;
-  const merged = await reviewUpload(files, settings, inventory);
-  assertTree(merged.approved, merged.headTree, "合并结果");
-  assertTree(merged.approved, merged.index, "合并后的暂存区");
-  if (merged.view.problems.length) stop(merged.view.problems.join("\n"));
-  if (!merged.view.ahead) {
+  const merged = await uploadRange(settings);
+  sameTarget(plan.target, merged.target);
+  if (!merged.commits.length) {
     job.skip("push");
     return { status: "success", message: "git pull 完成后未检测到仓库变更，任务已结束" };
   }
-  unchangedRange(plan, merged, message);
-  return push(job, files, settings, merged, message);
+  await verifyPush(repo, plan, merged, message);
+  return push(job, files, settings, merged.target, message);
 }

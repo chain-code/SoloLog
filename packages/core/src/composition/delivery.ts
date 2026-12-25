@@ -1,4 +1,3 @@
-import { verifyInventory } from "../library/application/inventory.ts";
 import { JobRunner } from "../jobs/runner.ts";
 import { type Logger } from "../logger.ts";
 import { SettingsStore } from "../settings/store.ts";
@@ -12,13 +11,13 @@ export function delivery(runner: JobRunner, settings: SettingsStore, session:Vau
   return {
     jobs: {
       start: (kind,review,approval) => runner.start(kind==="upload" && !approval
-        ? uploadJob(settings.value,session,verifyInventory,review)
+        ? uploadJob(settings.value,session,review)
         : publicationJob(settings.value,session,publish,approval)),
       get: (id) => runner.get(id),
       last: () => runner.last(),
       cancel: (id) => runner.cancel(id),
       deleteStale: staleFiles(runner,logger),
     },
-    git: sourceCommands(session,requireVaultPath,()=>settings.value,verifyInventory),
+    git: sourceCommands(session,requireVaultPath,()=>settings.value),
   };
 }

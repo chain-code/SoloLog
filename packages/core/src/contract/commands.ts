@@ -135,7 +135,11 @@ export const commandInputs = {
   "shell.openExternal": z.object({ url: z.string().max(8192) }).strict(),
   "jobs.start": z.object({
     kind: z.enum(JOB_KINDS),
-    review: z.object({ token: z.string().regex(/^[a-f0-9]{64}$/), access: z.enum(["private", "public"]) }).strict().optional(),
+    review: z.object({
+      token: z.string().regex(/^[a-f0-9]{64}$/),
+      access: z.enum(["private", "public"]),
+      confirmedWarnings: z.boolean().optional(),
+    }).strict().optional(),
     publication: publishApproval.optional(),
   }).strict().refine(({ kind, publication, review }) => !publication || (kind === "publish" && !review)),
   "jobs.get": z.object({ id: jobIdSchema }).strict(),

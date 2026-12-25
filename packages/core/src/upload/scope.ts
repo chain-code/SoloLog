@@ -1,29 +1,23 @@
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { lstat, realpath } from "node:fs/promises";
+import { lstat, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 
 import { credential } from "../jobs/runner.ts";
-import { isTempFile } from "../util/fsx.ts";
 import { parseFrontMatterInner, readDocProps } from "../vault/frontMatter.ts";
 import { splitFile } from "../vault/frontMatterEdit.ts";
-import { GUIDE_FILE } from "../vault/guide.ts";
 import { isInsideRoot } from "../vault/paths.ts";
 
 import { binaryFile, readBlob, stop } from "../git/objects.ts";
-export const originalFiles = ["_index.md", "CLAUDE.md", "AGENTS.md", GUIDE_FILE, "README.md", ".gitignore", ".gitattributes"];
 
-export interface Issues { problems: string[]; sensitive: string[] }
+export interface Issues { credentials: string[]; sensitive: string[] }
 
-const excluded = /(?:^|\/)(?:\.env(?:\..*)?|\.git|\.ssh|node_modules|\.cache|\.local|secrets?\.json|settings\.json|id_rsa|id_ed25519|[^/]+\.(?:p12|pfx|pem|key))(?:\/|$)/i;
-const rootArea = /^(?:docs|bookmarks|tools|skills|agents|workflows|inbox|\.solobase)\//;
 const restricted = /^(?:capabilities|inbox|agents|workflows|\.solobase\/(?:origins|capabilities))\/|^skills\/[^/]+\/(?!SKILL\.md$)|^tools\/.+\.(?!md$|json$)/i;
 
-/** UP-01 旧文库仅允许 K-6 约定及文库本身。任何阶段都拒绝本机状态与秘密文件。 */
+/** 只校验仓内相对路径。是否忽略文件由 Git 判断。 */
 export function allowedPath(name: string) {
-  return (originalFiles.includes(name) || rootArea.test(name)) && !name.startsWith(".solobase/capabilities/")
-    && !isTempFile(name) && !excluded.test(name) && !/[\p{Cc}\\]|(?:^|\/)\.\.(?:\/|$)/u.test(name);
+  return !!name && !path.isAbsolute(name) && !name.split("/").includes("..");
 }
 
 const privateData = /"private"\s*:\s*true|"(?:notes?|memo)"\s*:\s*"[^"]+/i;
@@ -38,7 +32,7 @@ function sensitiveHeader(key: string, inner: string) {
 }
 
 function inspectText(issues: Issues, key: string, label: string, text: string, first = true) {
-  if (credential(text)) issues.problems.push("发现疑似凭据，请核对 " + label);
+  if (credential(text)) issues.credentials.push(label);
   const { inner, body } = first && /\.md$/i.test(key) ? splitFile(text) : {inner:null,body:text};
   const marked = inner !== null && sensitiveHeader(key, inner);
   if (marked || privateData.test(text) || draft.test(body)) issues.sensitive.push(label);
@@ -68,12 +62,29 @@ export function checkSize(name: string, size: number, remote: string) {
   }
 }
 
+async function localFile(root: string, name: string) {
+  if (!allowedPath(name)) stop("路径不在资料仓库里");
+  const file = path.join(root, ...name.split("/"));
+  if (!isInsideRoot(await realpath(root), await realpath(file))) stop(name + " 指向资料仓库以外");
+  const stat = await lstat(file);
+  if (!stat.isFile() || stat.nlink !== 1) stop(name + " 不是独立普通文件，请核对链接");
+  return { file, stat };
+}
+
+/** 仅在 Git 暂存结果与原始字节不同时复验。只接受原文未变且 Git 恰好将 CRLF 转为 LF。 */
+export async function normalizedLineEndings(root: string, name: string, original: string, staged: string) {
+  const { file } = await localFile(root, name);
+  const bytes = await readFile(file);
+  if (binaryFile(name, bytes) || !bytes.includes("\r\n")) return false;
+  const algorithm = original.length === 64 ? "sha256" : "sha1";
+  const id = (data: Buffer) => createHash(algorithm).update("blob " + data.length + "\0").update(data).digest("hex");
+  const normalized = Buffer.from(bytes.toString("latin1").replaceAll("\r\n", "\n"), "latin1");
+  return id(bytes) === original && id(normalized) === staged;
+}
+
 /** Git 原件对象 ID 由文件内容和长度确定。按块核对，不把工具原件加载为完整字符串。 */
 export async function inspectFile(root: string, name: string, remote: string, algorithm: string, issues: Issues) {
-  const file = path.join(root, ...name.split("/"));
-  if (name === GUIDE_FILE && !isInsideRoot(await realpath(root), await realpath(file))) stop(name + " 指向资料仓库以外");
-  const stat = await lstat(file);
-  if (!stat.isFile() || stat.nlink !== 1) stop(`${name} 不是独立普通文件，请核对链接`);
+  const {file, stat} = await localFile(root, name);
   checkSize(name, stat.size, remote);
   const hash = createHash(algorithm).update("blob " + stat.size + "\0");
   if (restricted.test(name)) issues.sensitive.push(name);
@@ -91,12 +102,9 @@ export async function inspectFile(root: string, name: string, remote: string, al
   return hash.digest("hex");
 }
 
-/** 即使文件已删除，也检查待推提交真正携带的对象。已核对过的相同原件不重读。 */
+/** 只读已暂存或待推变更携带的 Git 对象，删除不取原文。 */
 export async function auditObject(repo: string, key: string, id: string, label: string, issues: Issues, remote: string) {
-  if (!allowedPath(key)) {
-    issues.problems.push("范围外文件 " + label);
-    return;
-  }
+  if (id.startsWith("gitlink:")) return;
   if (restricted.test(key)) issues.sensitive.push(label);
   const bytes = await readBlob(repo, id);
   checkSize(label, bytes.length, remote);

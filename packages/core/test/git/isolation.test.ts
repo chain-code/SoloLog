@@ -11,7 +11,7 @@ afterEach(cleanupTempDirs);
 
 const original = { "_index.md": "首页\n", "docs/收集箱/旧文章.md": "---\ndraft: true\n---\n保留旧文章" };
 
-it("P-1 IN-01 资料上传在暂存前识别私有待办、工具、脚本与未完成管理记录，不上传或删除原件", async () => {
+it("P-1 IN-01 公开上传前提示待办、工具和脚本，未确认不上传或删除原件", async () => {
   const { work, remote } = await makeRepoPair(original);
   const head = git(remote, "rev-parse", "main");
   const files = {
@@ -21,8 +21,8 @@ it("P-1 IN-01 资料上传在暂存前识别私有待办、工具、脚本与未
     ".solobase/archive/4.json": "PARTIAL",
   };
   await writeFiles(work, files);
-  const job = await upload(work);
-  expect(job).toMatchObject({ status: "failed", message: expect.stringMatching(/同名目录|格式记录/) });
+  const job = await upload(work, "public");
+  expect(job).toMatchObject({ status: "failed", message: expect.stringContaining("确认") });
   expect(logText(job).join("\n")).not.toContain("$ git add");
   expect(git(work, "diff", "--cached", "--name-only")).toBe("");
   expect(git(remote, "rev-parse", "main")).toBe(head);
@@ -31,18 +31,18 @@ it("P-1 IN-01 资料上传在暂存前识别私有待办、工具、脚本与未
   }
 });
 
-it("P-1 暂存的原件在工作区已删除也要先停，保留暂存区交给本人处理", async () => {
+it("P-1 暂存的工具在工作区已删除，公开前仍须确认并保留未确认的暂存区", async () => {
   const { work } = await makeRepoPair(original);
   await writeFiles(work, { "Tools/test.exe": "STAGED_ONLY" });
   git(work, "add", ".");
   await fs.rm(path.join(work, "Tools"), { recursive: true });
-  const job = await upload(work);
-  expect(job).toMatchObject({ status: "failed", message: expect.stringContaining("暂存") });
+  const job = await upload(work, "public");
+  expect(job).toMatchObject({ status: "failed", message: expect.stringContaining("确认") });
   await expect(enableFormat(work)).rejects.toThrow("暂存");
   expect(git(work, "show", ":Tools/test.exe")).toBe("STAGED_ONLY");
 });
 
-it("P-1 IN-01 待推历史含已删除的敏感脚本，当前工作区干净仍不推送", async () => {
+it("P-1 IN-01 待推历史含已删除的敏感脚本，未确认不公开", async () => {
   const { work, remote } = await makeRepoPair(original);
   const head = git(remote, "rev-parse", "main");
   await writeFiles(work, { "skills/s/scripts/a.sh": "OLD_SCRIPT" });
@@ -50,12 +50,12 @@ it("P-1 IN-01 待推历史含已删除的敏感脚本，当前工作区干净仍
   git(work, "commit", "-qm", "误加脚本");
   git(work, "rm", "-qr", "skills");
   git(work, "commit", "-qm", "从工作区删除");
-  expect(await upload(work)).toMatchObject({ status: "failed", message: expect.stringContaining("归属") });
+  expect(await upload(work, "public")).toMatchObject({ status: "failed", message: expect.stringContaining("确认") });
   await expect(enableFormat(work)).rejects.toThrow("历史");
   expect(git(remote, "rev-parse", "main")).toBe(head);
 });
 
-it("P-1 IN-01 第二台电脑拉到未登记目录后停止推送，禁止再次启用", async () => {
+it("P-1 IN-01 第二台电脑合并引入新变更后重新核对，禁止再次启用", async () => {
   const { work, remote } = await makeRepoPair(original);
   const second = await cloneRepo(remote);
   await writeFiles(work, { "inbox/new/draft.json": "PRIVATE_DRAFT" });
@@ -68,7 +68,7 @@ it("P-1 IN-01 第二台电脑拉到未登记目录后停止推送，禁止再次
   await expect(requireLegacyDelivery(second)).rejects.toThrow("历史");
   expect(git(second, "ls-files")).not.toContain("inbox/");
   const job = await upload(second);
-  expect(job).toMatchObject({ status: "failed", message: expect.stringContaining("同名目录") });
+  expect(job).toMatchObject({ status: "failed", message: expect.stringContaining("重新核实") });
   expect(logText(job).join("\n")).not.toContain("$ git push");
   expect(git(second, "ls-files")).toContain("inbox/");
   expect(git(remote, "rev-parse", "main")).toBe(head);

@@ -103,6 +103,45 @@ test("P-3 P-1 上传：先列出未上传的改动、看差异；上传后推到
   }
 });
 
+test("UP-01 仅本次变更提示疑似凭据，确认后上传，刷新清除确认", async () => {
+  const vault = makeFixtureVault();
+  dirs.push(vault);
+  writeVaultFile(vault, "docs/历史.md", "token=old_example");
+  const remote = makeRepo(vault, tempDir("remote"));
+  writeVaultFile(vault, "教程.txt", "password=example_only");
+  const dataDir = makeDataDir(vault);
+  dirs.push(dataDir);
+  const { app, window } = await launch(dataDir);
+  try {
+    const panel = await openPanel(window, "上传");
+    const start = panel.getByRole("button", { name: "开始上传" });
+    const confirm = panel.getByRole("checkbox", { name: "我已核对以上提示，确认继续上传" });
+    await expect(panel).toContainText("疑似凭据");
+    await expect(panel).toContainText("教程.txt");
+    await expect(panel).not.toContainText(/历史\.md|example_only/);
+    await expect(confirm).toBeDisabled();
+    await panel.getByText("已核实仅本人或授权人员可访问").click();
+    await expect(start).toBeDisabled();
+    await panel.getByText("我已核对以上提示，确认继续上传").click();
+    await expect(start).toBeEnabled();
+    await panel.getByText("已核实为公开仓库", { exact: true }).click();
+    await expect(confirm).not.toBeChecked();
+    await expect(start).toBeDisabled();
+    await panel.getByText("我已核对以上提示，确认继续上传").click();
+    await panel.getByRole("button", { name: "刷新" }).click();
+    await expect(confirm).not.toBeChecked();
+    await panel.getByText("已核实仅本人或授权人员可访问").click();
+    await expect(start).toBeDisabled();
+    await panel.getByText("我已核对以上提示，确认继续上传").click();
+    await start.click();
+    await expect(panel).toContainText("上传完成", { timeout: 30000 });
+    expect(remoteHead(remote)).toMatch(/^docs: update /);
+    await expect(panel).not.toContainText(/example_only|疑似凭据/);
+  } finally {
+    await app.close();
+  }
+});
+
 test("P-4 P-5 发布（假 hugo）：私有检查找到以前留下的旧文件，删掉后重新发布成功", async () => {
   const vault = makeFixtureVault();
   dirs.push(vault);

@@ -34,14 +34,14 @@ describe("P-1 UP-01 核对资料后上传", () => {
     expect(git(work, "status", "--porcelain")).toBe("");
   });
 
-  it("P-1 应用写到一半留下的临时文件（.xxx.sololog-tmp）不提交，也不算未上传的改动", async () => {
-    const { work } = await vaultPair({ "docs/a.md": "a\n" });
+  it("P-1 按 .gitignore 排除应用临时文件，也不算未上传的改动", async () => {
+    const { work } = await vaultPair({ "docs/a.md": "a\n", ".gitignore": "*.sololog-tmp\n" });
     await writeFiles(work, { "docs/a.md": "a 改了\n", "docs/sub/.b.md.1a2b3c4d.sololog-tmp": "写到一半", ".c.md.00000000.sololog-tmp": "根上的" });
     expect((await listChanges(work)).entries.map((entry) => entry.path)).toEqual(["docs/a.md"]);
     const job = await upload(work);
     expect(job.status).toBe("success");
     expect(git(work, "ls-files")).not.toContain("sololog-tmp");
-    expect(git(work, "status", "--porcelain", "--untracked-files=all")).toContain("sololog-tmp");
+    expect(git(work, "status", "--porcelain", "--untracked-files=all")).not.toContain("sololog-tmp");
   });
 
   it("P-1 没有改动：拉取以后没有要推送的，跳过提交和推送", async () => {

@@ -95,7 +95,7 @@ async function checkManaged(files: WorkspaceFiles, keys: Set<string>,version?:nu
         await files.json(key,z.object({ private:z.boolean() }).strict());
         keys.add(key);
       }
-      // 旧格式保留原位，不把停用数据放入上传或可查询清单。
+      // 旧格式保留原位，不把停用数据放入可查询清单。
       if (version===2 && /^(?:capabilities\/[a-f0-9-]{36}\/CAPABILITY\.md|\.solobase\/capabilities\/[a-f0-9-]{36}\.json)$/.test(key)) continue;
       if (!keys.has(key)) conflict("未登记的资料文件 " + key);
       await files.locate(key);
@@ -103,7 +103,7 @@ async function checkManaged(files: WorkspaceFiles, keys: Set<string>,version?:nu
   }
 }
 
-/** UP-01 和读取正式资料共用校验。草稿允许不完整，但已登记的原件一个也不能少。 */
+/** 资料与站点发布的完整性校验。草稿允许不完整，但已登记的原件一个也不能少。 */
 export async function verifyInventory(files: WorkspaceFiles): Promise<string[]> {
   const format = await inspectFormat(files.root);
   if (format.problem) conflict(format.problem);

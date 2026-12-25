@@ -266,7 +266,7 @@ it("PROJ-03 存入已核实的工具原件，只保留认可的相对出处，�
   expect(await status()).toEqual({status:"archived",target:{type:"tool",id}});
   const entries = await verifyInventory(files);
   expect(entries).toContain(".solobase/origins/" + id + ".json");
-  const issues = {problems:[] as string[],sensitive:[] as string[]};
+  const issues = { credentials: [] as string[], sensitive: [] as string[] };
   await inspectFile(root,originKey(id),"local","sha1",issues);
   expect(issues.sensitive).toContain(originKey(id));
   const detail = await ui.library.detail({binding,ref:{type:"tool",id}});

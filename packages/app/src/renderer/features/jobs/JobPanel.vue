@@ -26,7 +26,7 @@ const docs = useDocStore();
 const vault = useVaultStore();
 
 const INTRO: Record<JobKind, string> = {
-  upload: "上传整个资料仓库，含私有资料、收集箱待办和工具原件。上传不会发布站点。",
+  upload: "按 Git 变更上传，新增文件遵守 .gitignore。已跟踪的文件仍会同步。上传不会发布站点。",
   publish: "在 Hugo 工程里构建站点，检查私有文章没有进站点，再把部署仓库提交并推送到远端。",
 };
 

@@ -141,7 +141,7 @@ themes/solobase/           只消费获准构建输入
 | CFG-01、CFG-03 | `workspace/preferences.ts` 调用 `settings/` 保存资料源和站点设置、本机项目映射、客户端授权、旧设置导入 | 现有 store、state、secrets 和注入的校验能力。写本机偏好与凭据引用 | 不持有资料原件。地址指向同仓的不同协议也拒绝。未配置发布不影响日常写作 |
 | CFG-02 | `images/`。图床配置校验、测试、导入、上传，设置经 settings 保存 | 原 OSS 与 PicGo 适配，密钥由宿主提供。对应原 C-3 | 不把 OSS 密钥写入文章或日志。私有文章的外链图片不因此变成私有 |
 | PUB-01 | `contract/visibility.ts`、`library/publication.ts`。公开资格、祖先约束、动作许可及拒绝原因 | 资料侧按正式文件、祖先和身份构造候选。纯规则不读写。可见性变更由资源所有者经 vault 保存 | 缺少公开资格时排除。文档能被查找不等于能外发、运行、安装或公开 |
-| UP-01 | `upload/`。检查源仓、差异与待推历史，计划、提交、推送和冲突定位 | 已绑定源根、jobs、受控 Git、vault 互斥与变更通知 | 仅对源 Git 工作树执行已核准版本操作。不能将本机项目设为本次目标，未知访问范围先停，按 03 核实后再继续。推送失败不重做提交 |
+| UP-01 | `upload/`。按 Git 变更检查源仓和待推历史，核对提示确认、提交、推送和冲突定位 | 已绑定源根、jobs、受控 Git、vault 互斥与变更通知 | 仅对源 Git 工作树执行已核准版本操作。不能将本机项目设为本次目标，未知访问范围先停，按 03 核实后再继续。推送失败不重做提交 |
 | PUB-02 | `publish/`。发布批次、隔离构建、残留检查、部署与对账 | site 的公开输入、jobs、经核验的主题包、限定的 Hugo 和部署适配器。维护本机未完回执与已核实基线，只交付隔离构建的产物到部署目标 | 不能调用源仓上传。校验前不改正式输出，旧回执不能覆盖新任务 |
 | WEB-01 | `site/`。按栏目生成公开输入、稳定地址、目录与关联、公开索引输入。本仓 `themes/solobase/` 以 Hextra 为底座呈现 | 经资料与发布双方核准的本次字段与沿用记录。只产生公开构建输入和产物核验报告，地址归属经 vault 记录 | 不把内部对象交给模板过滤。隐藏栏目中的私有标题在任何生成文件和文件名内都不可见 |
 
@@ -185,7 +185,7 @@ themes/solobase/           只消费获准构建输入
 | `skills/<id>/` | `SKILL.md` 和相对资源、脚本与示例 | 技能模块维护，可导出客户端需要的净包，不打包内部管理字段 |
 | `agents/<id>/`、`workflows/<id>/` | 角色用 `agent.yaml` 和 `instructions.md`。工作流用 `workflow.yaml` 保存有序步骤、引用及交接定义 | 分别由角色、流程模块维护。只存引用，不复制所引用的包 |
 | `inbox/<draftId>/` | 类型、暂存正文或配置、未完成附件、归档意向和最小出处 | 全程私有，可跨机。归档成功后移除本条待办，不保留影子稿 |
-| 旧版 `capabilities/`、`.solobase/capabilities/` | v2 保留路径，升级不改动旧文件，不再创建或读取任务 | 不加入资料清单、上传、执行、站点或 MCP |
+| 旧版 `capabilities/`、`.solobase/capabilities/` | v2 保留路径，升级不改动旧文件，不再创建或读取任务 | 不加入资料清单、执行、站点或 MCP，上传遵守 Git 规则 |
 | `.solobase/` | 按职责分文件保存格式版本、可跨机的资料源 ID、稳定身份映射、各类型无法原生表达的分类或可见性、手工关系、地址归属、按待办号保存的唯一归档指向、最小投递回执和正式资料的获准出处 | 随仓保存。只保存缺少原生位置的字段。每一类由原所有者经 vault 写。不得存原始请求、会话、绝对路径或凭据 |
 | 机器的应用数据目录 | 仓库绑定、项目路径、客户端授权、安装/启用映射、偏好、受保护凭据、对话记录 | 本机专用，不上传。安装记录要核对实际文件。临时强度随会话，不能取代设置 |
 | 本机未完成操作与交付记录 | 未完成计划标识、目标摘要、预期版本、已确认步骤。另存最近一次已核实的最小公开基线 | 按操作归 runs、install、git、publish 等各自核实，结束即清过渡记录。基线按下文保留，均不放入可随时清除的缓存 |
@@ -226,7 +226,7 @@ themes/solobase/           只消费获准构建输入
 | 搜索和关联 | 已授权的标题、说明、章节及直接边 | 不索引二进制，不通过失权的关系透露标题 |
 | AI 或 MCP | 对应主体获准的内容与本次明确引用 | 无权类型不得泄露命中数。投递引用不产生文件读取权 |
 | 安装或运行 | 固定版本、所需依赖和本次许可范围 | 不继承平台助手全部权限，不复制私有备注 |
-| 资料上传 | 核准的源仓变更和待推历史，含待办及工具原件 | 排除本机配置、项目源码、密钥和运行目录 |
+| 资料上传 | 源仓 Git 变更和待推历史，疑似凭据只提示位置并要求确认 | 只操作已绑定的源仓，不另设文件范围 |
 | 公开站点 | 按栏目构造公开字段、获准附件及两端均公开的正文链接或获准直接依赖。排除手工边和原因 | [04](04-site.md) 的字段表是导出约束，公开页面不携带内部对象供前端隐藏 |
 
 ## 5　修改顺序
@@ -243,7 +243,7 @@ WS-07、IN-02。目录操作由各库的树和复用的新建菜单发起。文�
 
 - WS-07、L-11。contract/library.ts 与 contract/commands.ts 定义预览和变更。main/router.ts 只校验转发。renderer/shell/folderActions.ts、features/resources/ResourceTree.vue 及原文库入口共用右键操作和 components/FolderRemoval.vue，沿用 MoveDialog.vue。A-2 的抽屉在 shell 复用标题栏高度，不侵占窗口按钮。
 - 文库由 library/application/articles.ts 接入仓库写锁，vault/sections.ts、vault/sectionRemoval.ts 核实规模、提升文件与回收，vault/identities.ts、library/history/service.ts 跟随文章，旧目录页不得继承上级身份。五库由 library/application/folders.ts、library/application/service.ts 与 library/application/folderChanges.ts 在同一写锁内核对目录、权限、冲突与影响，library/relations/service.ts 按批复用引用扫描，整批按 vault/revision.ts 条件提交。
-- RES-01、RES-07。vault/locations.ts 将稳定身份对应到 tools、bookmarks 的实际相对路径，保留旧 UUID 布局读取。身份索引仅在 .solobase 内，变更和资源文件同批提交。library/intake、library/bookmarks、library/application、runs、history 和上传清单使用统一定位，upload/review.ts 按对应提交的身份索引与清单核验已移走的工具原件。路径仅用于查找源文件，不能把落盘名当作公开地址或重建身份。指定旧仓经隔离副本校验、备份、锁内复核后按原字节迁移。Hugo 仅从 site 当前公开投影重建目录和搜索。
+- RES-01、RES-07。vault/locations.ts 将稳定身份对应到 tools、bookmarks 的实际相对路径，保留旧 UUID 布局读取。身份索引仅在 .solobase 内，变更和资源文件同批提交。library/intake、library/bookmarks、library/application、runs 和 history 使用统一定位。上传按实际 Git 路径核对变更。路径仅用于查找源文件，不能把落盘名当作公开地址或重建身份。指定旧仓经隔离副本校验、备份、锁内复核后按原字节迁移。Hugo 仅从 site 当前公开投影重建目录和搜索。
 
 ### 卡片与刷新
 

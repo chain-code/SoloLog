@@ -154,6 +154,12 @@ describe("命令（docs/architecture.md 4.1、4.2 节）", () => {
     expect(isUnexpected(error)).toBe(true);
   });
 
+  it("UP-01 上传风险确认只接受布尔值", async () => {
+    const api = await caller();
+    const review = { token:"a".repeat(64), access:"private" as const, confirmedWarnings:"yes" as unknown as boolean };
+    expect((await failure(api.jobs.start({kind:"upload",review}))).code).toBe("BAD_REQUEST");
+  });
+
   it("J-2 任务占用仓库时报 busy，details 带上占用的任务，界面可以直接打开它", async () => {
     const api = await caller();
     const vault = mkdtempSync(path.join(os.tmpdir(), "sololog-router-vault-"));

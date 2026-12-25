@@ -234,7 +234,7 @@ SoloBase 首批按[模块表](proposals/workspace/02-architecture.md)在现有�
 | `site/bundle.ts`、`site/routes.ts`、`site/articles.ts`、`site/skills.ts` | WEB-01、PUB-01、RES-08 校验本机离线主题包和栏目路径。对明确获准的文章与 Skill 生成临时站点输入。Skill 仅输出已审字段、获准的文件展示名与用途。以 `test/site/` 的合成资料验证，禁止读取资料目录、技能包或真实部署目录 |
 | `contract/resourceFields.ts`、`site/resources.ts` | RES-01、RES-04、RES-05、RES-07、RES-08 的阅读顺序、页签和收藏排序由两端共用。公开输入仅含审过的说明、快照和文件展示项。拒绝夹带可执行定义、授权、原始收藏时间或本机路径，网址只允许无凭据的公开 HTTP(S) |
 | `site/collection.ts` | LINK-01、FIND-01、RES-09、PUB-01 组合本批六库公开记录。按有类型的稳定引用核对两端和关系的许可，重建地址、已核准旧址和直接关系。内部身份不送入模板，搜索仅消费该批可读内容。无仓库写入、上传和部署能力 |
-| `vault/publicRoutes.ts`、`library/application/inventory.ts`、`library/application/maintenance.ts` | PUB-02 在 `.solobase/routes/` 按身份保留地址归属。仅本人确认后经 vault 登记。与上传复用身份及删除凭据校验，收藏删除也保留类型，区分主动删除与缺件 |
+| `vault/publicRoutes.ts`、`library/application/inventory.ts`、`library/application/maintenance.ts` | PUB-02 在 `.solobase/routes/` 按身份保留地址归属。仅本人确认后经 vault 登记。发布时校验身份及删除凭据，收藏删除也保留类型，区分主动删除与缺件 |
 | `library/publication.ts`、`publish/references.ts`、`publish/snapshot.ts`、`publish/projection.ts` | PUB-01、PUB-02 读取受管原件与文库权限，按策略核准字段、范围与引用。合并本机上版公开记录和选中栏目，随时撤回失权内容。只向 site 提供公开字段和获准图片，不由主题读仓库 |
 | `settings/vaultCheck.ts`、`git/git.ts`、`publish/deploy.ts`、`vault/template.ts` | CFG-01～03、RES-06 的目录与地址检查、克隆、站点环境检查和固定文章头。设置检查不触发部署 |
 | `contract/settings.ts`、`contract/ai.ts`、`settings/`、`ai/` | AI-03 偏好、客户端动态清单和当轮选项。仅使用已核实的参数 |
@@ -295,8 +295,8 @@ packages/core/src/
 ├── upload/
 │   ├── service.ts          上传任务、变更清单与差异查询
 │   ├── conflicts.ts        检查未解决的冲突并生成文件处置说明（P-2）
-│   ├── review.ts           UP-01 资料清单、工作区、暂存与待推历史复核
-│   ├── scope.ts            UP-01 原件摘要、敏感内容和路径检查
+│   ├── review.ts           UP-01 核对 Git 变更、待推历史和本次确认
+│   ├── scope.ts            UP-01 变更摘要、凭据提示与路径安全
 │   ├── managed.ts          UP-01 本次核准范围、合并与对账
 │   └── changes.ts          未上传的改动、差异（P-3）
 ├── publish/
@@ -618,7 +618,7 @@ front matter 里应用会写的字段：
 - 同一个文件的「读、核对版本号、写」排队（`withFileLock`，每个文件一个 p-limit(1)）：保存正文和改属性同时带着同一个版本号来时，后到的报 `conflict`，不会悄悄覆盖。界面这边也把对当前文章的保存、改属性排成一队，后一个用前一个写完后的版本号（`stores/doc.ts`）：改属性写完就在队列里更新版本号——等调用方拿到结果再更新的话，排在后面的保存已经开始了，用的还是旧版本号，会报一个不存在的冲突。改的是改的时候打开着的那篇；轮到它时已经换了文章，就不带版本号（目录页）或者重新读一次版本号（文章）。保存也一样：存的是触发保存时打开着的那篇，排队期间换了文章就不存（换文章之前已经先存好，3.8 节）。
 - 跨进程写锁（M-5，`util/vaultLock.ts`）按仓库串行执行读取、版本核对和写入。进程内排队后，由 proper-lockfile 在同一用户的锁目录创建 `<仓库 ID>.lock`。Windows 使用 `%USERPROFILE%\AppData\Local\SoloLog\locks`，macOS 使用 `~/Library/Caches/SoloLog/locks`，确保桌面和 MCP 在临时目录、数据目录不同时仍能互斥。锁每秒续期，4 秒未更新即失效，等待超过约 6 秒报 `busy`。无法创建锁目录时，普通单文件写记录警告并保留进程内排队。要求独占的多文件操作会中止。
 - 新建文章：同名检查和写入都在锁里，标题、私有、正文在内存里拼好一次写入（MCP 的 `create_note`）；同名已存在报 `conflict`，`details.path` 是已有的那篇。
-- 原子写中断可能留下以 `.sololog-tmp` 结尾的临时文件。上传审阅和按路径暂存均排除这些文件。
+- 原子写中断可能留下以 `.sololog-tmp` 结尾的临时文件。需要排除时在资料仓库的 `.gitignore` 中配置。
 - 文件被删了以后保存（K-3）：按 core 记着的、最近一次读到的 front matter 重新创建（标题、私有不丢），换行符照旧；重新创建后重读目录树推给界面（自己的写入不触发监听）。在应用里移走、删掉的例外：晚到的自动保存（移动还没回来时到点的）不在原来的位置重新创建，报 `not_found`。
 - 以真实文件名区分首页、目录页和文章。`_index.md` 不区分大小写，避免通过大小写变体绕过写入限制。返回的路径与目录树和索引一致。
 - 只按 UTF-8 读写：文件不是合法的 UTF-8（UTF-16、GBK）时，保存、改属性报 `bad_request`，免得写坏。
@@ -766,9 +766,9 @@ SoloBase 首批补 `vault.reread`（WS-06，无参数，返回重读后的树）
 | `state.get`、`state.opened` | → 上次打开 / `{ path }` | R-9 |
 | `search.fulltext` | `{ q, limit }` → 按文章合并的结果（命中的小节、片段、高亮位置） | S-1 |
 | `search.status` | → 索引是否建好、进度 | S-1 |
-| `jobs.start` | `{ kind, review? }` → 任务 ID。上传须提交当次范围摘要和本人核实的访问范围，同一种在跑时返回 `busy` | J-1、J-2、P-1、P-4、UP-01 |
+| `jobs.start` | `{ kind, review? }` → 任务 ID。上传提交当次范围摘要、访问范围和可选的 `confirmedWarnings`，同一种在跑时返回 `busy` | J-1、J-2、P-1、P-4、UP-01 |
 | `jobs.get`、`jobs.last`、`jobs.cancel` | `{ id }` → 任务全量 / → 每种最近一次 / `{ id }` | J-1、J-4、J-5 |
-| `git.changes`、`git.diff` | → 目标、分支、工作区、暂存区、待推历史、范围摘要与阻断项。`{ path, scope? }` → 对应位置的文本差异或二进制摘要 | P-3、UP-01 |
+| `git.changes`、`git.diff` | → 目标、分支、工作区、暂存区、待推历史、范围摘要、凭据和敏感位置提示与阻断项。`{ path, scope? }` → 对应位置的文本差异或二进制摘要 | P-3、UP-01 |
 | `publish.deleteStale` | `{ jobId, files }` → 删掉的文件；只认那个发布任务私有检查里「以前留下的」文件 | P-5 |
 | `ai.ask` | `{ conversationId?, question, doc?, quote?, mode: ask / search, effort?, materials? }` → 流 ID、对话 ID。仅划词沿用 `doc` 和 `quote`。`materials` 固定资料源代次、所选引用与可选修改目标。选中目标才接受本轮单字段写入，划词和搜索不接受修改。客户端和模型读设置，强度可临时覆盖 | A-2～A-4、AI-01～03 |
 | `ai.applyEdit`、`ai.undo` | `{ token }` → 已写入对象与版本。凭据仅由本轮完整回答或成功保存生成，只能在本机当前绑定使用一次。拒绝代次、版本或对象不符 | AI-02 |
@@ -854,11 +854,11 @@ SoloBase 首批补 `vault.reread`（WS-06，无参数，返回重读后的树）
 
 ### 5.3 上传（P-1～P-3、UP-01）
 
-- Git 源仓与 Hugo 站点分别判断。公开源仓允许正式文章的私有标记，面板提示原文和历史对任何人可读。工作区文件、暂存对象和待推历史统一按原始相对路径识别 docs 下的文章正文文件，只豁免可解析文章头的 draft 标记。首页、目录页、其他私有资源、私有备注和凭据检查不放宽。Hugo 仍在构建前排除私有文章。
+- 源仓上传只检查 Git 变更。疑似凭据和公开源仓下的敏感资料由本人勾选确认，提示和日志不回显值。Hugo 继续按资料清单和公开范围独立校验。
 
 `vault/format.ts` 盘点根目录的保留名和格式标记。首次启用资料源前，本人确认各设备的旧交付入口已停用，仓锁内复验成功后才创建格式标记。`git/isolation.ts` 检查索引与提交，覆盖工作区已删除的文件。纯文库发布在调用 Hugo 前核对资料根和工程的 `content/`，避免切库后继续挂载原资料。其他挂载由本人核对。
 
-- UP-01 上传前核对范围。宿主在 VaultSession 仓锁内提供 `verifyInventory`，Git 只读取资料原件和管理记录。按 K-6 补仓库约定、首页和现有 Git 规则。旧文库不创建新格式。只读审阅绑定资料根、源身份、远端、分支、两侧提交、索引和原件摘要。Git 自身不报告谁能访问，面板每次要求本人核实，未核实不得开始。
+- UP-01 在 VaultSession 仓锁内按 Git 状态核对工作区、已暂存差异及待推提交。忽略未跟踪文件由 Git 决定，不按资料清单筛路径。未变文件仅用 Git 对象标识复核。确认绑定资料根、源身份、实际远端、分支、两侧提交、索引和本次变更摘要，变更后确认失效。
 - 暂存仅按已核对的字面路径，复核索引后，若有待提交项或 `MERGE_HEAD` 则提交 `docs: update YYYY-MM-DD HH:mm:ss`。提交后检查树，拉取后合并，再按原件、待推历史和远端分支核对。范围改变留下本地提交重新审阅，明确推送单个提交到单个分支。重试先比对远端，不强推。仓库变动、补推和冲突继续使用 J 组任务，日志进入面板前脱敏。UP-01 对应双端核验键 `local`，主题无这些入口。
 - 先查分支和远端分支：不查的话，分离的 HEAD、没有 upstream 时会先生成一个提交，到拉取、推送时才失败（分离的 HEAD 上的提交切回分支时容易丢）。发布只查在不在分支上：它只推送，用部署仓库自己的推送配置（`push.default=current`、`push.autoSetupRemote` 这类），以前这样推送的部署仓库不能被拦下。
 - 冲突（P-2）：列出冲突文件（`git diff --name-only --diff-filter=U`）；没法在文件里改的另外说明，写进 `result.conflictNotes`：`git ls-files -u` 看暂存区里有哪几份，缺「这台电脑的」是这边删了、另一边改了，缺「远端的」是这边改了、另一边删了；两份都在、开头 8000 字节里有 0 的是二进制文件两边都改了（和 git 判断二进制的办法一样）。重新上传时只按核准路径暂存当前版本，`MERGE_HEAD` 还在就提交、完成合并——改回自己的版本、和本地一样时暂存区没有差别，也要提交，不然合并一直没做完，以后每次 merge 都报「You have not concluded your merge」。
@@ -1207,7 +1207,7 @@ WEB-01 主责和协作边界查 [02 第 3.5 节](proposals/workspace/02-architec
 | J-1～J-5 任务 | `jobs/runner.ts`、`jobs/process.ts` | `router.ts`（订阅） | `features/jobs`、`stores/jobs.ts` |
 | P-1、P-2 上传、冲突，P-4、IN-01 首写隔离 | `upload/managed.ts`、`upload/conflicts.ts`、`git/isolation.ts`、`vault/format.ts` | — | `features/jobs` |
 | P-3 未上传的改动 | `upload/changes.ts` | — | `features/jobs` |
-| UP-01 资料上传 | `upload/service.ts`、`upload/review.ts`、`upload/scope.ts`、`git/objects.ts`、`upload/managed.ts`、`upload/changes.ts`、`jobs/runner.ts` | `router.ts` | `features/jobs`、`stores/jobs.ts` |
+| UP-01 Git 变更核对与上传确认 | `upload/service.ts`、`upload/review.ts`、`upload/scope.ts`、`git/objects.ts`、`upload/managed.ts`、`upload/changes.ts`、`jobs/runner.ts` | `router.ts` | `features/jobs`、`stores/jobs.ts` |
 | P-4、P-5 发布、私有检查 | `publish/deploy.ts`、`publish/privateCheck.ts` | — | `features/jobs` |
 | P-7 找不到命令 | `jobs/process.ts` | — | — |
 

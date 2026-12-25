@@ -52,11 +52,11 @@ it("CAP-01 私有旧文件保留，退出资料、任务命令和站点",async()
   for(const key of [body,extra]){
     await fs.mkdir(path.dirname(path.join(root,key)),{recursive:true});
     await fs.writeFile(path.join(root,key),"私有旧资料");
-    expect(allowedPath(key)).toBe(false);
+    expect(allowedPath(key)).toBe(true);
   }
   expect(allowedPath("skills/"+id+"/SKILL.md")).toBe(true);
   expect(allowedPath(".solobase/format.json")).toBe(true);
-  expect(allowedPath("skills/"+id+"/.env")).toBe(false);
+  expect(allowedPath("skills/"+id+"/.env")).toBe(true);
   expect(allowedPath("docs/../capabilities/"+id+"/CAPABILITY.md")).toBe(false);
   const files=new WorkspaceFiles(root,()=>{});
   const keys=await verifyInventory(files);

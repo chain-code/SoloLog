@@ -12,7 +12,16 @@ export function binaryFile(name: string, bytes: Uint8Array) {
 }
 
 /** ls-files --stage 与 ls-tree 的 -z 输出。保留原始路径，不能用空格或换行拆文件名。 */
-export async function readTree(repo: string, ref?: string): Promise<GitTree> {
+export function readTree(repo: string, ref?: string): Promise<GitTree> {
+  return treeObjects(repo, ref, false);
+}
+
+/** 上传只比较 Git 对象，未变的链接与子模块不要求作为普通文件读取。 */
+export function uploadTree(repo: string, ref?: string): Promise<GitTree> {
+  return treeObjects(repo, ref, true);
+}
+
+async function treeObjects(repo: string, ref: string | undefined, upload: boolean): Promise<GitTree> {
   const args = ref ? ["ls-tree", "-rz", "--full-tree", ref] : ["ls-files", "-sz"];
   const rows = await gitQuery(repo).raw(args);
   const result: GitTree = new Map();
@@ -20,9 +29,10 @@ export async function readTree(repo: string, ref?: string): Promise<GitTree> {
     const tab = row.indexOf("\t");
     const name = row.slice(tab + 1);
     const [mode, second, third] = row.slice(0, tab).split(" ");
-    if (!/^100(?:644|755)$/.test(mode)) stop(`${name} 是链接或子模块，请先核对`);
+    if (!upload && !/^100(?:644|755)$/.test(mode)) stop(`${name} 是链接或子模块，请先核对`);
     if (!ref && third !== "0") continue;
-    result.set(name, ref ? third : second);
+    const id = ref ? third : second;
+    result.set(name, mode === "160000" ? "gitlink:" + id : id);
   }
   return result;
 }

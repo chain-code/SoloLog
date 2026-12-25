@@ -4,12 +4,12 @@ import type { FileStatusResult } from "simple-git";
 import { AppError } from "../contract/errors.ts";
 import type { BinaryVersion, ChangeEntry, ChangesView, FileDiff } from "../contract/jobs.ts";
 import { credential } from "../jobs/runner.ts";
-import { isErrno, isTempFile } from "../util/fsx.ts";
+import { isErrno } from "../util/fsx.ts";
 import { sha256Hex } from "../util/hash.ts";
 import { isInsideRoot } from "../vault/paths.ts";
 import { gitQuery, requireGitRepo } from "../git/git.ts";
 import { allowedPath } from "./scope.ts";
-import { binaryFile, readBlob, readTree, stop } from "../git/objects.ts";
+import { binaryFile, readBlob, uploadTree, stop } from "../git/objects.ts";
 
 /** 差异、全文超过这么大就不显示 */
 const MAX_PATCH_BYTES = 2 * 1024 * 1024;
@@ -35,15 +35,13 @@ export function changeKind(file: Pick<FileStatusResult, "index" | "working_dir">
 
 async function statusOf(repo: string) {
   await requireGitRepo(repo, "内容仓库", "vaultPath");
-  return gitQuery(repo).status();
+  return gitQuery(repo).status(["--untracked-files=all"]);
 }
 
 /** P-3：内容仓库里还没提交的改动，加上已经提交、还没推送的提交数 */
 export async function listChanges(repo: string): Promise<ChangesView> {
   const status = await statusOf(repo);
   const entries = status.files
-    // 应用写到一半留下的临时文件不算改动（上传时也不提交）
-    .filter((file) => !isTempFile(file.path))
     .map((file): ChangeEntry => ({ path: file.path, ...(file.from ? { from: file.from } : {}), kind: changeKind(file) }))
     // 和 git 一样按码点排，不随系统语言变
     .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
@@ -94,13 +92,18 @@ function summary(bytes: Buffer | undefined): BinaryVersion | undefined {
   return { version: digest.slice(0, 12), size: bytes.length, digest };
 }
 
+async function diffBlob(repo: string, id?: string) {
+  if (!id) return;
+  if (id.startsWith("gitlink:")) stop("子模块只显示提交变更");
+  return readBlob(repo, id);
+}
+
 async function comparedFiles(repo: string, entry: ChangeEntry, index: boolean) {
-  const name = entry.path;
-  if (!allowedPath(name)) stop("不预览资料范围外或可能含凭据的文件");
-  const prior = (await readTree(repo, index ? "HEAD" : undefined)).get(entry.from ?? name);
-  const next = index ? (await readTree(repo)).get(name) : undefined;
-  const before = prior ? await readBlob(repo, prior) : undefined;
-  const after = index ? next ? await readBlob(repo, next) : undefined : await localBytes(repo, name);
+  const { path: name, from = name } = entry;
+  if (!allowedPath(name)) stop("路径不在仓库里");
+  const prior = await uploadTree(repo, index ? "HEAD" : undefined);
+  const before = await diffBlob(repo, prior.get(from));
+  const after = index ? await diffBlob(repo, (await uploadTree(repo)).get(name)) : await localBytes(repo, name);
   return { before, after };
 }
 

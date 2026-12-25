@@ -1,20 +1,17 @@
-import { lstat } from "node:fs/promises";
 import path from "node:path";
 import type { FileStatusResult } from "simple-git";
-import type { ChangeEntry, UploadApproval, UploadReview } from "../contract/jobs.ts";
+import { needsUploadConfirmation, type ChangeEntry, type UploadApproval, type UploadReview } from "../contract/jobs.ts";
 import { repositoryId, type Settings } from "../contract/settings.ts";
 import { credential, safeJobText } from "../jobs/runner.ts";
-import { isErrno, isTempFile } from "../util/fsx.ts";
+import { isErrno } from "../util/fsx.ts";
 import { sha256Hex } from "../util/hash.ts";
 import { inspectFormat } from "../vault/format.ts";
-import { locationKey, locationSchema } from "../vault/locations.ts";
-import { relativeName, type WorkspaceFiles } from "../vault/workspace.ts";
+import type { WorkspaceFiles } from "../vault/workspace.ts";
 import { changeKind, listChanges } from "./changes.ts";
 import { gitQuery, requireGitRepo } from "../git/git.ts";
-import { allowedPath, auditObject, inspectFile, originalFiles } from "./scope.ts";
-import { readBlob, readTree, stop, type GitTree } from "../git/objects.ts";
+import { auditObject, inspectFile } from "./scope.ts";
+import { uploadTree, stop, type GitTree } from "../git/objects.ts";
 
-export type Inventory = (files: WorkspaceFiles) => Promise<string[]>;
 export type UploadPlan = Awaited<ReturnType<typeof reviewUpload>>;
 
 /** 有一项失败也等同批 Git 查询退出，不能提前释放仓锁。 */
@@ -68,7 +65,6 @@ function splitEntries(files: FileStatusResult[]) {
   const entries: ChangeEntry[] = [];
   for (const item of files) {
     const { path, from, index, working_dir: work } = item;
-    if (isTempFile(path)) continue;
     if (changeKind(item) === "conflicted") {
       entries.push({ path, kind: "conflicted", scope: "worktree" });
       continue;
@@ -83,191 +79,91 @@ function splitEntries(files: FileStatusResult[]) {
   return entries.sort((a, b) => a.path.localeCompare(b.path));
 }
 
-async function exists(root: string, key: string) {
-  return lstat(path.join(root, key)).then(stat => {
-    if (stat.isSymbolicLink()) stop(key + " 是符号链接，已停止上传");
-    return true;
-  }).catch((error: unknown) => {
-    if (isErrno(error, "ENOENT")) return false;
-    throw error;
-  });
-}
-
-async function originalPaths(root: string) {
-  const result = [];
-  for (const key of originalFiles) {
-    if (await exists(root, key)) result.push(key);
+async function workingChange(view: UploadReview, entry: ChangeEntry, algorithm: string) {
+  if (entry.kind === "deleted") return;
+  try {
+    return await inspectFile(view.repo, entry.path, view.remote, algorithm, view);
+  } catch (error) {
+    // 合并冲突可以用删除解决，其他文件在核对中消失须重新审阅。
+    if (entry.kind !== "conflicted" || !isErrno(error, "ENOENT")) throw error;
   }
-  return result;
 }
 
-async function managedPaths(files: WorkspaceFiles, inventory: Inventory) {
-  const [format, names, paths] = await together([inspectFormat(files.root), originalPaths(files.root), inventory(files)]);
-  if (format.problem) stop(format.problem);
-  if (!names.includes("_index.md")) stop("缺少资料仓库首页 _index.md");
-  return { keys: [...new Set([...names, ...paths])].sort(), sourceId: format.sourceId };
-}
-
-async function originals(files: WorkspaceFiles, keys: string[], index: GitTree, view: UploadReview, head: string) {
-  const approved: GitTree = new Map();
-  const visible = new Set([...index.keys(), ...view.entries.map(item => item.path)]);
-  for (const key of keys) {
-    if (!allowedPath(key)) {
-      view.problems.push("资料范围外文件 " + key);
+/** 索引保留不变项的对象标识，只读本次变更的内容。最终提交以工作区改动覆盖同路径的暂存版。 */
+async function changedTree(view: UploadReview, index: GitTree, head: string) {
+  const approved = new Map(index);
+  const algorithm = head.length === 64 ? "sha256" : "sha1";
+  for (const entry of view.entries) {
+    const key = entry.path;
+    if (entry.scope === "index") {
+      const id = index.get(key);
+      if (id) await auditObject(view.repo, key, id, "暂存区 " + key, view, view.remote);
       continue;
     }
-    if (!visible.has(key)) view.problems.push("Git 忽略了原件，请核对 " + key);
-    const id = await inspectFile(files.root, key, view.remote, head.length === 64 ? "sha256" : "sha1", view);
-    approved.set(key, id);
+    const id = await workingChange(view, entry, algorithm);
+    if (id) approved.set(key, id);
+    else approved.delete(key);
   }
   return approved;
 }
 
-function checkEntries(view: UploadReview, approved: GitTree) {
-  for (const entry of view.entries) {
-    if (!allowedPath(entry.path) || entry.from && !allowedPath(entry.from)) {
-      view.problems.push("范围外文件 " + (entry.from ?? entry.path));
-    }
-    if (entry.scope === "worktree" && entry.kind !== "deleted" && !approved.has(entry.path)) {
-      view.problems.push("未登记的资料 " + entry.path);
-    }
-  }
-}
-
-async function inspectIndex(view: UploadReview, index: GitTree, approved: GitTree, prior: GitTree) {
-  checkEntries(view, approved);
-  for (const [key, id] of index) {
-    if (!approved.has(key) && (!prior.has(key) || await exists(view.repo, key))) {
-      view.problems.push("暂存区含未登记文件 " + key);
-    }
-    if (approved.get(key) !== id) await auditObject(view.repo, key, id, "暂存区 " + key, view, view.remote);
-  }
-}
-
-interface Owners { tree?: GitTree; tools?: Map<string, string> }
-
-/** RES-01 只读取当前待推提交中的位置索引，后续移位、删除不改变历史归属。 */
-async function toolLocations(repo: string, tree: GitTree) {
-  const result = new Map<string, string>();
-  for (const [name, blob] of tree) {
-    if (!name.startsWith(".solobase/locations/tools/")) continue;
-    const entry = locationSchema.parse(JSON.parse((await readBlob(repo, blob)).toString("utf8")));
-    if (locationKey("tools", entry.id) !== name || !entry.path.startsWith("tools/") || result.has(entry.path)) {
-      stop("待推工具索引的归属不唯一");
-    }
-    result.set(relativeName(entry.path), entry.id);
-  }
-  return result;
-}
-
-function toolOwner(tree: GitTree, locations: Map<string, string>, key: string, id: string, relative: string) {
-  const matches = [...locations].filter(([dir]) => key.startsWith(dir + "/"));
-  if (matches.length > 1) stop("待推工具包存在嵌套");
-  if (matches.length) {
-    const [dir, owner] = matches[0];
-    if (!tree.has(dir + "/tool.yaml")) stop("待推工具包缺少定义");
-    return { id: owner, relative: key.slice(dir.length + 1) };
-  }
-  if (tree.has(`.solobase/locations/tools/${id}.json`)) return;
-  return { id, relative };
-}
-
-async function manifest(repo: string, tree: GitTree, owners: Owners, match: RegExpExecArray) {
-  const [key, type, first, rest] = match;
-  const item = type === "tools"
-    ? toolOwner(tree, owners.tools ??= await toolLocations(repo, tree), key, first, rest)
-    : { id: first, relative: rest };
-  if (!item) return;
-  const record = type === "inbox" ? `inbox/${item.id}/draft.json` : `.solobase/${type}/${item.id}.json`;
-  const owner = tree.get(record);
-  if (!owner) return;
-  const definition = type === "tools" ? item.relative === "tool.yaml"
-    : ["draft.json", "SKILL.md", "tool.yaml", "agent.yaml", "workflow.yaml", "instructions.md"].includes(item.relative);
-  const name = type === "inbox" ? item.relative.replace(/^files\//, "") : item.relative;
-  return { owner, definition, name };
-}
-
-/** 已删除的包内原件在当前清单中找不到，必须能从原提交的管理记录核实其归属。 */
-async function checkOwner(view: UploadReview, commit: string, key: string, label: string, owners: Owners) {
-  const match = /^(inbox|skills|tools|workflows|agents)\/([^/]+)\/(.+)$/.exec(key);
-  if (!match) return;
-  const tree = owners.tree ??= await readTree(view.repo, commit);
-  try {
-    const record = await manifest(view.repo, tree, owners, match);
-    if (!record) {
-      view.problems.push("待推原件缺少归属记录 " + label);
-      return;
-    }
-    if (record.definition) return;
-    const raw = await readBlob(view.repo, record.owner);
-    const data = JSON.parse(raw.toString("utf8"));
-    if (!data.files?.some((item: { path: string }) => item.path === record.name)) view.problems.push("待推原件未经登记 " + label);
-  } catch {
-    // JSON.parse 的异常可能带有原文，不向任务面板转发。
-    view.problems.push("无法核验归属 " + label);
-  }
-}
-
-async function pendingCommit(view: UploadReview, commit: string, approved: GitTree) {
+async function pendingCommit(view: UploadReview, commit: string) {
   const raw = await gitQuery(view.repo).raw(["show", "-m", "--format=commit:%B", "--raw", "--root", "--no-renames", "--no-abbrev", "-z", commit]);
   const items = raw.split("\0");
   const paths = new Set<string>();
-  const owners: Owners = {};
   for (let i = 0; i < items.length; i++) {
     const line = items[i].trimStart();
     if (!line.startsWith(":")) {
-      if (credential(line)) view.problems.push("提交说明含疑似凭据 " + commit);
+      if (credential(line)) view.credentials.push("提交说明 " + commit);
       continue;
     }
     const [, mode, , id] = line.split(" ");
     const key = items[++i];
     paths.add(key);
     const label = commit.slice(0, 12) + " " + key;
-    if (!allowedPath(key) || !/^(?:100644|100755|000000)$/.test(mode)) view.problems.push("待推历史有范围外文件 " + label);
-    if (mode === "000000" || approved.get(key) === id) continue;
-    if (!approved.has(key)) await checkOwner(view, commit, key, label, owners);
+    if (mode === "000000" || mode === "160000") continue;
     await auditObject(view.repo, key, id, label, view, view.remote);
   }
   view.pending.push({ commit, paths: [...paths] });
 }
 
-async function inspectHistory(view: UploadReview, approved: GitTree, base: string, head: string) {
-  const history = await gitQuery(view.repo).raw(["rev-list", "--reverse", base + ".." + head]);
-  for (const commit of history.trim().split("\n").filter(Boolean)) await pendingCommit(view, commit, approved);
-  view.ahead = view.pending.length;
+/** 提交 ID 固定了内容和父提交。合并后只需比对这份范围，不再逐个读取已经确认的文件。 */
+export async function uploadRange(settings: Settings) {
+  const repo = settings.vaultPath;
+  const [, target, { sourceId }] = await together([
+    requireGitRepo(repo, "资料仓库", "vaultPath"), targetOf(settings), inspectFormat(repo),
+  ]);
+  const history = await gitQuery(repo).raw(["rev-list", "--reverse", target.base + ".." + target.head]);
+  return { target, sourceId, commits: history.trim().split("\n").filter(Boolean) };
 }
 
 /** 审阅和执行分别读取同一份本机资料，不依赖界面提供的路径清单。 */
-export async function reviewUpload(files: WorkspaceFiles, settings: Settings, inventory: Inventory, binding = "") {
+export async function reviewUpload(files: WorkspaceFiles, settings: Settings, binding = "") {
   const repo = files.root;
-  const git = gitQuery(repo);
-  const [, target, index, status, headTree, { keys, sourceId }] = await together([
-    requireGitRepo(repo, "资料仓库", "vaultPath"), targetOf(settings), readTree(repo),
-    git.status(["--untracked-files=all"]), readTree(repo, "HEAD"), managedPaths(files, inventory),
+  const [{ target, sourceId, commits }, index, status] = await together([
+    uploadRange(settings), uploadTree(repo), gitQuery(repo).status(["--untracked-files=all"]),
   ]);
   const entries = splitEntries(status.files);
-  if (!sourceId && headTree.has(".solobase/format.json")) stop("缺少已启用资料源的 .solobase/format.json");
-  const { remote, branch, destination, head, base } = target;
-  const view: UploadReview = { repo, entries, remote, branch, destination, token: "", problems: [], sensitive: [], pending: [], ahead: 0 };
-  const approved = await originals(files, keys, index, view, head);
-  await inspectIndex(view, index, approved, headTree);
-  await inspectHistory(view, approved, base, head);
-  view.problems = [...new Set(view.problems)];
+  const { remote, branch, destination, head } = target;
+  const view: UploadReview = { repo, entries, remote, branch, destination, token: "", problems: [], credentials: [], sensitive: [], pending: [], ahead: commits.length };
+  const approved = await changedTree(view, index, head);
+  for (const commit of commits) await pendingCommit(view, commit);
+  view.credentials = [...new Set(view.credentials)];
   view.sensitive = [...new Set(view.sensitive)];
-  view.token = sha256Hex(JSON.stringify([repo, binding, sourceId, target, entries, [...index], [...approved], view.problems, view.sensitive]));
+  view.token = sha256Hex(JSON.stringify([repo, binding, sourceId, target, entries, [...index], [...approved], view.credentials, view.sensitive]));
   files.check();
-  return { view, target, index, approved, headTree, sourceId };
+  return { view, target, approved, sourceId };
 }
 
 /** 访问范围、上游或资料不完整时仍可查看未上传改动，不发放开始上传所需的摘要。 */
 export async function blockedReview(repo: string, error: unknown): Promise<UploadReview> {
   const view = await listChanges(repo);
   const message = safeJobText(error instanceof Error ? error.message : "请核对仓库和上游");
-  return { ...view, branch: "", destination: "", remote: "", token: "", sensitive: [], problems: [message], pending: [] };
+  return { ...view, branch: "", destination: "", remote: "", token: "", credentials: [], sensitive: [], problems: [message], pending: [] };
 }
 
 export function approve(view: UploadReview, review?: UploadApproval) {
   if (view.problems.length) stop(view.problems.join("\n"));
   if (!review || review.token !== view.token) stop("资料、分支或待推范围尚未核实或已变化，请刷新后重新核对");
-  if (review.access !== "private" && view.sensitive.length) stop("公开仓库不能接收其他私有资料或敏感历史，请核对 " + view.sensitive.join("、"));
+  if (needsUploadConfirmation(view, review.access) && review.confirmedWarnings !== true) stop("请先核对提示并确认继续上传");
 }
