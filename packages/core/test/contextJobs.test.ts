@@ -77,6 +77,19 @@ describe("任务的装配（J-1～J-5）", () => {
     await core.close();
   });
 
+  it("J-2 UP-01 Hugo 工程与资料仓库同目录时按 Git 规则上传，发布与上传互斥", async () => {
+    const core = await newCore();
+    const { work } = await makeRepoPair({ "_index.md": "首页", "docs/a.md": "正文", ".gitignore": "public/\n" });
+    await core.settings.save({ vaultPath: work, hugoProjectPath: work });
+    await writeFiles(work, { "hugo.toml": "title = '测试'", "public/index.html": "忽略" });
+    const { entries, token } = await core.git.changes();
+    expect(entries.map(entry => entry.path)).toEqual(["hugo.toml"]);
+    const upload = core.jobs.start("upload", { token });
+    expect(() => core.jobs.start("publish")).toThrow(expect.objectContaining({ code: "busy" }));
+    expect((await finished(core, upload.id)).status).toBe("success");
+    await core.close();
+  });
+
   it("P-5 删旧文件只认发布任务的私有检查结果", async () => {
     const core = await newCore();
     const vault = await tempDir("vault");

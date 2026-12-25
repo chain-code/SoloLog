@@ -49,6 +49,21 @@ Hugo 工程 ──hugo 构建──▶ 部署仓库 ──发布（git push）�
 
 只写不发布的话，只要内容仓库就够了。
 
+### 开发版 SoloBase 的目录和主题
+
+「设置 → 资料仓库」选内容仓库的 Git 根。例如 Hugo 工程在 `~/Hugo`，资料和部署各有一个 Git 仓库，可以直接沿用下面的布局。
+
+```text
+~/Hugo/          设置 → 站点发布 → Hugo 工程
+├── hugo.toml    保留原配置，检查完整的 baseURL
+├── content/     设置 → 资料仓库，内含 _index.md 和 docs/
+└── public/      设置 → 站点发布 → 部署仓库
+```
+
+Hugo 工程和内容仓库也可以同目录或嵌套。仓库内的工程文件按 Git 和 `.gitignore` 规则参与上传。部署仓库可以单独放在工程外。它和内容仓库不能重叠或共用远端。
+
+六库发布使用应用自带的 SoloBase 和 Hextra 主题，无须改原工程的 `themes/` 或 `theme` 配置。应用在临时目录组装主题与公开资料，原工程的模板和 `static/` 不会自动带入。使用 Hugo `v0.172.4+withdeploy`，填好部署仓库地址，点「检查发布配置」。在「发布」里可先「查看只读站点示例」和「检查公开范围」。首次接管旧站先在副本核对旧链接、资源和待移除文件。
+
 ### 内容仓库
 
 照 Book 主题的约定：
@@ -69,7 +84,7 @@ Document/                 内容仓库（名字随意）
 - front matter 只写 `title`、`weight`、`draft`、`bookFlatSection`、`bookCollapseSection`，新建和补头使用固定文章头；别的字段、Hugo 的短代码原样保留。正文是标准 Markdown，文章之间用相对链接。
 - **私有就是 `draft: true`**：在文章属性里打开「私有」开关。文章留在内容仓库里，照常能看、能改、能搜，只是 Hugo 默认不构建草稿，博客上看不到。目录页设成私有时，Hugo 照样发布目录里没写 `draft` 的文章，所以里面的文章要各自设为私有，发布前会检查。私有文章也会跟着「上传」推到 GitHub，所以内容仓库请用 GitHub 的私有仓库。
 
-### Hugo 工程
+### 纯旧文库的 Hugo 工程（Book）
 
 要做到两点：Hugo 从内容仓库读文章，构建结果直接写进部署仓库。比如三个目录放在同一个文件夹下，`hugo.toml` 里这样写（按实际情况改）：
 
@@ -101,7 +116,7 @@ publishDir = "../<用户名>.github.io"   # 部署仓库
 - 做什么：[docs/features.md](docs/features.md)（功能编号如 `E-3` 都指它）
 - 怎么做：[docs/architecture.md](docs/architecture.md)
 - 重构的计划和进度：[docs/refactor-plan.md](docs/refactor-plan.md)
-- [SoloBase 重构设计与审查记录](docs/proposals/workspace/README.md)（桌面和只读主题同步到阶段 4，纯旧文库可继续使用原发布流程）
+- [SoloBase 重构设计与审查记录](docs/proposals/workspace/README.md)（桌面和只读主题已接入阶段 6 的整站发布，纯旧文库可继续使用原发布流程）
 
 Electron + TypeScript，要求 Node 24。
 

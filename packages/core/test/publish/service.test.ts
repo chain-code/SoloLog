@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { readFile, readdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { LIBRARIES } from "../../src/contract/libraries.ts";
@@ -10,7 +10,7 @@ import { initFormat } from "../../src/vault/format.ts";
 import { trackedChange } from "../../src/vault/identities.ts";
 import { WorkspaceFiles } from "../../src/vault/workspace.ts";
 import { configureRepo, git } from "../gitHelpers.ts";
-import { cleanupTempDirs, fakeHugoBin, makeVault, tempDir, writeFiles } from "../helpers.ts";
+import { cleanupTempDirs, fakeHugoBin, tempDir, writeFiles } from "../helpers.ts";
 import { logText, runJob } from "../jobRun.ts";
 
 afterEach(cleanupTempDirs);
@@ -18,12 +18,12 @@ const all = LIBRARIES.map(item => item.key);
 const config = 'baseURL = "https://example.org/sub/"\n';
 const article = "---\ntitle: 首篇\n---\n\n第一版\n";
 
-async function fixture() {
-  const root = await makeVault({ "docs/demo.md": article });
+async function fixture(paths?: { root: string; hugo: string; deploy: string }) {
+  const {root,hugo,deploy} = paths ?? {root:await tempDir(),hugo:await tempDir(),deploy:await tempDir()};
   const dataDir = await tempDir();
   const remote = await tempDir();
-  const deploy = await tempDir();
-  const hugo = await tempDir();
+  await mkdir(deploy, { recursive: true });
+  await writeFiles(root, { "_index.md": "首页", "docs/demo.md": article });
   await writeFiles(hugo, { "hugo.toml": config, "static/hidden": "不可复制" });
   git(remote,"init","--bare","-b","main");
   for (const folder of [root,deploy]) {
@@ -51,6 +51,22 @@ async function fixture() {
 }
 
 describe("PUB-02 整站核对和一次确认",{timeout:120000},()=>{
+  it.each(["同目录","content 和 public"])("CFG-03 Hugo 工程与资料仓库采用「%s」布局时只部署公开产物",async layout=>{
+    const hugo = await tempDir();
+    const root = layout==="同目录" ? hugo : path.join(hugo,"content");
+    const deploy = layout==="同目录" ? await tempDir() : path.join(hugo,"public");
+    const {review,start,remote} = await fixture({root,hugo,deploy});
+    await writeFiles(root,{"hindsight.zip":"仅供资料仓库备份"});
+    const job = await runJob("publish",start((await review()).ticket).run);
+    expect(job.status,job.message ?? "").toBe("success");
+    const paths = git(remote,"ls-tree","-r","--name-only","main");
+    expect(paths).toContain("docs/demo/index.html");
+    expect(paths).not.toMatch(/hugo\.toml|hidden|\.solobase|demo\.md|hindsight\.zip/);
+    expect(await readFile(path.join(root,"docs/demo.md"),"utf8")).toBe(article);
+    expect(await readFile(path.join(root,"hindsight.zip"),"utf8")).toBe("仅供资料仓库备份");
+    expect(await readFile(path.join(hugo,"hugo.toml"),"utf8")).toBe(config);
+  });
+
   it("已保存但未上传的正文通过五段交付，未选仍撤权，损坏的基线不自动接管",async()=>{
     const {publish, review, start, binding, remote, dataDir, root, hugo} = await fixture();
     expect(await publish.counts(binding)).toHaveLength(6);

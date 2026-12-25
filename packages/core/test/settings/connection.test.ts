@@ -148,6 +148,42 @@ describe("CFG-01 资料仓库", () => {
 });
 
 describe("CFG-03 站点发布", () => {
+  it("CFG-01 CFG-03 Hugo 工程和资料仓库可同目录或互为上下级", async () => {
+    const core = await setup();
+    const project = await tempDir();
+    const vaultPath = path.join(project, "content");
+    const nested = path.join(vaultPath, "site");
+    await fs.mkdir(vaultPath);
+    await core.settings.save({ hugoProjectPath: project });
+    expect(await cloneTarget({ vaultPath, vaultUrl }, (await core.settings.view()).settings))
+      .toEqual({ dir: await fs.realpath(vaultPath), url: vaultUrl });
+    await writeFiles(vaultPath, { ...files, "site/hugo.toml": "" });
+    for (const hugoProjectPath of [project, vaultPath, nested]) {
+      const { settings } = await core.settings.save({ vaultPath, hugoProjectPath });
+      expect(settings.vaultPath).toBe(await fs.realpath(vaultPath));
+      expect(settings.hugoProjectPath).toBe(await fs.realpath(hugoProjectPath));
+    }
+  });
+
+  it("CFG-03 Hugo 工程下只允许用根下的 public 部署，不能与资料仓库重叠", async () => {
+    const hugoProjectPath = await fs.realpath(await tempDir());
+    const deployRepoPath = path.join(hugoProjectPath, "public");
+    await fs.mkdir(deployRepoPath);
+    const current = { ...defaultSettings(), hugoProjectPath };
+    const inspect = async () => ({ branch: "main", fetch: deployRepoUrl, push: deployRepoUrl });
+    const check = (dir: string) => checkConnections({ deployRepoPath: dir, deployRepoUrl }, current, inspect);
+    await expect(check(deployRepoPath)).resolves.toMatchObject({ deployBranch: "main" });
+    await expect(check(hugoProjectPath)).rejects.toThrow(/重叠/);
+    await expect(check(path.dirname(hugoProjectPath))).rejects.toThrow(/重叠/);
+    const other = path.join(hugoProjectPath, "themes", "public");
+    await fs.mkdir(other, { recursive: true });
+    await expect(check(other)).rejects.toThrow(/重叠/);
+    await expect(checkConnections({ deployRepoPath }, { ...current, vaultPath: hugoProjectPath }, inspect)).rejects.toThrow(/重叠/);
+    const alias = path.join(await tempDir(), "public");
+    await fs.symlink(other, alias, "junction");
+    await expect(check(alias)).rejects.toThrow(/重叠/);
+  });
+
   it("CFG-03 即使旧库未填写地址，也不允许把它的实际推送目标绑定为部署仓库", async () => {
     const core = await setup();
     const vaultPath = await checkout(vaultUrl);
@@ -230,14 +266,14 @@ describe("CFG-03 站点发布", () => {
       expect(() => buildArgs(command)).toThrow(/Hugo/);
     }
   });
-  it("拒绝嵌套的真实路径、同一远端的不同协议、草稿和越过构建的命令", async () => {
+  it("CFG-03 拒绝部署目录重叠、同一远端的不同协议、草稿和越过构建的命令", async () => {
     const core = await setup();
     const vaultPath = await checkout(vaultUrl);
     await core.settings.save({ vaultPath, vaultUrl });
     const link = path.join(await tempDir(), "alias");
     await fs.symlink(path.join(vaultPath, "docs"), link, "junction");
     await expect(core.settings.save({ deployRepoPath: link })).rejects.toThrow(/重叠/);
-    await expect(core.settings.save({ hugoProjectPath: vaultPath })).rejects.toThrow(/重叠/);
+    await expect(core.settings.save({ deployRepoPath: vaultPath })).rejects.toThrow(/重叠/);
     await expect(core.settings.save({ deployRepoUrl: "git@example.invalid:team/wiki" })).rejects.toThrow(/同一/);
     for (const buildCommand of ["", "hugo -vD", "hugo --buildDrafts=true", "hugo deploy", "hugo -d ../site", "hugo --theme other", "other"]) {
       await expect(core.settings.save({ buildCommand })).rejects.toMatchObject({ details: { field: "buildCommand" } });

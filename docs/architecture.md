@@ -571,7 +571,7 @@ front matter 里应用会写的字段：
 - 读的时候用 zod 校验，缺的项用默认值，认不出的项（如以前的 `backupRootPath`、`image`）下次保存时不再写。`version` 留给以后改格式。
 - AI-03 的 `ai` 存 `{ tool, model?, effort? }`。只存 `tool` 时沿用客户端默认值。读盘按字段校验，忽略非法档位时保留合法的模型，客户端缺失或无效时用 `claude` 默认值。动态清单不写入设置。未变的偏好不影响保存其他设置。
 - 只有主进程写（`settings.save`）。MCP 只读。旧配置缺少远端或分支时留空。表单不提交分支。
-- CFG-01、CFG-03 在 `settings/vaultCheck.ts` 比较真实路径，拒绝目录重叠。用 `contract/settings.ts` 校验地址，按主机和仓库路径比较源、部署身份，识别 HTTPS、SSH 和 `.git` 后缀。绑定时分别核对实际地址和分支，失败不改设置或远端。
+- CFG-01、CFG-03 在 `settings/vaultCheck.ts` 比较真实路径。Hugo 工程和资料仓库可同目录或嵌套。部署仓库不得与资料仓库重叠，与 Hugo 工程重叠时只允许工程根下的 `public/`。用 `contract/settings.ts` 校验地址，按主机和仓库路径比较源、部署身份，识别 HTTPS、SSH 和 `.git` 后缀。绑定时分别核对实际地址和分支，失败不改设置或远端。
 
 ---
 
@@ -834,7 +834,7 @@ SoloBase 首批补 `vault.reread`（WS-06，无参数，返回重读后的树）
 
 - 任务：`{ id, kind, stages, stage, status, startedAt, updatedAt, message?, result?, logs }`。`status` 是运行中、成功、失败、冲突、已取消之一；ID 是 `<种类>-<时间>-<随机>`。
 - 每种任务写成一个函数，拿到 `ctx`（`log()`、`stage()`、`run(命令)`、`signal`），按顺序做事；运行器负责状态、事件和出错时的收尾。上传、发布都这样写，不再各写一套登记、日志、清理。
-- 互斥：同一种任务同一时间只跑一个，在跑时 `jobs.start` 返回 `busy`，界面打开它的面板（J-2）。上传只用内容仓库，发布只用 Hugo 工程和部署仓库，两种可以同时跑。
+- 同一种任务同一时间只跑一个。上传占用资料仓库，发布占用 Hugo 工程和部署仓库。两种任务占用同一目录时也互斥，`jobs.start` 返回 `busy`，界面打开正在运行的任务面板（J-2）。
 - 每个任务最多 600 行日志；内存里每种只留最近一次（J-5）。日志的级别：命令、标准输出、错误输出、提示、注意（`warn`：要留意的，比如没法在文件里改的冲突、强行结束了不中途结束的步骤）、成功、失败。
 - 取消：`signal` 置位，正在跑的命令连同子进程结束（不中途结束的命令跑完，5.2 节），任务记「已取消」和停在哪一步、前面完成的哪几步不会撤销（J-4；跳过的不算完成）。进下一个阶段（`stage()`）时检查取消；在进下一个阶段时停下的，消息写「停在 commit 之前」，当前这一步算完成（不中途结束的步骤跑完以后才停）。
 - 退出应用：先取消全部运行中的任务，等它们停下再退出（窗口先关；收尾期间再启动应用时提示「SoloLog 正在退出」，macOS 上点程序坞图标也不在退出途中开窗口）。不中途结束的步骤要等它跑完，最多等到强行结束的时候（20 秒，再加 5 秒余量）；整个收尾最多 30 秒，平常一两秒就收完了。Electron 里拦下 `will-quit` 之后再调 `app.quit()` 不会退出，所以收尾完用 `app.exit()`。
@@ -1235,7 +1235,7 @@ WEB-01 主责和协作边界查 [02 第 3.5 节](proposals/workspace/02-architec
 
 | 功能 | core | app/main | renderer |
 |---|---|---|---|
-| C-1、C-4、C-7 设置 | `settings/store.ts`、`settings/vaultCheck.ts`、`git/git.ts`、`publish/deploy.ts` | `index.ts`（主题路径）、`router.ts`、`platform.ts`（文件夹选择器） | `features/settings` |
+| C-1、C-4、C-7 设置 | `settings/store.ts`、`settings/vaultCheck.ts`（CFG-01、CFG-03 部署目录隔离）、`git/git.ts`、`publish/deploy.ts` | `index.ts`（主题路径）、`router.ts`、`platform.ts`（文件夹选择器） | `features/settings` |
 | C-2 固定文章头 | `vault/template.ts` | — | 新建、归档和补头时使用 |
 | C-3 图床 | `images/*`、`settings/secrets.ts`、`settings/store.ts` | `router.ts` | `features/settings`（`ImagePane.vue`） |
 | C-8 MCP 服务 | — | `router.ts`、`mcpCommand.ts`（拼 Claude Code、Codex、DeepSeek Harness 的命令和配置）、`platform.ts`（程序和单文件在哪） | `features/settings`（`McpPane.vue`） |

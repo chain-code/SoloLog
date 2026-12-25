@@ -78,15 +78,18 @@ async function directory(value: string, label: string, field: string) {
 
 /** 对照真实目录，防止符号链接把部署目录带回资料根。 */
 function separatePaths({ vaultPath, hugoProjectPath, deployRepoPath }: Paths): void {
-  function overlaps(a: string, b: string) {
-    if (!a || !b) return false;
-    const left = pathKey(a);
-    const right = pathKey(b);
-    return left === right || isPathInside(left, right) || isPathInside(right, left);
+  if (!deployRepoPath) return;
+  const deploy = pathKey(deployRepoPath);
+  function overlaps(dir: string) {
+    if (!dir) return false;
+    const root = pathKey(dir);
+    return root === deploy || isPathInside(root, deploy) || isPathInside(deploy, root);
   }
-  if (overlaps(vaultPath, hugoProjectPath)) throw fieldError("hugoProjectPath", "Hugo 工程和资料仓库不能重叠");
-  if (overlaps(vaultPath, deployRepoPath) || overlaps(hugoProjectPath, deployRepoPath)) {
-    throw fieldError("deployRepoPath", "部署仓库不能和资料仓库或 Hugo 工程重叠");
+  if (overlaps(vaultPath)) {
+    throw fieldError("deployRepoPath", "部署仓库不能和资料仓库重叠");
+  }
+  if (overlaps(hugoProjectPath) && deploy !== pathKey(path.join(hugoProjectPath, "public"))) {
+    throw fieldError("deployRepoPath", "部署仓库与 Hugo 工程重叠时，只能选工程根目录下的 public 目录");
   }
 }
 
